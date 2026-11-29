@@ -74,7 +74,7 @@
 第二轮：迁移完成后，RS 前缀在 2023–2029 年有了 62 个 ice_us 合约作参照，于是 RS 2026 年又有 4 个 RIC-年（RSF9、RSU7、RSU8、RSX8）可以按规则 2 判定。同样处理：迁移 910 个文件，K 线重算没有产生替换（这个组里交易状态原本就按 ice_us 解码），然后重建 catalog、对这 4 个跑 `l2-sync`。现在 `review/` 下剩 719 个 RIC-年，全部判不出来。
 
 复查后又补了三处（同日）：
-- **IB 清单。** `runtime/ib_kline_export/ib_contracts.json` 每次运行只改写本次有新数据的合约，所以已经到期的 50 个合约，交易所一直停在 `review`，catalog 里有 72 条 `ib_directories` 指向已经不存在的目录。核实新目录下有 `kline_ib.parquet` 后改写了这 50 条，原文件备份为 `artifacts/venue_review_20261126/ib_contracts.before.json`，再跑 `lseg_catalog ib-sync`。现在 1,752 条里没有一条指向不存在的目录，指向 `review/` 的只剩 6 条（CFI2Z4/Z5/Z6，本身就判不出来）。
+- **IB 清单。** `runtime/ib_kline_export/ib_contracts.json` 每次运行只改写本次有新数据的合约，所以已经到期的 50 个合约，交易所一直停在 `review`，catalog 里有 72 条 `ib_directories` 指向已经不存在的目录。核实新目录下有 `kline_ib.parquet` 后改写了这 50 条，再跑 `lseg_catalog ib-sync`。现在 1,752 条里没有一条指向不存在的目录，指向 `review/` 的只剩 6 条（CFI2Z4/Z5/Z6，本身就判不出来）。
 - **"已交付"的判定。** 核定表里有 721 个记成 `review` 的 RIC，在交付盘上一个文件都没有。原来的代码把"在核定表里"当成"已交付"，所以这些 RIC 以后有数据时不会套用规则 2。现在只在交付盘 `review/` 下真有这个 RIC 的目录时才算已交付。规则 2 判出的交易所和核定表不同时，写进 state 固定下来。
 - **K 线引擎。** 读批次交易所映射时，原来会跳过核定表里已有的 RIC。现在核定表的值是 `review` 时不再跳过，否则 trade/quote 写到正确目录、K 线却仍写进 `review/`。
 
@@ -92,7 +92,7 @@
 **处理**（产物在 `artifacts/venue_repair_20261129/`，日志 `repair.jsonl`）：
 
 - 代码：`venues-migrate` 只在迁移的年份就是该代码在交付盘上的最新年份时才钉 state（`venue_fix::latest_years`），否则在日志里记 `state_not_pinned`。已部署（`2044287`）。
-- state：26 个错误的钉值去掉，回落到核定表的 `review`（原文件 `state.before.json`，清单 `state_unpinned.json`）。
+- state：26 个错误的钉值去掉，回落到核定表的 `review`（清单 `state_unpinned.json`）。
 - CFI2Z6/Z7 2026：
   - 搬文件：`ice_europe/2026/` 下的源文件（trade/quote/status 各 3 天、L2、kline_ib）用硬链接搬回 `review/2026/`，两边都有的 6 个 L2 字节相同，只删 ice_europe 那份。
   - 派生文件：派生的 K 线和交易状态共 1,228 个，备份后删除。
@@ -101,4 +101,5 @@
   - 线索：IB 合约清单里 CFI2Z6 的 `ib_exchange` 是 `ENDEX`，这是"它在 ice_endex"的一条线索；按规则没有据此改判，仍留在 `review`。
 - 139 个只有 L2 的 RIC-年：按覆盖表里已有的交易所生成计划（`l2_plan.csv`），`venues-migrate --apply` 搬完：链接 911 个文件，192 个目标已有相同字节，没有冲突。
 - 复查：现在每个年份都没有同一 RIC 同时在 `review/` 和其他目录下的情况。
-- 之后：`lseg_catalog build`、`l2-sync`、IB 清单改回 `review` 并 `ib-sync`，再重跑 l2-daily。
+- 之后：`lseg_catalog build`、`l2-sync`、IB 清单改回 `review` 并 `ib-sync`，再重跑 l2-daily（成功，交付到 11-28）。
+- 修复前的 state、批次映射、覆盖表、IB 清单和派生文件的备份，核对无误后于 2026-11-29 删除；留下的是操作记录（`repair.jsonl`、`state_unpinned.json`、`l2_plan.csv`、`l2_journal/migrate.jsonl`）。
