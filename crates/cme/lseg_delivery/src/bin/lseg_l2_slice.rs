@@ -303,8 +303,10 @@ enum Command {
         /// `l2_directories.source = 'raw'`; a RIC-year never mixes the two.
         #[arg(long, default_value = "normalized", value_parser = ["normalized", "raw"])]
         l2_source: String,
-        /// With `--l2-source raw`: RIC-years that already hold Normalized L2 days get their missing days from
-        /// Raw; the marker says `mixed` and lists the Raw days (catalog: `l2_directories.source = 'mixed'`).
+        /// Lets one RIC-year hold both sources: with `--l2-source raw`, RIC-years that already hold
+        /// Normalized L2 days get their missing days from Raw; without it, Normalized days go into a
+        /// RIC-year delivered from Raw (a far month that later shows up in the daily files). Either way
+        /// the marker says `mixed` and lists the Raw days (catalog: `l2_directories.source = 'mixed'`).
         #[arg(long)]
         allow_mixed: bool,
         /// Write the (RIC, UTC year) pairs of this run (lines `RIC<TAB>YYYY`) for `lseg_catalog l2-sync --ric-years`.

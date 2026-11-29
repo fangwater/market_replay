@@ -2391,7 +2391,25 @@ fn venues_migrate(
         let mut st = State::load(&cfg.state_file)?;
         let approved: HashMap<String, String> =
             serde_json::from_value(read_json(&cfg.approved_exchanges)?["exchanges"].clone())?;
+        // The state routes NEW data of a RIC, which belongs to its latest contract: a
+        // migrated older year (CFI2Z6 2010 vs the CFI2Z6 contract trading in 2026) must
+        // not pin the venue of the code.
+        let comps: std::collections::HashSet<String> = moved
+            .iter()
+            .map(|r| lseg_delivery::tasdb::component(&r.ric))
+            .collect();
+        let latest = venue_fix::latest_years(&cfg.delivery_root, &comps)?;
         for row in &moved {
+            let comp = lseg_delivery::tasdb::component(&row.ric);
+            if latest.get(&comp).is_some_and(|&y| y > row.utc_year) {
+                writeln!(
+                    log,
+                    "{}",
+                    json!({"at": Utc::now().to_rfc3339(), "state_not_pinned": row.ric,
+                           "utc_year": row.utc_year, "latest_year": latest[&comp]})
+                )?;
+                continue;
+            }
             if st.venues.contains_key(&row.ric) || approved.contains_key(&row.ric) {
                 st.venues.insert(row.ric.clone(), row.venue.clone());
             }
@@ -2532,6 +2550,9 @@ kline = 1
         put("review/2022/TNH2/20220110/trade.parquet", b"t");
         put("review/2022/TNH2/l2_source", b"raw");
         put("review/2026/TYH27/20261120/kline.parquet", b"y");
+        // CFI2Z6: the 2010 contract is resolvable, the 2026 contract of the same code is not
+        put("review/2010/CFI2Z6/20100805/trade.parquet", b"old");
+        put("review/2026/CFI2Z6/20261120/trade.parquet", b"new");
         put("cbot/2026/TYH27/20261120/kline.parquet", b"y"); // identical bytes already there
         put("review/2023/TNZ3/20230110/trade.parquet", b"a");
         put("cbot/2023/TNZ3/20230110/trade.parquet", b"b"); // conflict on a source file
@@ -2544,7 +2565,7 @@ kline = 1
         fs::create_dir_all(&c.work_root).unwrap();
         fs::write(
             &c.approved_exchanges,
-            r#"{"exchanges": {"TYH27": "review"}}"#,
+            r#"{"exchanges": {"TYH27": "review", "CFI2Z6": "review"}}"#,
         )
         .unwrap();
         State::default().save(&c.state_file).unwrap();
@@ -2556,6 +2577,7 @@ kline = 1
              TYH27,2026,2026-11-20,2026-11-20,cbot,root_follow,e2\n\
              TNZ3,2023,2023-01-10,2023-01-10,cbot,hrd_by_date,e3\n\
              ESU31,2026,2026-06-17,2026-11-20,cme,root_follow,e5\n\
+             CFI2Z6,2010,2010-08-05,2010-08-05,ice_europe,hrd_by_date,e6\n\
              QQH7,2027,2027-01-01,2027-01-01,review,unresolved,e4\n",
         )
         .unwrap();
@@ -2601,6 +2623,14 @@ kline = 1
         );
         let st = State::load(&c.state_file).unwrap();
         assert_eq!(st.venues.get("TYH27").map(String::as_str), Some("cbot"));
+        // the 2010 directory moved, but the code's venue is not pinned by an older year
+        assert!(del
+            .join("ice_europe/2010/CFI2Z6/20100805/trade.parquet")
+            .exists());
+        assert!(del
+            .join("review/2026/CFI2Z6/20261120/trade.parquet")
+            .exists());
+        assert_eq!(st.venues.get("CFI2Z6"), None);
         assert!(st.catalog_dirty);
         let ov = fs::read_to_string(
             c.project

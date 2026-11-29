@@ -273,6 +273,39 @@ pub fn resolve(
 }
 
 /// Every RIC-year under `<delivery>/review/`, with its first and last data day.
+/// For each of `rics` (path components), the latest UTC year that has a directory
+/// `<venue>/<year>/<ric>` under any venue, `review/` included. A RIC code can name
+/// contracts ten years apart (one-digit year) that sit in different venues; new
+/// data always belongs to the latest one, so only that year may pin the RIC's venue.
+pub fn latest_years(
+    delivery: &Path,
+    rics: &std::collections::HashSet<String>,
+) -> Result<HashMap<String, i32>> {
+    let mut out: HashMap<String, i32> = HashMap::new();
+    for e in std::fs::read_dir(delivery)? {
+        let e = e?;
+        if e.file_name() == "meta" || !e.file_type()?.is_dir() {
+            continue;
+        }
+        for y in std::fs::read_dir(e.path())? {
+            let y = y?;
+            let Ok(year) = y.file_name().to_string_lossy().parse::<i32>() else {
+                continue;
+            };
+            if !y.file_type()?.is_dir() {
+                continue;
+            }
+            for r in rics {
+                if y.path().join(r).is_dir() {
+                    let v = out.entry(r.clone()).or_insert(year);
+                    *v = (*v).max(year);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn review_dirs(delivery: &Path) -> Result<Vec<(String, i32, NaiveDate, NaiveDate)>> {
     let mut out = Vec::new();
     let review = delivery.join("review");
