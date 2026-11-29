@@ -79,3 +79,26 @@
 - **K 线引擎。** 读批次交易所映射时，原来会跳过核定表里已有的 RIC。现在核定表的值是 `review` 时不再跳过，否则 trade/quote 写到正确目录、K 线却仍写进 `review/`。
 
 一次失误：在覆盖表写出之前试跑了 AULH27 的 K 线，结果在 `review/2026/AULH27` 下重新生成了 226 个文件。核实这些文件都是刚生成的、正确目录下都有对应文件之后，已经全部删除。重算脚本 `run_one.sh` 现在会在覆盖表不存在、或覆盖表里没有该 RIC 时拒绝运行。
+
+## 2026-11-29 的修复：同代码旧合约把交易所钉进了 state
+
+**现象：** 11-27 起 l2-daily 每天都失败。FFM29 那个问题修好之后，又在目录索引这一步报 `UNIQUE constraint failed: l2_directories.ric, utc_year`：同一个 RIC-年在 `review/` 和正确的交易所目录下都有 L2。
+
+**两个原因：**
+
+1. **11 月 L2 补交付用了迁移前的交易所映射。** 11-13..11-25 的 L2 由另一个会话手动补交付，用的 `runtime/l2_daily_nov/exchange_map.tsv` 是 11-26 07:18 生成的，比迁移（07:18–10:55）早，于是 139 个已经迁走的 RIC-年（TYH27、YMM27、GCQ28……）的 11 月 L2 又落进了 `review/2026/`。之后 l2-daily 用新映射把 11-21 以后的日子交付到了正确目录，同一个 RIC-年就分在了两处，其中 192 个日文件两边都有、字节相同。
+2. **迁移按 RIC 钉 state，没看年份。** `venues-migrate` 把迁走的 RIC 写进 `state.venues`，而 state 是按 RIC（不分年份）决定新数据去哪的。CFI2Z6 的 2010/2011 合约迁到了 ice_europe，state 也随之变成 ice_europe；可是现在在交易的是同一代码的 2026 合约，它本身判不出来（HRD 同时列了 ice_europe 和 ice_endex）。于是 11-25 起 CFI2Z6、CFI2Z7 的 TAS、K 线和 L2 都写进了 `ice_europe/2026/`，之前的日子还在 `review/2026/`。同样被钉错的共 26 个 RIC（CFI2*、HRC*、RS*0），只有这两个还在交易，其余的后来的合约都已到期，没有产生错误数据。
+
+**处理**（产物在 `artifacts/venue_repair_20261129/`，日志 `repair.jsonl`）：
+
+- 代码：`venues-migrate` 只在迁移的年份就是该代码在交付盘上的最新年份时才钉 state（`venue_fix::latest_years`），否则在日志里记 `state_not_pinned`。已部署（`2044287`）。
+- state：26 个错误的钉值去掉，回落到核定表的 `review`（原文件 `state.before.json`，清单 `state_unpinned.json`）。
+- CFI2Z6/Z7 2026：
+  - 搬文件：`ice_europe/2026/` 下的源文件（trade/quote/status 各 3 天、L2、kline_ib）用硬链接搬回 `review/2026/`，两边都有的 6 个 L2 字节相同，只删 ice_europe 那份。
+  - 派生文件：派生的 K 线和交易状态共 1,228 个，备份后删除。
+  - 防止再写错：覆盖表加 `(CFI2Z6|CFI2Z7, 2026, review, keep_review)`，并把 11-27/28/29 三个批次 `exchange_map.json` 里这两个合约改回 `review`，免得晚到补正时又写回 ice_europe。
+  - K 线：用 `lseg_kline run --ric` 在 `review/2026/` 下重算（各 331 天，到 11-27）。
+  - 线索：IB 合约清单里 CFI2Z6 的 `ib_exchange` 是 `ENDEX`，这是"它在 ice_endex"的一条线索；按规则没有据此改判，仍留在 `review`。
+- 139 个只有 L2 的 RIC-年：按覆盖表里已有的交易所生成计划（`l2_plan.csv`），`venues-migrate --apply` 搬完：链接 911 个文件，192 个目标已有相同字节，没有冲突。
+- 复查：现在每个年份都没有同一 RIC 同时在 `review/` 和其他目录下的情况。
+- 之后：`lseg_catalog build`、`l2-sync`、IB 清单改回 `review` 并 `ib-sync`，再重跑 l2-daily。
