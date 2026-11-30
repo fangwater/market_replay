@@ -16,6 +16,11 @@ fn valid_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+/// Parses PostgreSQL boolean text representations (`t`/`f` or `true`/`false`).
+fn pg_bool(s: &str) -> bool {
+    matches!(s.trim(), "t" | "true" | "TRUE" | "1")
+}
+
 /// Overview payload for `/roll-rules`:
 /// - `ibkr_state`: latest `state.json` from `ibkr-delivery-daily`
 /// - `source_summary`: row & product counts by `(source, constraint_kind, time_precision)`
@@ -101,11 +106,11 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
         if r.len() < 15 {
             continue;
         }
-        let is_lseg = r[2] == "t";
-        let has_ibkr = r[7] == "t";
-        let has_rule = r[8] == "t";
-        let has_hrd = r[9] == "t";
-        let has_minute = r[10] == "t";
+        let is_lseg = pg_bool(&r[2]);
+        let has_ibkr = pg_bool(&r[7]);
+        let has_rule = pg_bool(&r[8]);
+        let has_hrd = pg_bool(&r[9]);
+        let has_minute = pg_bool(&r[10]);
         if is_lseg {
             lseg_covered += 1;
             let e = by_exchange.entry(r[0].clone()).or_default();
@@ -286,9 +291,9 @@ pub async fn product_detail(
                 "timezone": r[11],
                 "deadline_utc": r[12],
                 "time_precision": r[13],
-                "cash_accounts_only": r[14] == "t",
+                "cash_accounts_only": pg_bool(&r[14]),
                 "liquid_time_limit": r[15],
-                "active": r[16] == "t",
+                "active": pg_bool(&r[16]),
             })
         })
         .collect();
