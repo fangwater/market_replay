@@ -29,6 +29,33 @@ def _parser():
         "--verified", action="store_true", help="将未指定审核状态的规则标记为已审核"
     )
 
+    import_limits = commands.add_parser(
+        "import-order-limits", help="导入并版本化最小开仓/交易限额规则 JSON"
+    )
+    import_limits.add_argument("rules", type=Path, help="规则 JSON 文件")
+    import_limits.add_argument(
+        "--verified", action="store_true", help="将未指定审核状态的规则标记为已审核"
+    )
+
+    query_limits = commands.add_parser(
+        "order-limits", help="查询指定交易日生效的最小开仓/交易限额元数据"
+    )
+    query_limits.add_argument("--as-of", help="查询日期，格式 YYYY-MM-DD（默认今日）")
+    query_limits.add_argument("--venue", help="交易所代码，如 CZCE / GFEX")
+    query_limits.add_argument("--product", help="品种代码，如 AP / LC")
+    query_limits.add_argument("--instrument", help="具体合约代码，如 AP701 / AP2701 / lc2701")
+    query_limits.add_argument("--status", default="VERIFIED", help="规则审核状态（默认 VERIFIED）")
+
+    imp_notice = commands.add_parser(
+        "import-notice", help="手动导入受限交易所公告原文并可选调用 Codex 分析"
+    )
+    imp_notice.add_argument("--venue", required=True, help="交易所代码")
+    imp_notice.add_argument("--title", required=True, help="公告标题")
+    imp_notice.add_argument("--url", required=True, help="官方公告链接")
+    imp_notice.add_argument("--date", help="发布日期 YYYY-MM-DD")
+    imp_notice.add_argument("--file", type=Path, required=True, help="公告正文 UTF-8 文本文件")
+    imp_notice.add_argument("--no-analyze", action="store_true", help="仅入库不调用 AI 分析")
+
     calculate = commands.add_parser(
         "message-fee", help="根据订单事件 CSV 和已审核规则计算每日申报费"
     )
@@ -84,6 +111,35 @@ def main(argv=None):
                 )
             finally:
                 connection.close()
+        elif args.command == "import-order-limits":
+            text = args.rules.read_text(encoding="utf-8-sig")
+            connection = storage.connect(database)
+            try:
+                result = services.import_order_limit_rules(
+                    connection, text, "VERIFIED" if args.verified else "PENDING"
+                )
+            finally:
+                connection.close()
+        elif args.command == "order-limits":
+            result = services.effective_order_limits(
+                database,
+                as_of=args.as_of,
+                venue=args.venue,
+                product=args.product,
+                instrument=args.instrument,
+                status=args.status,
+            )
+        elif args.command == "import-notice":
+            text = args.file.read_text(encoding="utf-8-sig")
+            result = services.import_notice(
+                database,
+                venue=args.venue,
+                title=args.title,
+                source_url=args.url,
+                content_text=text,
+                published_date=args.date,
+                analyze=not args.no_analyze,
+            )
         else:
             text = args.orders.read_text(encoding="utf-8-sig")
             connection = storage.connect(database)

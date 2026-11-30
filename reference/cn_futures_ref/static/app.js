@@ -137,9 +137,39 @@
       <tr><td>${tier.min} - ${tier.max == null ? "以上" : tier.max}</td><td>${fee(tier.rate_otr_le_threshold)}</td><td>${fee(tier.rate_otr_gt_threshold)}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
+  function orderLimitMetrics(rule) {
+    const items = [];
+    if (rule.min_open_lots != null) items.push(`最小开仓 ${rule.min_open_lots} 手`);
+    if (rule.min_close_lots != null) items.push(`最小平仓 ${rule.min_close_lots} 手`);
+    if (rule.max_order_lots != null) items.push(`最大单笔 ${rule.max_order_lots} 手`);
+    if (rule.max_daily_open_lots != null) items.push(`单日开仓限额 ${rule.max_daily_open_lots} 手`);
+    return items.join(" · ") || "--";
+  }
+
+  function orderLimitCard(rule, reviewable) {
+    const contracts = (rule.contracts || []).length ? rule.contracts.join(" / ") : "全品种合约";
+    const range = rule.effective_to ? `${date(rule.effective_from)} 至 ${date(rule.effective_to)}` : `${date(rule.effective_from)} 起`;
+    return `<article class="rule-item">
+      <header class="rule-heading">
+        <div><span class="venue-tag">${escape(rule.exchange)}</span><h3>${escape(rule.product_id)} · ${escape(contracts)}</h3></div>
+        ${badge(rule.review_status)}
+      </header>
+      <div class="rule-meta"><span>交易限额/最小开仓</span><span>${escape(range)}</span><span>${escape(orderLimitMetrics(rule))}</span></div>
+      ${(rule.exemptions || []).length ? `<p class="rule-note">豁免：${escape(rule.exemptions.join("；"))}</p>` : ""}
+      ${(rule.evidence || []).length ? `<p class="rule-note">依据：${escape(rule.evidence.join("；"))}</p>` : ""}
+      <footer class="rule-actions">
+        <a href="${escape(rule.source_url)}" target="_blank" rel="noreferrer">查看交易所原文</a>
+        ${reviewable ? `<div><button type="button" class="reject-button" data-review-kind="order-limits" data-review="REJECTED" data-rule-id="${rule.id}">驳回</button><button type="button" class="approve-button" data-review-kind="order-limits" data-review="VERIFIED" data-rule-id="${rule.id}">审核通过</button></div>` : `<span>${escape(rule.rule_key)}</span>`}
+      </footer>
+    </article>`;
+  }
+
   function renderRules() {
     const inVenue = (code) => state.noticeVenue === "ALL" || code === state.noticeVenue;
     const rules = state.notices.rules.filter((rule) => rule.review_status === "PENDING" && inVenue(rule.exchange));
+    const limitRules = (state.notices.orderLimitRules || []).filter((rule) => inVenue(rule.exchange));
+    const pendingLimits = limitRules.filter((rule) => rule.review_status === "PENDING");
+    const verifiedLimits = limitRules.filter((rule) => rule.review_status === "VERIFIED");
     const incomplete = [];
     state.notices.announcements.filter((notice) => inVenue(notice.venue)).forEach((notice) => {
       const saved = new Set((notice.rules || []).map((rule) => rule.rule_key));
@@ -147,36 +177,45 @@
         if (rule.instrument_type !== "OPTION" && !saved.has(rule.rule_id)) incomplete.push({ rule, notice });
       });
     });
-    $("#pending-count").textContent = `${rules.length + incomplete.length} 条`;
-    if (!rules.length && !incomplete.length) {
+    $("#pending-count").textContent = `${rules.length + pendingLimits.length + incomplete.length} 条`;
+    if (!rules.length && !pendingLimits.length && !incomplete.length) {
       $("#rule-list").innerHTML = '<div class="empty-state compact">当前没有待审核规则。</div>';
-      return;
+    } else {
+      const savedRules = rules.map((rule) => `<article class="rule-item">
+        <header class="rule-heading">
+          <div><span class="venue-tag">${escape(rule.exchange)}</span><h3>${escape((rule.products || []).join(" · "))}</h3></div>
+          ${badge(rule.review_status)}
+        </header>
+        <div class="rule-meta"><span>申报费 · ${escape(rule.instrument_type)}</span><span>${date(rule.effective_from)} 起</span><span>${escape(rule.aggregation_scope)}</span></div>
+        ${tiersTable(rule)}
+        ${(rule.exemptions || []).length ? `<p class="rule-note">豁免：${escape(rule.exemptions.join("；"))}</p>` : ""}
+        <footer class="rule-actions">
+          <a href="${escape(rule.source_url)}" target="_blank" rel="noreferrer">查看交易所原文</a>
+          <div><button type="button" class="reject-button" data-review-kind="message-fee-rules" data-review="REJECTED" data-rule-id="${rule.id}">驳回</button><button type="button" class="approve-button" data-review-kind="message-fee-rules" data-review="VERIFIED" data-rule-id="${rule.id}">审核通过</button></div>
+        </footer>
+      </article>`).join("");
+      const savedLimits = pendingLimits.map((rule) => orderLimitCard(rule, true)).join("");
+      const incompleteRules = incomplete.map(({ rule, notice }) => `<article class="rule-item incomplete-rule">
+        <header class="rule-heading">
+          <div><span class="venue-tag">${escape(rule.exchange)}</span><h3>${escape((rule.products || []).join(" · "))}</h3></div>
+          ${badge("INCOMPLETE")}
+        </header>
+        <div class="rule-meta"><span>${escape(rule.instrument_type)}</span><span>${date(rule.effective_from)} 起</span><span>${escape(rule.aggregation_scope)}</span></div>
+        ${tiersTable(rule)}
+        <div class="uncertainties">${(notice.uncertainties || []).map((item) => `<span>${escape(item)}</span>`).join("")}</div>
+        <footer class="rule-actions"><a href="${escape(notice.source_url)}" target="_blank" rel="noreferrer">查看交易所原文</a><span>不可执行</span></footer>
+      </article>`).join("");
+      $("#rule-list").innerHTML = savedLimits + savedRules + incompleteRules;
+      document.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewRule(button)));
     }
-    const savedRules = rules.map((rule) => `<article class="rule-item">
-      <header class="rule-heading">
-        <div><span class="venue-tag">${escape(rule.exchange)}</span><h3>${escape((rule.products || []).join(" · "))}</h3></div>
-        ${badge(rule.review_status)}
-      </header>
-      <div class="rule-meta"><span>${escape(rule.instrument_type)}</span><span>${date(rule.effective_from)} 起</span><span>${escape(rule.aggregation_scope)}</span></div>
-      ${tiersTable(rule)}
-      ${(rule.exemptions || []).length ? `<p class="rule-note">豁免：${escape(rule.exemptions.join("；"))}</p>` : ""}
-      <footer class="rule-actions">
-        <a href="${escape(rule.source_url)}" target="_blank" rel="noreferrer">查看交易所原文</a>
-        <div><button type="button" class="reject-button" data-review="REJECTED" data-rule-id="${rule.id}">驳回</button><button type="button" class="approve-button" data-review="VERIFIED" data-rule-id="${rule.id}">审核通过</button></div>
-      </footer>
-    </article>`).join("");
-    const incompleteRules = incomplete.map(({ rule, notice }) => `<article class="rule-item incomplete-rule">
-      <header class="rule-heading">
-        <div><span class="venue-tag">${escape(rule.exchange)}</span><h3>${escape((rule.products || []).join(" · "))}</h3></div>
-        ${badge("INCOMPLETE")}
-      </header>
-      <div class="rule-meta"><span>${escape(rule.instrument_type)}</span><span>${date(rule.effective_from)} 起</span><span>${escape(rule.aggregation_scope)}</span></div>
-      ${tiersTable(rule)}
-      <div class="uncertainties">${(notice.uncertainties || []).map((item) => `<span>${escape(item)}</span>`).join("")}</div>
-      <footer class="rule-actions"><a href="${escape(notice.source_url)}" target="_blank" rel="noreferrer">查看交易所原文</a><span>不可执行</span></footer>
-    </article>`).join("");
-    $("#rule-list").innerHTML = savedRules + incompleteRules;
-    document.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => reviewRule(button)));
+    const verifiedCountNode = $("#verified-limits-count");
+    const verifiedListNode = $("#verified-limits-list");
+    if (verifiedCountNode && verifiedListNode) {
+      verifiedCountNode.textContent = `${verifiedLimits.length} 条`;
+      verifiedListNode.innerHTML = verifiedLimits.length
+        ? verifiedLimits.map((rule) => orderLimitCard(rule, false)).join("")
+        : '<div class="empty-state compact">当前没有已审核的交易限额/最小开仓量规则。</div>';
+    }
   }
 
   function announcementCard(notice) {
@@ -223,13 +262,19 @@
     const inVenue = (code) => state.noticeVenue === "ALL" || code === state.noticeVenue;
     const items = state.notices.announcements.filter((notice) => inVenue(notice.venue));
     const rules = state.notices.rules.filter((rule) => inVenue(rule.exchange));
+    const limitRules = (state.notices.orderLimitRules || []).filter((rule) => inVenue(rule.exchange));
     const incomplete = items.reduce((total, notice) => {
       const saved = new Set((notice.rules || []).map((rule) => rule.rule_key));
       return total + ((notice.raw_analysis || {}).rules || []).filter((rule) => rule.instrument_type !== "OPTION" && !saved.has(rule.rule_id)).length;
     }, 0);
     $("#metric-announcements").textContent = items.length;
-    $("#metric-pending").textContent = rules.filter((rule) => rule.review_status === "PENDING").length + incomplete;
-    $("#metric-verified").textContent = rules.filter((rule) => rule.review_status === "VERIFIED").length;
+    $("#metric-pending").textContent =
+      rules.filter((rule) => rule.review_status === "PENDING").length
+      + limitRules.filter((rule) => rule.review_status === "PENDING").length
+      + incomplete;
+    $("#metric-verified").textContent =
+      rules.filter((rule) => rule.review_status === "VERIFIED").length
+      + limitRules.filter((rule) => rule.review_status === "VERIFIED").length;
     $("#metric-failed").textContent = items.filter((notice) => notice.analysis_status === "FAILED").length;
     document.querySelectorAll("[data-definition-venue]").forEach((section) => {
       section.classList.toggle("hidden", state.noticeVenue !== "ALL" && section.dataset.definitionVenue !== state.noticeVenue);
@@ -280,10 +325,11 @@
 
   async function reviewRule(button) {
     const status = button.dataset.review;
+    const kind = button.dataset.reviewKind || "message-fee-rules";
     if (status === "REJECTED" && !window.confirm("确认驳回这条候选规则？")) return;
     button.disabled = true;
     try {
-      await request(`/message-fee-rules/${button.dataset.ruleId}/review`, {
+      await request(`/${kind}/${button.dataset.ruleId}/review`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }),
       });
       await loadNotices();
@@ -321,7 +367,7 @@
     try {
       const result = await request("/announcements/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pageCount: 5 }) });
       const collection = result.collection;
-      report.textContent = `发现 ${collection.relevant} 条相关公告，新增 ${collection.inserted} 条内容版本；完成 ${result.analysis.completed} 条分析，生成 ${result.analysis.rulesInserted} 条候选规则。`;
+      report.textContent = `发现 ${collection.relevant} 条相关公告，新增 ${collection.inserted} 条内容版本；完成 ${result.analysis.completed} 条分析，生成 ${result.analysis.rulesInserted} 条申报费候选规则、${result.analysis.orderLimitRulesInserted || 0} 条最小开仓/限额候选规则。`;
       await loadNotices();
     } catch (error) {
       report.classList.add("report-error");

@@ -88,6 +88,12 @@ TOOL_DOCS = {
         ("rules[].review_status / effective_from", "字符串 / 日期", "审核状态 / 生效日期；只有 VERIFIED 可用于执行。"),
         ("rules[].aggregation_scope / tiers", "字符串 / 数组", "规则统计粒度与费用分档，依规则原始定义解释。"),
     ]},
+    "cn_order_limits": {"group": "国内期货", "example": {"venue": "CZCE", "instrument": "AP701"}, "source": "基于交易所公告解析并经人工审核的交易指令手数与单日开仓限额元数据；用于补足 CTP 合约查询不反映临时最小开仓量调整的缺口。", "fields": [
+        ("asOf", "日期", "规则生效判定日期（Asia/Shanghai）。"),
+        ("resolved", "对象（指定 instrument 时）", "合并品种级与合约级规则后的生效约束：minOpenLots、minCloseLots、maxOrderLots、maxDailyOpenLots、hasExchangeOverride、matchedRules。"),
+        ("limits[]", "对象数组（未指定 instrument 时）", "当前生效的逐合约/逐品种限额汇总。"),
+        ("rules[]", "对象数组", "命中的原始版本化规则明细与官方公告来源。"),
+    ]},
     "cme_definitions": {"group": "CME", "example": {"product": "ES", "as_of": "2026-09-02", "page_size": 2}, "source": "Databento GLBX.MDP3 历史定义，仅六个品种的单腿期货。", "fields": DEFINITION_FIELDS + PAGING},
     "cme_definition_history": {"group": "CME", "example": {"symbol": "ESU6"}, "source": "Databento GLBX.MDP3 历史定义变更；最多返回最近 50 个变更状态。", "fields": [
         ("symbol / asOf / observations", "字符串 / 日期 / 整数", "合约代码 / 查询截点 / 截点前原始观测条数。"),

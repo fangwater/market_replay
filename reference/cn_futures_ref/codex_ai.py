@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ class CodexSettings:
     base_url: str
     api_key: str
     provider: str
+    model: str = MODEL
+    reasoning_effort: str = REASONING_EFFORT
 
     @property
     def responses_url(self):
@@ -37,25 +40,86 @@ def _codex_home():
     return Path(configured).expanduser() if configured else Path.home() / ".codex"
 
 
+def _token_from_command(auth_config):
+    command = str(auth_config.get("command") or "").strip()
+    args = [str(item) for item in (auth_config.get("args") or [])]
+    if not command:
+        raise DataError("当前 Codex provider auth 未配置 command")
+    try:
+        completed = subprocess.run(
+            [command, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DataError("执行 Codex auth 命令失败：%s" % error)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise DataError("Codex auth 命令返回状态 %s：%s" % (completed.returncode, detail[:200]))
+    raw = (completed.stdout or "").strip()
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for key in ("token", "api_key", "access_token", "OPENAI_API_KEY"):
+                    if parsed.get(key):
+                        return str(parsed[key]).strip()
+        except json.JSONDecodeError:
+            pass
+    return raw
+
+
+def _resolve_api_key(provider, auth_path):
+    provider_auth = provider.get("auth")
+    if isinstance(provider_auth, dict) and provider_auth.get("command"):
+        token = _token_from_command(provider_auth)
+        if not token:
+            raise DataError("Codex provider auth 命令未返回有效密钥")
+        return token
+    bearer = str(provider.get("experimental_bearer_token") or "").strip()
+    if bearer:
+        return bearer
+    env_key = str(provider.get("env_key") or "").strip()
+    if env_key:
+        token = str(os.environ.get(env_key) or "").strip()
+        if token:
+            return token
+    try:
+        auth = json.loads(auth_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise DataError("无法读取当前 Codex auth.json：%s" % error)
+    api_key = str(auth.get("OPENAI_API_KEY") or "").strip()
+    if not api_key:
+        raise DataError("当前 Codex auth.json 未配置 OPENAI_API_KEY")
+    return api_key
+
+
 def load_settings():
     root = _codex_home()
     config_path, auth_path = root / "config.toml", root / "auth.json"
     try:
         with config_path.open("rb") as handle:
             config = tomllib.load(handle)
-        auth = json.loads(auth_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        raise DataError("无法读取当前 Codex API 配置：%s" % error)
+    except (OSError, ValueError) as error:
+        raise DataError("无法读取当前 Codex config.toml：%s" % error)
     provider_name = str(config.get("model_provider") or "OpenAI")
     providers = config.get("model_providers") or {}
     provider = providers.get(provider_name) or providers.get("OpenAI") or {}
     base_url = str(provider.get("base_url") or "").strip()
-    api_key = str(auth.get("OPENAI_API_KEY") or "").strip()
     if not base_url:
         raise DataError("当前 Codex model provider 未配置 base_url")
-    if not api_key:
-        raise DataError("当前 Codex auth.json 未配置 OPENAI_API_KEY")
-    return CodexSettings(base_url=base_url, api_key=api_key, provider=provider_name)
+    api_key = _resolve_api_key(provider, auth_path)
+    model = str(config.get("model") or MODEL).strip() or MODEL
+    effort = str(config.get("model_reasoning_effort") or REASONING_EFFORT).strip() or REASONING_EFFORT
+    return CodexSettings(
+        base_url=base_url,
+        api_key=api_key,
+        provider=provider_name,
+        model=model,
+        reasoning_effort=effort,
+    )
 
 
 def configuration_status():
@@ -65,8 +129,8 @@ def configuration_status():
             "available": True,
             "provider": settings.provider,
             "baseUrl": settings.base_url,
-            "model": MODEL,
-            "reasoningEffort": REASONING_EFFORT,
+            "model": settings.model,
+            "reasoningEffort": settings.reasoning_effort,
         }
     except DataError as error:
         return {
@@ -83,7 +147,7 @@ RULE_SCHEMA = {
     "properties": {
         "relevance": {
             "type": "string",
-            "enum": ["MESSAGE_FEE", "RELATED", "NOT_RELEVANT"],
+            "enum": ["MESSAGE_FEE", "ORDER_LIMIT", "BOTH", "RELATED", "NOT_RELEVANT"],
         },
         "summary": {"type": "string"},
         "change_summary": {"type": "string"},
@@ -149,21 +213,58 @@ RULE_SCHEMA = {
                 ],
             },
         },
+        "order_limit_rules": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "rule_id": {"type": "string"},
+                    "exchange": {
+                        "type": "string",
+                        "enum": ["CFFEX", "SHFE", "INE", "DCE", "CZCE", "GFEX"],
+                    },
+                    "product_id": {"type": "string"},
+                    "contracts": {"type": "array", "items": {"type": "string"}},
+                    "instrument_type": {
+                        "type": "string", "enum": ["FUTURE", "OPTION", "BOTH"],
+                    },
+                    "effective_from": {"type": "string"},
+                    "effective_to": {"type": ["string", "null"]},
+                    "min_open_lots": {"type": ["integer", "null"]},
+                    "min_close_lots": {"type": ["integer", "null"]},
+                    "max_order_lots": {"type": ["integer", "null"]},
+                    "max_daily_open_lots": {"type": ["integer", "null"]},
+                    "exemptions": {"type": "array", "items": {"type": "string"}},
+                    "evidence": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": [
+                    "rule_id", "exchange", "product_id", "contracts",
+                    "instrument_type", "effective_from", "effective_to",
+                    "min_open_lots", "min_close_lots", "max_order_lots",
+                    "max_daily_open_lots", "exemptions", "evidence",
+                ],
+            },
+        },
     },
     "required": [
         "relevance", "summary", "change_summary", "requires_manual_review",
-        "uncertainties", "rules",
+        "uncertainties", "rules", "order_limit_rules",
     ],
 }
 
 
-INSTRUCTIONS = """你是中国期货交易所期货申报费规则审校助手。只根据给定公告正文和附件提取规则，不得使用记忆补全缺失值。
+INSTRUCTIONS = """你是中国期货交易所期货交易规则审校助手。只根据给定公告正文和附件提取规则，不得使用记忆补全缺失值。
 只分析期货规则，纯期权公告标记为 NOT_RELEVANT；公告同时涉及期货和期权时，只提取期货部分，不生成 OPTION 规则。
-重点识别期货申报费的适用品种、生效日、统计粒度、信息量定义、OTR 公式、无成交分母、分档费率和豁免。
-费率表不完整、图片不可读、适用范围不明确或生效日缺失时，不要生成可执行规则；把问题写入 uncertainties。
-products 使用交易品种代码并大写；effective_from/effective_to 使用 YYYY-MM-DD；无结束日用 null。
-公告明确按交易日、客户和单个合约统计时，aggregation_scope 必须返回固定值 trading_day+account+instrument。
-费率字段只返回不带“元/笔”等单位的十进制数字字符串。
+同时识别两类可执行期货规则：
+1. 申报费规则（rules）：适用品种、生效日、统计粒度、信息量定义、OTR 公式、无成交分母、分档费率和豁免。
+   - products 使用交易品种代码并大写；aggregation_scope 明确按交易日、客户和单个合约统计时返回固定值 trading_day+account+instrument；费率只返回不带“元/笔”等单位的十进制数字字符串。
+2. 交易指令手数与限额规则（order_limit_rules）：每次最小开仓下单量（min_open_lots）、每次最小平仓下单量（min_close_lots）、每次最大下单量（max_order_lots）、非期货公司会员/客户单日开仓量限制（max_daily_open_lots）。
+   - product_id 使用大写交易品种代码（如 AP、LC、PS、PD）；contracts 列出公告明确指定的具体期货合约代码并大写（如 ["AP2701"]、["LC2610","LC2611"]），若明确适用于该品种全部期货合约则为空数组 []。
+   - 公告未提及的限额字段必须填 null，不得猜测或补默认 1 手。
+   - 仅涉及申报费时 relevance="MESSAGE_FEE"；仅涉及下单手数/交易限额时 relevance="ORDER_LIMIT"；两者皆有时 relevance="BOTH"；涉及其他保证金/手续费/交割等期货参数但无这两类可执行规则时 relevance="RELATED"。
+规则表不完整、图片不可读、适用合约/品种不明确或生效日缺失时，不要生成可执行规则；把问题写入 uncertainties。
+effective_from/effective_to 使用 YYYY-MM-DD；无结束日用 null。
 每条可执行规则都必须给出来自公告的简短 evidence。候选规则始终需要人工审核。"""
 
 
@@ -195,10 +296,10 @@ def _input_content(notice, assets):
     return content
 
 
-def build_request(notice, assets):
+def build_request(notice, assets, model=None, reasoning_effort=None):
     return {
-        "model": MODEL,
-        "reasoning": {"effort": REASONING_EFFORT},
+        "model": model or MODEL,
+        "reasoning": {"effort": reasoning_effort or REASONING_EFFORT},
         "store": False,
         "instructions": INSTRUCTIONS,
         "input": [{"role": "user", "content": _input_content(notice, assets)}],
@@ -229,11 +330,14 @@ def _output_text(response):
 
 def analyze_notice(notice, assets, timeout=240):
     settings = load_settings()
-    payload = json.dumps(build_request(notice, assets), ensure_ascii=False).encode("utf-8")
+    payload = json.dumps(
+        build_request(notice, assets, model=settings.model, reasoning_effort=settings.reasoning_effort),
+        ensure_ascii=False,
+    ).encode("utf-8")
     request = urllib.request.Request(settings.responses_url, data=payload, method="POST", headers={
         "Authorization": "Bearer %s" % settings.api_key,
         "Content-Type": "application/json",
-        "User-Agent": "cn-futures-reference/0.4.0",
+        "User-Agent": "cn-futures-reference/0.5.0",
     })
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

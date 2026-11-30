@@ -198,12 +198,17 @@ class ReferenceApiHandler(BaseHTTPRequestHandler):
                     "POST /api/v1/fees/estimate", "POST /api/v1/fees/round-trip",
                     "GET /api/v1/announcements",
                     "POST /api/v1/announcements/refresh",
+                    "POST /api/v1/announcements/import",
                     "GET /api/v1/announcements/{id}/raw",
                     "GET /api/v1/announcement-assets/{id}",
                     "GET /api/v1/message-fee-rules",
                     "POST /api/v1/message-fee-rules/{id}/review",
                     "POST /api/v1/message-fee-rules/import",
                     "POST /api/v1/message-fee/calculate",
+                    "GET /api/v1/order-limits",
+                    "GET /api/v1/order-limits/effective",
+                    "POST /api/v1/order-limits/{id}/review",
+                    "POST /api/v1/order-limits/import",
                 ],
             })
         if path == "/api/v1/data-state":
@@ -265,6 +270,20 @@ class ReferenceApiHandler(BaseHTTPRequestHandler):
             finally:
                 connection.close()
             return self._json({"rules": rules})
+        if path == "/api/v1/order-limits":
+            rules = services.list_order_limit_rules(
+                self.database, value("status"), value("venue"), value("product")
+            )
+            return self._json({"rules": rules})
+        if path == "/api/v1/order-limits/effective":
+            return self._json(services.effective_order_limits(
+                self.database,
+                as_of=as_of,
+                venue=value("venue"),
+                product=value("product"),
+                instrument=value("instrument"),
+                status=value("status", "VERIFIED"),
+            ))
         if path.startswith("/api/v1/exchanges/"):
             venue = unquote(path.rsplit("/", 1)[1])
             return self._json(
@@ -328,6 +347,49 @@ class ReferenceApiHandler(BaseHTTPRequestHandler):
                 retries=max(0, min(int(body.get("retries", 0)), 3)),
             )
             return self._json(result, HTTPStatus.CREATED)
+        if path == "/api/v1/announcements/import":
+            text = body.get("text")
+            if text is None and isinstance(body.get("contentBase64"), str):
+                try:
+                    text = base64.b64decode(body["contentBase64"], validate=True).decode("utf-8-sig")
+                except (ValueError, UnicodeDecodeError):
+                    raise DataError("contentBase64 must contain UTF-8 text")
+            result = services.import_notice(
+                self.database,
+                venue=body.get("venue"),
+                title=body.get("title"),
+                source_url=body.get("sourceUrl"),
+                content_text=text,
+                published_date=body.get("publishedDate"),
+                analyze=bool(body.get("analyze", True)),
+            )
+            return self._json(result, HTTPStatus.CREATED)
+        if path == "/api/v1/order-limits/import":
+            encoded = body.get("contentBase64")
+            if isinstance(encoded, str):
+                try:
+                    text = base64.b64decode(encoded, validate=True).decode("utf-8-sig")
+                except (ValueError, UnicodeDecodeError):
+                    raise DataError("contentBase64 must contain UTF-8 JSON")
+            elif "rules" in body or "order_limit_rules" in body:
+                text = json.dumps(body, ensure_ascii=False)
+            else:
+                raise DataError("contentBase64 or rules is required")
+            default_status = "VERIFIED" if body.get("verified") else "PENDING"
+            connection = storage.connect(self.database)
+            try:
+                result = services.import_order_limit_rules(connection, text, default_status)
+            finally:
+                connection.close()
+            return self._json(result, HTTPStatus.CREATED if result["inserted"] else HTTPStatus.OK)
+        if path.startswith("/api/v1/order-limits/") and path.endswith("/review"):
+            parts = path.split("/")
+            if len(parts) != 6 or not parts[4].isdigit():
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            return self._json(services.review_order_limit_rule(
+                self.database, int(parts[4]), str(body.get("status") or "").upper(),
+                body.get("note"),
+            ))
         if path == "/api/v1/message-fee-rules/import":
             encoded = body.get("contentBase64")
             if not isinstance(encoded, str):

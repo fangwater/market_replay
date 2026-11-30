@@ -190,6 +190,21 @@ async def cn_message_fee_rules(status: Literal["VERIFIED", "PENDING", "REJECTED"
     return await get_json("cn", "message-fee-rules", status=status)
 
 
+@tool("国内期货最小开仓与交易限额")
+async def cn_order_limits(
+    venue: Venue | None = None,
+    product: Code | None = None,
+    instrument: Code | None = None,
+    as_of: date | None = None,
+    status: Literal["VERIFIED", "PENDING", "REJECTED"] = "VERIFIED",
+) -> dict[str, Any]:
+    """查询经审核生效的交易所最小开仓下单量、最小平仓量、最大单笔量及单日开仓限额；支持郑商所 3/4 位合约代码自动匹配（如 AP701 / AP2701）。"""
+    return await get_json(
+        "cn", "order-limits/effective",
+        venue=venue, product=product, instrument=instrument, asOf=as_of, status=status,
+    )
+
+
 @tool("CME 历史合约定义列表")
 async def cme_definitions(
     product: Product | None = None, as_of: date | None = None,

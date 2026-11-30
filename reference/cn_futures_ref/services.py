@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 from urllib.parse import parse_qs, urlsplit
 
-from . import announcements, codex_ai, message_fees, source, storage, trading_sessions
+from . import announcements, codex_ai, message_fees, order_limits, source, storage, trading_sessions
 from .models import (
     DB_COLUMNS, DEFAULT_SESSION_SOURCE_URL, DEFAULT_SOURCE_URL, DataError,
     OVERRIDABLE_FIELDS, SESSION_SOURCE_TYPE, SOURCE_TYPE, VENUE_NAMES, VERSION,
@@ -334,10 +334,17 @@ def announcement_dashboard(database, venue=None, limit=100):
             if rule["instrument_type"] != "OPTION"
             and (not venue or rule["exchange"].upper() == venue.upper())
         ]
+        limit_rules = [
+            rule for rule in storage.list_order_limit_rules(connection, venue=venue)
+            if rule["instrument_type"] != "OPTION"
+        ]
         latest_refresh = storage.latest_announcement_refresh(connection)
     finally:
         connection.close()
-    database_pending = sum(rule["review_status"] == "PENDING" for rule in rules)
+    database_pending = (
+        sum(rule["review_status"] == "PENDING" for rule in rules)
+        + sum(rule["review_status"] == "PENDING" for rule in limit_rules)
+    )
     incomplete = 0
     for item in items:
         candidates = [
@@ -346,16 +353,29 @@ def announcement_dashboard(database, venue=None, limit=100):
         ]
         saved_keys = {rule["rule_key"] for rule in item.get("rules", [])}
         incomplete += sum(candidate.get("rule_id") not in saved_keys for candidate in candidates)
+        limit_candidates = [
+            candidate for candidate in (item.get("raw_analysis") or {}).get("order_limit_rules", [])
+            if candidate.get("instrument_type") != "OPTION"
+        ]
+        saved_limit_keys = {rule["rule_key"] for rule in item.get("order_limit_rules", [])}
+        incomplete += sum(
+            candidate.get("rule_id") not in saved_limit_keys for candidate in limit_candidates
+        )
     exchanges = []
     for code, name in VENUE_NAMES.items():
         exchange_items = [item for item in items if item["venue"] == code]
         exchange_rules = [rule for rule in rules if rule["exchange"] == code]
+        exchange_limits = [rule for rule in limit_rules if rule["exchange"] == code]
         exchanges.append({
             "code": code,
             "name": name,
             "announcements": len(exchange_items),
-            "pendingRules": sum(
-                rule["review_status"] == "PENDING" for rule in exchange_rules
+            "pendingRules": (
+                sum(rule["review_status"] == "PENDING" for rule in exchange_rules)
+                + sum(rule["review_status"] == "PENDING" for rule in exchange_limits)
+            ),
+            "verifiedOrderLimits": sum(
+                rule["review_status"] == "VERIFIED" for rule in exchange_limits
             ),
         })
     return {
@@ -368,13 +388,49 @@ def announcement_dashboard(database, venue=None, limit=100):
             "pendingRules": database_pending + incomplete,
             "executablePendingRules": database_pending,
             "incompleteCandidates": incomplete,
-            "verifiedRules": sum(rule["review_status"] == "VERIFIED" for rule in rules),
+            "verifiedRules": (
+                sum(rule["review_status"] == "VERIFIED" for rule in rules)
+                + sum(rule["review_status"] == "VERIFIED" for rule in limit_rules)
+            ),
+            "verifiedOrderLimits": sum(
+                rule["review_status"] == "VERIFIED" for rule in limit_rules
+            ),
+            "pendingOrderLimits": sum(
+                rule["review_status"] == "PENDING" for rule in limit_rules
+            ),
             "failedAnalyses": sum(item.get("analysis_status") == "FAILED" for item in items),
         },
         "exchanges": exchanges,
         "announcements": items,
         "rules": rules,
+        "orderLimitRules": limit_rules,
     }
+
+
+def _analyze_and_store_notice(connection, notice, assets):
+    ai_status = codex_ai.configuration_status()
+    model = ai_status.get("model") or codex_ai.MODEL
+    effort = ai_status.get("reasoningEffort") or codex_ai.REASONING_EFFORT
+    analysis, response_id = codex_ai.analyze_notice(notice, assets)
+    analysis_id = storage.save_announcement_analysis(
+        connection, notice["version_id"], analysis,
+        model, effort, response_id,
+    )
+    rules = message_fees.save_analysis_rules(connection, analysis_id, analysis, notice)
+    limits = order_limits.save_analysis_rules(connection, analysis_id, analysis, notice)
+    invalid = list(rules["invalid"]) + list(limits["invalid"])
+    if invalid:
+        analysis["validation_errors"] = invalid
+        analysis.setdefault("uncertainties", []).extend(
+            "候选规则 %s 未入库：%s" % (
+                item.get("ruleId") or "未命名", item["error"]
+            ) for item in invalid
+        )
+        storage.save_announcement_analysis(
+            connection, notice["version_id"], analysis,
+            model, effort, response_id,
+        )
+    return analysis_id, analysis, rules, limits
 
 
 def refresh_announcements(database, page_count=5, per_source_limit=8,
@@ -394,6 +450,8 @@ def refresh_announcements(database, page_count=5, per_source_limit=8,
         analysis_result = {
             "attempted": len(pending), "completed": 0, "failed": 0,
             "rulesInserted": 0, "rulesConfirmed": 0, "invalidRules": [],
+            "orderLimitRulesInserted": 0, "orderLimitRulesConfirmed": 0,
+            "invalidOrderLimitRules": [],
             "errors": [],
         }
         for notice in pending:
@@ -401,34 +459,21 @@ def refresh_announcements(database, page_count=5, per_source_limit=8,
                 connection, notice["version_id"], include_content=True
             )
             try:
-                analysis, response_id = codex_ai.analyze_notice(notice, assets)
-                analysis_id = storage.save_announcement_analysis(
-                    connection, notice["version_id"], analysis,
-                    codex_ai.MODEL, codex_ai.REASONING_EFFORT, response_id,
-                )
-                rules = message_fees.save_analysis_rules(
-                    connection, analysis_id, analysis, notice
-                )
-                if rules["invalid"]:
-                    analysis["validation_errors"] = rules["invalid"]
-                    analysis.setdefault("uncertainties", []).extend(
-                        "候选规则 %s 未入库：%s" % (
-                            item.get("ruleId") or "未命名", item["error"]
-                        ) for item in rules["invalid"]
-                    )
-                    storage.save_announcement_analysis(
-                        connection, notice["version_id"], analysis,
-                        codex_ai.MODEL, codex_ai.REASONING_EFFORT, response_id,
-                    )
+                _, _, rules, limits = _analyze_and_store_notice(connection, notice, assets)
                 analysis_result["completed"] += 1
                 analysis_result["rulesInserted"] += rules["inserted"]
                 analysis_result["rulesConfirmed"] += rules["confirmed"]
                 analysis_result["invalidRules"].extend(rules["invalid"])
+                analysis_result["orderLimitRulesInserted"] += limits["inserted"]
+                analysis_result["orderLimitRulesConfirmed"] += limits["confirmed"]
+                analysis_result["invalidOrderLimitRules"].extend(limits["invalid"])
             except Exception as error:
                 message = str(error)
+                ai_status = codex_ai.configuration_status()
                 storage.save_announcement_analysis(
                     connection, notice["version_id"], None,
-                    codex_ai.MODEL, codex_ai.REASONING_EFFORT,
+                    ai_status.get("model") or codex_ai.MODEL,
+                    ai_status.get("reasoningEffort") or codex_ai.REASONING_EFFORT,
                     error_message=message[:4000],
                 )
                 analysis_result["failed"] += 1
@@ -454,6 +499,52 @@ def refresh_announcements(database, page_count=5, per_source_limit=8,
         connection.close()
 
 
+def import_notice(database, venue, title, source_url, content_text,
+                  published_date=None, content_type="text/plain; charset=utf-8",
+                  analyze=True):
+    venue = normalize_venue(venue)
+    if venue not in VENUE_NAMES:
+        raise DataError("unsupported exchange venue: %r" % venue)
+    title = str(title or "").strip()
+    source_url = str(source_url or "").strip()
+    text = str(content_text or "").strip()
+    if not title or not source_url or not text:
+        raise DataError("venue, title, sourceUrl, and text are required")
+    parsed_date = source.parse_date(published_date, "publishedDate") if published_date else None
+    observed_at = datetime.now(timezone.utc).replace(microsecond=0)
+    raw_bytes = text.encode("utf-8")
+    connection = storage.connect(database)
+    try:
+        merged = storage.merge_announcement(
+            connection,
+            {"venue": venue, "title": title, "url": source_url, "published_date": parsed_date},
+            raw_bytes, content_type, text, [], observed_at,
+        )
+        result = {"status": "imported", "announcement": merged, "analysis": None}
+        if analyze:
+            notice = {
+                "announcement_id": merged["announcement_id"],
+                "version_id": merged["version_id"],
+                "venue": venue,
+                "title": title,
+                "source_url": source_url,
+                "published_date": parsed_date,
+                "content_sha256": merged["content_sha256"],
+                "extracted_text": text,
+            }
+            analysis_id, analysis, rules, limits = _analyze_and_store_notice(connection, notice, [])
+            result["analysis"] = {
+                "analysisId": analysis_id,
+                "relevance": analysis.get("relevance"),
+                "summary": analysis.get("summary"),
+                "messageFeeRules": rules,
+                "orderLimitRules": limits,
+            }
+        return result
+    finally:
+        connection.close()
+
+
 def review_message_fee_rule(database, rule_id, status, note=None):
     connection = storage.connect(database)
     try:
@@ -468,3 +559,40 @@ def import_message_fee_rules(connection, text, default_review_status="PENDING"):
 
 def calculate_message_fees(connection, csv_text):
     return message_fees.calculate_csv(connection, csv_text)
+
+
+def review_order_limit_rule(database, rule_id, status, note=None):
+    connection = storage.connect(database)
+    try:
+        return storage.review_order_limit_rule(connection, rule_id, status, note)
+    finally:
+        connection.close()
+
+
+def import_order_limit_rules(connection, text, default_review_status="PENDING"):
+    return order_limits.import_json(connection, text, default_review_status)
+
+
+def list_order_limit_rules(database, status=None, venue=None, product=None):
+    connection = storage.connect(database)
+    try:
+        normalized_venue = normalize_venue(venue) if venue else None
+        return storage.list_order_limit_rules(connection, status, normalized_venue, product)
+    finally:
+        connection.close()
+
+
+def effective_order_limits(database, as_of=None, venue=None, product=None,
+                           instrument=None, status="VERIFIED"):
+    connection = storage.connect(database)
+    try:
+        normalized_venue = normalize_venue(venue) if venue else None
+        status_filter = None if str(status or "").upper() == "ALL" else (status or "VERIFIED")
+        rules = storage.list_order_limit_rules(
+            connection, status_filter, normalized_venue, None
+        )
+    finally:
+        connection.close()
+    return order_limits.resolve_effective(
+        rules, as_of=as_of, venue=normalized_venue, product=product, instrument=instrument
+    )

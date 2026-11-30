@@ -27,6 +27,22 @@ NOTICE_KEYWORDS = (
     "手续费收取标准",
     "交易手续费标准",
     "结算参数",
+    "最小开仓",
+    "下单量",
+    "下单数量",
+    "交易限额",
+    "开仓量",
+    "交易指令",
+    "交易参数",
+    "有关事项的公告",
+    "有关事项的通知",
+)
+
+_WAF_MARKERS = (
+    "<title>WEB 应用防火墙</title>",
+    "<title>Web Application Firewall</title>",
+    'id="js-challenge"',
+    "#js-challenge,#slider",
 )
 
 MAX_LIST_BYTES = 4 * 1024 * 1024
@@ -163,7 +179,10 @@ def _decode_html(content, content_type=""):
     encodings.extend(("utf-8-sig", "utf-8", "gb18030"))
     for encoding in dict.fromkeys(encodings):
         try:
-            return content.decode(encoding)
+            text = content.decode(encoding)
+            if any(marker in text[:4096] for marker in _WAF_MARKERS):
+                raise DataError("exchange site returned WAF/anti-bot challenge")
+            return text
         except (LookupError, UnicodeDecodeError):
             continue
     raise DataError("could not decode exchange notice HTML")

@@ -60,7 +60,7 @@ python cn_futures_ref.py refresh-announcements
 
 每日任务同步 OpenCTP 手续费参考数据和连续竞价时段，不会拉取或分析公告。每次公告刷新均在 `announcement_refresh_runs` 中记录 `trigger_type=MANUAL`。
 
-分析服务直接读取当前用户的 `~/.codex/config.toml` 和 `~/.codex/auth.json`，使用其中的 model provider `base_url` 和 `OPENAI_API_KEY`。仓库及 `.env` 不保存或复制密钥。模型固定为 `gpt-5.6-sol`，Responses API 参数固定为 `reasoning.effort=high`，并关闭响应存储。可通过 `CN_FUTURES_REF_CODEX_HOME` 指向另一份同结构配置。
+分析服务直接读取当前用户的 `~/.codex/config.toml`（优先使用当前 `model_provider` 配置的 `auth.command`、`experimental_bearer_token` 或 `env_key`，否则回退 `~/.codex/auth.json` 的 `OPENAI_API_KEY`）以及其中配置的 `model` / `model_reasoning_effort`（未配置时默认 `gpt-5.6-sol` / `high`），并关闭响应存储。仓库及 `.env` 不保存或复制密钥。可通过 `CN_FUTURES_REF_CODEX_HOME` 指向另一份同结构配置。
 
 模型产出的规则默认是 `PENDING`。统计粒度、生效日或分档不完整的结果仅作为“待补充候选”保留在分析 JSON 中，不能审核通过，也不会参与计算。只有网页审核或导入时标记为 `VERIFIED` 的规则才可执行。
 
@@ -117,13 +117,18 @@ PYTHON_BIN=/home/fanghaizhou/market_replay/reference/.venv/bin/python
 | POST | `/api/v1/fees/estimate` | 单腿手续费估算 |
 | POST | `/api/v1/fees/round-trip` | 往返成本估算 |
 | GET | `/api/v1/announcements` | 公告、附件、分析和规则看板数据 |
-| POST | `/api/v1/announcements/refresh` | 人工拉取公告并分析新内容版本 |
+| POST | `/api/v1/announcements/refresh` | 人工拉取公告并分析新内容版本（同时抽取申报费与最小开仓/交易限额规则） |
+| POST | `/api/v1/announcements/import` | 手动导入受 WAF 限制交易所的公告原文并可选调用 AI 分析 |
 | GET | `/api/v1/announcements/{id}/raw` | 从 PG 读取公告 HTML 原文 |
 | GET | `/api/v1/announcement-assets/{id}` | 从 PG 读取公告附件 |
 | GET | `/api/v1/message-fee-rules` | 查询申报费规则 |
 | POST | `/api/v1/message-fee-rules/{id}/review` | 审核或驳回候选规则 |
 | POST | `/api/v1/message-fee-rules/import` | 导入 Base64 规则 JSON |
 | POST | `/api/v1/message-fee/calculate` | 使用 Base64 订单事件 CSV 计算申报费 |
+| GET | `/api/v1/order-limits` | 查询最小开仓量/交易限额版本化规则 |
+| GET | `/api/v1/order-limits/effective` | 按交易日解析生效的最小开仓量/限额元数据（支持郑商所 3/4 位合约代码） |
+| POST | `/api/v1/order-limits/{id}/review` | 审核或驳回候选最小开仓/限额规则 |
+| POST | `/api/v1/order-limits/import` | 导入最小开仓/限额规则 JSON |
 
 ## 项目结构
 
