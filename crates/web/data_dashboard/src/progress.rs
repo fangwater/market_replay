@@ -510,11 +510,28 @@ pub fn ib_progress(cfg: &IbConfig, catalog: Option<&crate::catalog::Catalog>) ->
     } else {
         OK
     };
+    let delivery_v = cfg
+        .delivery_state
+        .as_deref()
+        .and_then(|p| read_json(p).ok())
+        .map(|s| {
+            json!({
+                "status": s["status"],
+                "source_date_utc": s["source_date_utc"],
+                "updated_at_utc": s["updated_at_utc"],
+                "row_count": s["row_count"],
+                "exchange_count": s["exchange_count"],
+                "cross_check_checked": s["cross_check_checked"],
+                "cross_check_mismatches": s["cross_check_mismatches"],
+            })
+        })
+        .unwrap_or(Value::Null);
     json!({
         "status": status,
         "state": state_v,
         "state_age_hours": age_h.map(|h| (h * 10.0).round() / 10.0),
         "contracts_json_mtime": mtime(&cfg.contracts_json).map(fmt_time),
+        "delivery": delivery_v,
         "runs": runs,
         "catalog": cat,
         "problem_kinds": problem_kinds,

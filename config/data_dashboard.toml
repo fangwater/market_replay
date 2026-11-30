@@ -33,6 +33,7 @@ state = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/ib_kline_export/state
 contracts_json = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/ib_kline_export/ib_contracts.json"
 log_dir = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/logs/ib_kline_daily"
 problems_csv = "/mnt/nfs/30.100_cta_data/lseg/meta/problems/ib_kline/problems.csv"
+delivery_state = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/ibkr_delivery/state.json"
 
 [services]
 mdl_replay_config = "/home/fanghaizhou/market_replay/config/mdl_replay.toml"

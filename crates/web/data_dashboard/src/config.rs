@@ -55,6 +55,9 @@ pub struct IbConfig {
     pub contracts_json: PathBuf,
     pub log_dir: PathBuf,
     pub problems_csv: PathBuf,
+    /// State JSON written by `ibkr-delivery-daily` (read-only).
+    #[serde(default)]
+    pub delivery_state: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

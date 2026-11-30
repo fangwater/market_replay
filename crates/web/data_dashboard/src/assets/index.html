@@ -270,6 +270,7 @@ function jobDataUpTo(name) {
     case "cn-daily": return esc(d(sec("cn")).last_done || "–");
     case "lseg-daily": return esc((d(sec("lseg")).lseg_daily || {}).latest_day || "–");
     case "ib-kline-daily": { const i = d(sec("ib")).state; return i && i.updated_at_utc ? localTime(i.updated_at_utc) : "–"; }
+    case "ibkr-delivery-daily": { const dv = d(sec("ib")).delivery; return dv && (dv.source_date_utc || dv.updated_at_utc) ? localTime(dv.source_date_utc || dv.updated_at_utc) : "–"; }
     case "cn-reference-daily": return esc(d(sec("reference")).as_of || "–");
     case "size-thresholds-monthly": return esc(d(sec("size_thresholds")).latest_month || "–");
     default: return "–";

@@ -760,13 +760,17 @@ dependencies = [
  "chrono-tz 0.8.6",
  "clap",
  "csv",
+ "dingtalk",
  "env_logger 0.10.2",
  "futures-util",
  "log",
  "parquet",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
+ "tempfile",
  "tokio",
 ]
 
