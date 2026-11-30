@@ -10,6 +10,13 @@
 //!   becomes dominant on E (largest OI; tie -> nearer month). Only later months; never back.
 //! - **Deadline guard:** from the trading day `guard_days` before the current contract's risk
 //!   day, the largest-OI later safe contract takes over without the threshold.
+//! - **v2, three indicators** (`RuleConfig::indicators`, docs/cme_roll.md section 1A): instead of
+//!   the OI alone, each later safe contract gets the geometric mean of its candidate/current
+//!   ratios of OI (on D*), volume and L2 depth (on the latest trade date the current dominant
+//!   has activity for, fed by `observe_activity` before the cutoff). A ratio counts only when
+//!   both sides have the value and the current one is positive. The highest score above the
+//!   threshold switches (`Score`); the guard takes the highest score, or the largest OI when
+//!   no candidate has any ratio.
 use crate::contract::Month;
 use crate::risk::RiskTable;
 use chrono::{Duration, NaiveDate, NaiveTime, TimeZone};
@@ -31,6 +38,8 @@ pub struct RuleConfig {
     /// Only the next listed later month is a candidate (instead of the largest-OI later
     /// month). For CL, whose December contracts carry OI as large as the front month but trade about a tenth as much (docs/cme_roll.md section 4).
     pub next_only: bool,
+    /// v2: OI, volume and L2 depth together (geometric mean of the ratios).
+    pub indicators: bool,
 }
 
 impl Default for RuleConfig {
@@ -42,6 +51,7 @@ impl Default for RuleConfig {
             cutoff_minutes: 5,
             stale_days: 5,
             next_only: false,
+            indicators: false,
         }
     }
 }
@@ -84,6 +94,8 @@ pub enum Reason {
     Hold,
     /// OI of a later contract exceeded threshold x current.
     Oi,
+    /// v2: the combined score of a later contract exceeded the threshold.
+    Score,
     /// Deadline guard reached.
     Guard,
     /// Counterfactual path only: the current contract stopped publishing (expired).
@@ -103,6 +115,45 @@ pub struct Decision {
     pub lag: Option<usize>,
     pub current_oi: Option<i64>,
     pub best: Option<(Month, i64)>,
+    /// v2: trade date of the volume / depth comparison.
+    pub activity_date: Option<NaiveDate>,
+    /// v2: the best-scoring later contract, its score and its ratios (OI, volume, depth).
+    pub score: Option<Scored>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scored {
+    pub month: Month,
+    pub score: f64,
+    pub oi: Option<f64>,
+    pub volume: Option<f64>,
+    pub depth: Option<f64>,
+}
+
+/// One trade date of a contract: volume and L2 top-5 depth (None: no L2 that day).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Activity {
+    pub volume: u64,
+    pub depth: Option<f64>,
+}
+
+fn ratio(c: Option<f64>, p: Option<f64>) -> Option<f64> {
+    match (c, p) {
+        (Some(c), Some(p)) if p > 0.0 => Some(c / p),
+        _ => None,
+    }
+}
+
+/// Geometric mean of the ratios present; None when none is.
+pub fn geometric_mean(ratios: &[Option<f64>]) -> Option<f64> {
+    let r: Vec<f64> = ratios.iter().flatten().copied().collect();
+    if r.is_empty() {
+        return None;
+    }
+    if r.iter().any(|x| *x <= 0.0) {
+        return Some(0.0);
+    }
+    Some((r.iter().map(|x| x.ln()).sum::<f64>() / r.len() as f64).exp())
 }
 
 pub struct Engine {
@@ -110,6 +161,8 @@ pub struct Engine {
     product: String,
     /// Latest published value per (contract, trade date); only recent dates are kept.
     known: HashMap<Month, BTreeMap<NaiveDate, i64>>,
+    /// v2: volume and depth per (contract, trade date); only recent dates are kept.
+    activity: HashMap<Month, BTreeMap<NaiveDate, Activity>>,
     current: Option<Month>,
 }
 
@@ -121,6 +174,7 @@ impl Engine {
             cfg,
             product: product.into(),
             known: HashMap::new(),
+            activity: HashMap::new(),
             current: None,
         }
     }
@@ -135,6 +189,15 @@ impl Engine {
     pub fn observe(&mut self, month: Month, oi_date: NaiveDate, value: i64) {
         let dates = self.known.entry(month).or_default();
         dates.insert(oi_date, value);
+        while dates.len() > KEEP_DATES {
+            dates.pop_first();
+        }
+    }
+
+    /// v2: volume and depth of a trade date whose session ended before the next cutoff.
+    pub fn observe_activity(&mut self, month: Month, trade_date: NaiveDate, a: Activity) {
+        let dates = self.activity.entry(month).or_default();
+        dates.insert(trade_date, a);
         while dates.len() > KEEP_DATES {
             dates.pop_first();
         }
@@ -197,6 +260,8 @@ impl Engine {
                 lag: latest.and_then(lag_of),
                 current_oi: best.map(|(_, v)| v),
                 best,
+                activity_date: None,
+                score: None,
             };
         };
         let d_star = self
@@ -210,17 +275,42 @@ impl Engine {
         let stale = lag.is_none_or(|l| l > self.cfg.stale_days);
         let oi_met = matches!((best, current_oi),
             (Some((_, v)), Some(c)) if (v as f64) > self.cfg.threshold * c as f64);
-        // `Guard` only when the guard changes the outcome; on a day both hold it is `Oi`.
-        let reason = if oi_met {
-            Reason::Oi
+        // v2: the activity date is the latest trade date the current contract has activity for
+        let t_star = self
+            .activity
+            .get(&cur)
+            .and_then(|v| v.range(..e).next_back().map(|(d, _)| *d));
+        let scored = if self.cfg.indicators {
+            self.best_score(cur, d_star, t_star, safe)
+        } else {
+            None
+        };
+        let met = if self.cfg.indicators {
+            scored.is_some_and(|s| s.score > self.cfg.threshold)
+        } else {
+            oi_met
+        };
+        // the contract a switch goes to: by score in v2 (largest OI when nothing scores)
+        let target = if self.cfg.indicators {
+            scored.map(|s| s.month).or(best.map(|(m, _)| m))
+        } else {
+            best.map(|(m, _)| m)
+        };
+        // `Guard` only when the guard changes the outcome; on a day both hold it is `Oi`/`Score`.
+        let reason = if met {
+            if self.cfg.indicators {
+                Reason::Score
+            } else {
+                Reason::Oi
+            }
         } else if guarded {
-            if best.is_some() {
+            if target.is_some() {
                 Reason::Guard
             } else {
                 Reason::Blocked
             }
         } else if !self.cfg.guard && stale {
-            if best.is_some() {
+            if target.is_some() {
                 Reason::Expired
             } else {
                 Reason::Blocked
@@ -228,8 +318,11 @@ impl Engine {
         } else {
             Reason::Hold
         };
-        if matches!(reason, Reason::Oi | Reason::Guard | Reason::Expired) {
-            self.current = best.map(|(m, _)| m);
+        if matches!(
+            reason,
+            Reason::Oi | Reason::Score | Reason::Guard | Reason::Expired
+        ) {
+            self.current = target;
         }
         Decision {
             day: e,
@@ -239,7 +332,64 @@ impl Engine {
             lag,
             current_oi,
             best,
+            activity_date: t_star,
+            score: scored,
         }
+    }
+
+    /// v2: the later safe contract with the highest combined score (tie -> nearer month; with
+    /// `next_only` only the nearest later month that has any ratio).
+    fn best_score(
+        &self,
+        cur: Month,
+        d_star: Option<NaiveDate>,
+        t_star: Option<NaiveDate>,
+        safe: impl Fn(Month) -> bool,
+    ) -> Option<Scored> {
+        let oi = |m: Month| {
+            d_star.and_then(|d| {
+                self.known
+                    .get(&m)
+                    .and_then(|v| v.get(&d))
+                    .map(|x| *x as f64)
+            })
+        };
+        let act =
+            |m: Month| t_star.and_then(|t| self.activity.get(&m).and_then(|v| v.get(&t)).copied());
+        let (cur_oi, cur_act) = (oi(cur), act(cur));
+        let mut months: Vec<Month> = self
+            .known
+            .keys()
+            .chain(self.activity.keys())
+            .copied()
+            .filter(|m| *m > cur && safe(*m))
+            .collect();
+        months.sort();
+        months.dedup();
+        let mut best: Option<Scored> = None;
+        for m in months {
+            let a = act(m);
+            let r_oi = ratio(oi(m), cur_oi);
+            let r_vol = ratio(a.map(|x| x.volume as f64), cur_act.map(|x| x.volume as f64));
+            let r_dep = ratio(a.and_then(|x| x.depth), cur_act.and_then(|x| x.depth));
+            let Some(score) = geometric_mean(&[r_oi, r_vol, r_dep]) else {
+                continue;
+            };
+            let s = Scored {
+                month: m,
+                score,
+                oi: r_oi,
+                volume: r_vol,
+                depth: r_dep,
+            };
+            if self.cfg.next_only {
+                return Some(s);
+            }
+            if best.is_none_or(|b| score > b.score) {
+                best = Some(s);
+            }
+        }
+        best
     }
 }
 
@@ -337,6 +487,87 @@ mod tests {
         e.observe(u, d("2026-08-25"), 1000);
         e.observe(z, d("2026-08-25"), 10);
         assert_eq!(e.decide(&cal, 5, &risk).contract, Some(z));
+    }
+
+    fn v2() -> RuleConfig {
+        RuleConfig {
+            indicators: true,
+            ..RuleConfig::default()
+        }
+    }
+    fn act(volume: u64, depth: Option<f64>) -> Activity {
+        Activity { volume, depth }
+    }
+
+    #[test]
+    fn v2_volume_and_depth_can_lead_the_oi() {
+        let (cal, risk) = setup();
+        let (u, z) = (Month::new(2026, 9), Month::new(2026, 12));
+        let mut e = Engine::new("TY", v2());
+        e.observe(u, d("2026-08-20"), 100);
+        e.observe(z, d("2026-08-20"), 50);
+        assert_eq!(e.decide(&cal, 2, &risk).reason, Reason::Seed);
+        // OI equal, volume 1.5x, depth 1.2x: (1 * 1.5 * 1.2)^(1/3) = 1.216 > 1.1
+        e.observe(u, d("2026-08-21"), 100);
+        e.observe(z, d("2026-08-21"), 100);
+        e.observe_activity(u, d("2026-08-24"), act(1000, Some(500.0)));
+        e.observe_activity(z, d("2026-08-24"), act(1500, Some(600.0)));
+        let x = e.decide(&cal, 3, &risk);
+        assert_eq!((x.reason, x.contract), (Reason::Score, Some(z)));
+        let s = x.score.unwrap();
+        assert_eq!((s.oi, s.volume, s.depth), (Some(1.0), Some(1.5), Some(1.2)));
+        assert!((s.score - 1.8f64.powf(1.0 / 3.0)).abs() < 1e-12);
+        assert_eq!(x.activity_date, Some(d("2026-08-24")));
+    }
+
+    #[test]
+    fn v2_without_l2_uses_the_other_two_and_one_alone_does_not_switch() {
+        let (cal, risk) = setup();
+        let (u, z) = (Month::new(2026, 9), Month::new(2026, 12));
+        let mut e = Engine::new("TY", v2());
+        e.observe(u, d("2026-08-20"), 100);
+        e.observe(z, d("2026-08-20"), 50);
+        e.decide(&cal, 2, &risk);
+        // volume 2x but OI half: sqrt(0.5 * 2) = 1 -> hold
+        e.observe(u, d("2026-08-21"), 100);
+        e.observe(z, d("2026-08-21"), 50);
+        e.observe_activity(u, d("2026-08-21"), act(1000, None));
+        e.observe_activity(z, d("2026-08-21"), act(2000, None));
+        let x = e.decide(&cal, 3, &risk);
+        assert_eq!(x.reason, Reason::Hold);
+        assert_eq!(x.score.unwrap().depth, None);
+        // OI 1.05, volume 1.2: sqrt(1.26) = 1.122 -> switch
+        e.observe(u, d("2026-08-24"), 100);
+        e.observe(z, d("2026-08-24"), 105);
+        e.observe_activity(u, d("2026-08-24"), act(1000, None));
+        e.observe_activity(z, d("2026-08-24"), act(1200, None));
+        assert_eq!(e.decide(&cal, 4, &risk).reason, Reason::Score);
+    }
+
+    #[test]
+    fn v2_activity_on_or_after_the_decision_day_is_not_used() {
+        let (cal, risk) = setup();
+        let (u, z) = (Month::new(2026, 9), Month::new(2026, 12));
+        let mut e = Engine::new("TY", v2());
+        e.observe(u, d("2026-08-20"), 100);
+        e.observe(z, d("2026-08-20"), 50);
+        e.decide(&cal, 2, &risk);
+        e.observe(u, d("2026-08-21"), 100);
+        e.observe(z, d("2026-08-21"), 100);
+        // the decision day itself (2026-08-25, index 3) is not finished yet
+        e.observe_activity(u, d("2026-08-25"), act(1, Some(1.0)));
+        e.observe_activity(z, d("2026-08-25"), act(9, Some(9.0)));
+        let x = e.decide(&cal, 3, &risk);
+        assert_eq!((x.reason, x.activity_date), (Reason::Hold, None));
+    }
+
+    #[test]
+    fn v2_ratio_rules() {
+        assert_eq!(geometric_mean(&[None, None]), None);
+        assert_eq!(geometric_mean(&[Some(4.0), None, Some(1.0)]), Some(2.0));
+        assert_eq!(geometric_mean(&[Some(0.0), Some(9.0)]), Some(0.0));
+        assert_eq!(ratio(Some(3.0), Some(0.0)), None);
+        assert_eq!(ratio(Some(3.0), None), None);
     }
 
     #[test]
