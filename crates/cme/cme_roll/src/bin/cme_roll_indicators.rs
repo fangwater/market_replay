@@ -13,7 +13,7 @@ use arrow_array::{Array, Float64Array, StringArray, UInt32Array, UInt64Array};
 use chrono::{NaiveDate, NaiveTime};
 use clap::Parser;
 use cme_roll::{
-    contract::{parse_ric, Month, CME_GROUP_PRODUCTS},
+    contract::{all_verified_products, parse_ric, Month, CME_GROUP_PRODUCTS},
     indicators::{Accumulator, Book, Minute},
 };
 use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ProjectionMask};
@@ -32,9 +32,12 @@ const AGGREGATION_WORKERS: usize = 2; // lseg_delivery::limits::AGGREGATION_WORK
 struct Args {
     #[arg(long, default_value = "/mnt/nfs/30.100_cta_data/lseg")]
     delivery: PathBuf,
-    /// Default: all 53 CME Group products.
+    /// Products to compute (default: CME Group 53 products; use `--all` for all 91 verified global products).
     #[arg(long, value_delimiter = ',')]
     products: Vec<String>,
+    /// Compute all 91 verified global products (CME Group 53 + Non-CME 38).
+    #[arg(long)]
+    all: bool,
     #[arg(long, default_value_t = 2020)]
     from_year: i32,
     #[arg(long, default_value_t = 2026)]
@@ -52,13 +55,19 @@ struct Args {
 /// One contract: its RIC directories (`<exchange>/<year>/<RIC>`), oldest first.
 struct Contract {
     product: String,
+    exchange: String,
     month: Month,
     dirs: Vec<(String, PathBuf)>,
 }
 
 fn contracts(a: &Args) -> Result<Vec<Contract>> {
-    let mut out: BTreeMap<(String, Month), Vec<(String, PathBuf)>> = BTreeMap::new();
-    for (p, ex) in CME_GROUP_PRODUCTS {
+    let roster: Vec<(&'static str, &'static str)> = if !a.products.is_empty() || a.all {
+        all_verified_products()
+    } else {
+        CME_GROUP_PRODUCTS.to_vec()
+    };
+    let mut out: BTreeMap<(String, String, Month), Vec<(String, PathBuf)>> = BTreeMap::new();
+    for (p, ex) in roster {
         if !a.products.is_empty() && !a.products.iter().any(|x| x == p) {
             continue;
         }
@@ -75,7 +84,7 @@ fn contracts(a: &Args) -> Result<Vec<Contract>> {
                     continue;
                 };
                 if let Some(m) = parse_ric(p, &ric, Month::of(first)) {
-                    out.entry((p.to_string(), m))
+                    out.entry((p.to_string(), ex.to_string(), m))
                         .or_default()
                         .push((ric, e.path()));
                 }
@@ -84,10 +93,11 @@ fn contracts(a: &Args) -> Result<Vec<Contract>> {
     }
     Ok(out
         .into_iter()
-        .map(|((product, month), mut dirs)| {
+        .map(|((product, exchange, month), mut dirs)| {
             dirs.sort_by(|a, b| a.1.cmp(&b.1));
             Contract {
                 product,
+                exchange,
                 month,
                 dirs,
             }
@@ -132,8 +142,19 @@ fn col<'a, T: 'static>(b: &'a arrow_array::RecordBatch, name: &str) -> Result<&'
         .with_context(|| format!("column {name} type"))
 }
 
-fn minutes(path: &Path) -> Result<Vec<Minute>> {
+const MINUTE_NS: i64 = 60_000_000_000;
+
+fn is_explicit_non_trading(st: &str) -> bool {
+    matches!(st, "HALTED" | "CLOSED" | "PRE_OPEN" | "PAUSE" | "NO_CANCEL")
+}
+
+/// Reads `kline.parquet` minutes along with whether any explicit `TRADING` status was present
+/// (true on CME Group; false on non-CME exchanges where LSEG status is unclassified `UNKNOWN`)
+/// and a parallel `halted` bitmask for fallback active-session inference.
+fn minutes(path: &Path) -> Result<(Vec<Minute>, Vec<bool>, bool)> {
     let mut out = Vec::with_capacity(1440);
+    let mut halted = Vec::with_capacity(1440);
+    let mut has_explicit_trading = false;
     for b in reader(path, &["ts_utc_ns", "volume", "trade_count", "status"])? {
         let b = b?;
         let ts = col::<UInt64Array>(&b, "ts_utc_ns")?;
@@ -141,15 +162,21 @@ fn minutes(path: &Path) -> Result<Vec<Minute>> {
         let tc = col::<UInt64Array>(&b, "trade_count")?;
         let st = col::<StringArray>(&b, "status")?;
         for i in 0..b.num_rows() {
+            let st_s = if st.is_null(i) { "" } else { st.value(i) };
+            let is_tr = st_s == "TRADING";
+            if is_tr {
+                has_explicit_trading = true;
+            }
+            halted.push(is_explicit_non_trading(st_s));
             out.push(Minute {
                 ts_ns: ts.value(i) as i64,
-                trading: !st.is_null(i) && st.value(i) == "TRADING",
+                trading: is_tr,
                 volume: if vol.is_null(i) { 0 } else { vol.value(i) },
                 trades: if tc.is_null(i) { 0 } else { tc.value(i) },
             });
         }
     }
-    Ok(out)
+    Ok((out, halted, has_explicit_trading))
 }
 
 fn books(path: &Path) -> Result<Vec<Book>> {
@@ -200,7 +227,8 @@ struct Done {
 }
 
 fn aggregate(c: &Contract) -> Result<Done> {
-    let mut acc = Accumulator::default();
+    let mut acc = Accumulator::for_exchange(&c.exchange);
+    let session = acc.session();
     let mut owner: BTreeMap<NaiveDate, String> = BTreeMap::new();
     let mut seen: BTreeSet<NaiveDate> = BTreeSet::new();
     let (mut days, mut l2_days, mut dup) = (0, 0, Vec::new());
@@ -222,9 +250,38 @@ fn aggregate(c: &Contract) -> Result<Done> {
         if !k.exists() {
             continue;
         }
-        let mins = minutes(&k)?;
+        let (mut mins, halted, has_explicit_trading) = minutes(&k)?;
         let l2 = dir.join("l2_250ms.parquet");
         let bk = if l2.exists() { Some(books(&l2)?) } else { None };
+        if !has_explicit_trading {
+            // Non-CME exchanges carry unclassified `UNKNOWN` minute status in LSEG TAS.
+            // Derive the active session span from non-zero trades / live book updates,
+            // excluding any explicitly halted/closed minutes.
+            let mut active_lo: Option<i64> = None;
+            let mut active_hi: Option<i64> = None;
+            for (m, &is_h) in mins.iter().zip(halted.iter()) {
+                if !is_h && m.volume > 0 {
+                    active_lo = Some(active_lo.map_or(m.ts_ns, |v| v.min(m.ts_ns)));
+                    active_hi = Some(active_hi.map_or(m.ts_ns, |v| v.max(m.ts_ns)));
+                }
+            }
+            if let Some(ref bks) = bk {
+                for b in bks {
+                    if b.depth > 0.0 {
+                        let m_ts = b.ts_ns.div_euclid(MINUTE_NS) * MINUTE_NS;
+                        active_lo = Some(active_lo.map_or(m_ts, |v| v.min(m_ts)));
+                        active_hi = Some(active_hi.map_or(m_ts, |v| v.max(m_ts)));
+                    }
+                }
+            }
+            if let (Some(lo), Some(hi)) = (active_lo, active_hi) {
+                for (m, &is_h) in mins.iter_mut().zip(halted.iter()) {
+                    if !is_h && m.ts_ns >= lo && m.ts_ns <= hi {
+                        m.trading = true;
+                    }
+                }
+            }
+        }
         days += 1;
         l2_days += bk.is_some() as usize;
         let start = d
@@ -235,7 +292,7 @@ fn aggregate(c: &Contract) -> Result<Done> {
         acc.day(start, &mins, bk.as_deref());
         for m in &mins {
             owner
-                .entry(cme_roll::indicators::trade_date(m.ts_ns))
+                .entry(session.trade_date(m.ts_ns))
                 .or_insert_with(|| ric.clone());
         }
     }
@@ -304,8 +361,9 @@ fn main() -> Result<()> {
         (1..=AGGREGATION_WORKERS).contains(&a.workers),
         "--workers must be 1..={AGGREGATION_WORKERS}"
     );
+    let valid_roster = all_verified_products();
     for p in &a.products {
-        if !CME_GROUP_PRODUCTS.iter().any(|(x, _)| x == p) {
+        if !valid_roster.iter().any(|(x, _)| x == p) {
             bail!("unknown product {p}");
         }
     }

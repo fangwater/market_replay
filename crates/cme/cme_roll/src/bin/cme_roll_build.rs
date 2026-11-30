@@ -5,13 +5,14 @@ use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use clap::Parser;
 use cme_roll::{
-    contract::{parse_ric, Month, CME_GROUP_PRODUCTS},
+    contract::{all_verified_products, exchange_of_product, parse_ric, Month, CME_GROUP_PRODUCTS},
     deadlines::{
         load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action,
         strategy_exit_day, AccountDeadline, AccountPolicy, Direction, RollTrigger, StrategyAction,
     },
     ibkr_delivery::{validate_schema_name, DEFAULT_DATABASE_URL, DEFAULT_SCHEMA},
-    rule::{cutoff_ns, Activity, Calendar, Engine, Reason, RuleConfig},
+    indicators::ExchangeSession,
+    rule::{Activity, Calendar, Engine, Reason, RuleConfig},
 };
 use futures_util::TryStreamExt;
 use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool, Row};
@@ -27,9 +28,12 @@ struct Args {
     /// Start trading date.
     #[arg(long, default_value = "2020-01-02")]
     start: NaiveDate,
-    /// Products to build (comma-separated; default: all 53 CME Group products).
+    /// Products to build (comma-separated; default: CME Group 53 products; use `--all` for all 91 verified global products).
     #[arg(long, value_delimiter = ',')]
     products: Vec<String>,
+    /// Build all 91 verified global products (CME Group 53 + Non-CME 38).
+    #[arg(long)]
+    all: bool,
     /// Layer-1 combined score threshold.
     #[arg(long, default_value_t = 1.1)]
     threshold: f64,
@@ -251,16 +255,28 @@ async fn build_product(
     cfg.next_only = product == "CL";
     let mut engine = Engine::new(product, cfg.clone());
 
+    let session = ExchangeSession::for_exchange(exchange_of_product(product).unwrap_or("cme"));
+
     let pattern = format!("^{product}[FGHJKMNQUVXZ][0-9]{{1,2}}$");
-    let mut oi_stream = sqlx::query(
+    let oi_sql = if product == "KS" {
+        // KRX broadcasts intraday OI ticks every ~10 s; keep the latest value per UTC hour so
+        // daily causal cutoffs are preserved without streaming millions of redundant ticks.
+        "SELECT ric, oi_date, open_interest, first_published_ns
+         FROM (
+           SELECT DISTINCT ON (ric, oi_date, first_published_ns / 3600000000000)
+                  ric, oi_date, open_interest, first_published_ns
+           FROM lseg_open_interest.observations
+           WHERE ric ~ $1 AND oi_date >= $2
+           ORDER BY ric, oi_date, first_published_ns / 3600000000000, first_published_ns DESC
+         ) s
+         ORDER BY first_published_ns"
+    } else {
         "SELECT ric, oi_date, open_interest, first_published_ns
          FROM lseg_open_interest.observations
          WHERE ric ~ $1 AND oi_date >= $2
-         ORDER BY first_published_ns",
-    )
-    .bind(&pattern)
-    .bind(warm)
-    .fetch(pool);
+         ORDER BY first_published_ns"
+    };
+    let mut oi_stream = sqlx::query(oi_sql).bind(&pattern).bind(warm).fetch(pool);
 
     let mut fed_until: Option<NaiveDate> = None;
     let mut pending: Option<(String, NaiveDate, i64, i64)> = None;
@@ -272,7 +288,7 @@ async fn build_product(
     let first = cal.0.partition_point(|d| *d < start);
     for e_idx in first..cal.0.len() {
         let e = cal.0[e_idx];
-        let cutoff = cutoff_ns(&cfg, e);
+        let cutoff = session.cutoff_ns(e, cfg.cutoff_minutes);
 
         // Feed finished trade-date activity strictly before E.
         let from_bound = fed_until.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
@@ -704,13 +720,18 @@ async fn main() -> Result<()> {
     };
     sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&pool).await?;
 
-    let targets: Vec<String> = if args.products.is_empty() {
+    let targets: Vec<String> = if !args.products.is_empty() {
+        args.products.clone()
+    } else if args.all {
+        all_verified_products()
+            .into_iter()
+            .map(|(p, _)| p.to_string())
+            .collect()
+    } else {
         CME_GROUP_PRODUCTS
             .iter()
             .map(|(p, _)| (*p).to_string())
             .collect()
-    } else {
-        args.products.clone()
     };
 
     let mut total_days = 0usize;

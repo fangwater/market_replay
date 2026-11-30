@@ -469,7 +469,7 @@ tbody tr.clickable { cursor: pointer; }
   </a>
   <div class="tb-right">
     <nav class="nav-tabs" id="topNav">
-      <a href="#/" data-nav="dir">品种目录 (53)</a>
+      <a href="#/" data-nav="dir">品种目录</a>
       <a href="#/rules" data-nav="rules">规则与公式说明</a>
     </nav>
     <a class="nav-btn" href="./">← 数据看板</a>
@@ -481,30 +481,24 @@ tbody tr.clickable { cursor: pointer; }
 <main class="page" id="viewDir" style="display:none;">
   <section class="dir-hero">
     <div>
-      <h2>CME 集团主力换月品种目录</h2>
-      <p>每个品种拥有独立的换月详情页，按时间从最近倒序换行展示 <strong>OI、成交量 Vol、L2 深度</strong>、综合得分 <strong>Score</strong> 与各类规则事件（自然换月、红线换月、强制平仓 Flatten、重入）的完整时序与依据。点击任意卡片进入独立页面。</p>
+      <h2>海外期货主力换月品种目录</h2>
+      <p>每个品种拥有独立的换月详情页，按时间从最近倒序换行展示 <strong>OI、成交量 Vol、L2 深度</strong>、综合得分 <strong>Score</strong> 与各类规则事件（流动性达标、红线换月、强制平仓、重入）的完整时序与依据。点击任意卡片进入独立页面。</p>
     </div>
     <div class="dir-stats" id="dirStats"></div>
   </section>
 
   <div class="dir-toolbar">
     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-      <div class="seg" id="dirExSeg">
-        <button data-ex="all" class="active">全部交易所</button>
-        <button data-ex="cbot">CBOT</button>
-        <button data-ex="cme">CME</button>
-        <button data-ex="comex">COMEX</button>
-        <button data-ex="nymex">NYMEX</button>
-      </div>
+      <div class="seg" id="dirExSeg" style="flex-wrap:wrap;"></div>
       <label style="font-size:12px; color:var(--ink-2); cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
         <input type="checkbox" id="dirOnlyV2" /> 仅看已完成三指标 (OI×Vol×L2)
       </label>
     </div>
-    <input class="search-input" id="dirSearch" type="text" placeholder="搜索中文名 / 代码 / 类别，如 黄金、原油、美债、玉米…" />
+    <input class="search-input" id="dirSearch" type="text" placeholder="搜索中文名 / 代码 / 交易所，如 黄金、原油、德债、恒指…" />
   </div>
 
   <div id="dirGroups">
-    <div class="empty-msg">正在加载 CME 集团品种目录…</div>
+    <div class="empty-msg">正在加载海外期货品种目录…</div>
   </div>
 </main>
 
@@ -713,12 +707,31 @@ const fmtCompact = (v) => {
 const fmtR = (v) => v == null ? "—" : Number(v).toFixed(2) + "×";
 
 const EX_META = {
-  cbot:  { title: "CBOT · 芝加哥期货交易所", desc: "美债利率、谷物油籽、道指" },
-  cme:   { title: "CME · 芝加哥商业交易所",  desc: "美股股指、全球外汇、畜牧、加密与 SOFR" },
-  comex: { title: "COMEX · 纽约商品交易所",  desc: "黄金、白银、铜、铝、热轧卷钢" },
-  nymex: { title: "NYMEX · 纽约商业交易所",  desc: "WTI 原油、天然气、成品油、铂钯" },
+  cbot:           { short: "CBOT",     title: "CBOT · 芝加哥期货交易所",   desc: "美债利率、谷物油籽、道指" },
+  nymex:          { short: "NYMEX",    title: "NYMEX · 纽约商业交易所",    desc: "WTI 原油、天然气、成品油、铂钯" },
+  comex:          { short: "COMEX",    title: "COMEX · 纽约商品交易所",    desc: "黄金、白银、铜、铝、热轧卷钢" },
+  cme:            { short: "CME",      title: "CME · 芝加哥商业交易所",    desc: "美股股指、全球外汇、畜牧、加密与 SOFR" },
+  eurex:          { short: "EUREX",    title: "Eurex · 欧洲期货交易所",    desc: "德债/法债/意债、DAX、Euro Stoxx、VSTOXX" },
+  ice_europe:     { short: "ICE EU",   title: "ICE Europe · 洲际欧洲",     desc: "富时100、欧银利率、英债与能源" },
+  ice_us:         { short: "ICE US",   title: "ICE US · 洲际美国",         desc: "MSCI 股指与软商品" },
+  cfe:            { short: "CFE",      title: "CFE · 芝加哥期权期货",      desc: "VIX 波动率期货" },
+  hkex_futures:   { short: "HKEX",     title: "HKEX · 香港交易所",         desc: "恒生指数、国企指数、恒生科技" },
+  sgx:            { short: "SGX",      title: "SGX · 新加坡交易所",        desc: "富时A50、富时台湾、铁矿" },
+  asx24:          { short: "ASX24",    title: "ASX24 · 澳大利亚证券交易所", desc: "SPI 200 股指与澳债利率" },
+  ose:            { short: "OSE",      title: "OSE · 大阪交易所",          desc: "日经225 指数" },
+  euronext_paris: { short: "Euronext", title: "Euronext · 泛欧巴黎",       desc: "法国 CAC 40 指数" },
+  montreal:       { short: "Montreal", title: "Montreal · 蒙特利尔交易所", desc: "加拿大 S&P/TSX 60 指数" },
+  krx:            { short: "KRX",      title: "KRX · 韩国交易所",          desc: "KOSPI 200 指数" },
+  b3:             { short: "B3",       title: "B3 · 巴西交易所",           desc: "巴西利率与商品" },
+  mexder:         { short: "MexDer",   title: "MexDer · 墨西哥衍生品",     desc: "墨西哥 IPC 股指" },
+  nse_ifsc:       { short: "NSE IFSC", title: "NSE IFSC · 印度国际所",     desc: "GIFT Nifty 50 指数" },
 };
-const EX_ORDER = ["cbot", "nymex", "comex", "cme"];
+const EX_ORDER = [
+  "cbot", "nymex", "comex", "cme",
+  "eurex", "ice_europe", "ice_us", "cfe", "euronext_paris", "montreal",
+  "hkex_futures", "sgx", "asx24", "ose", "krx", "b3", "mexder", "nse_ifsc",
+];
+const CME_EX_SET = new Set(["cbot", "nymex", "comex", "cme"]);
 
 const API_BASE = (() => {
   const p = location.pathname.replace(/\/roll-rules\/?$/, "/");
@@ -901,20 +914,52 @@ function renderDirectory() {
   const cat = state.catalog;
   if (!cat) return;
   const all = cat.products || [];
-  const totalFlatProds = all.filter((p) => p.long_flattens > 0).length;
+  const exCounts = new Map();
+  for (const p of all) {
+    const ex = p.exchange || "other";
+    exCounts.set(ex, (exCounts.get(ex) || 0) + 1);
+  }
+  const exList = EX_ORDER.filter((e) => exCounts.has(e)).concat(
+    Array.from(exCounts.keys()).filter((e) => !EX_ORDER.includes(e)).sort()
+  );
+  const cmeCount = all.filter((p) => CME_EX_SET.has(p.exchange)).length;
+  const nonCmeCount = all.length - cmeCount;
 
+  const segEl = $("dirExSeg");
+  const btns = [
+    `<button data-ex="all" class="${state.dirEx === "all" ? "active" : ""}">全部 (${all.length})</button>`,
+  ];
+  if (nonCmeCount > 0) {
+    btns.push(`<button data-ex="cme_group" class="${state.dirEx === "cme_group" ? "active" : ""}">CME 集团 (${cmeCount})</button>`);
+  }
+  for (const ex of exList) {
+    const lbl = (EX_META[ex] && EX_META[ex].short) || ex.toUpperCase();
+    btns.push(`<button data-ex="${esc(ex)}" class="${state.dirEx === ex ? "active" : ""}">${esc(lbl)} (${exCounts.get(ex)})</button>`);
+  }
+  segEl.innerHTML = btns.join("");
+  segEl.querySelectorAll("button").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.dirEx = b.dataset.ex;
+      renderDirectory();
+    });
+  });
+
+  const totalFlatProds = all.filter((p) => p.long_flattens > 0).length;
   $("dirStats").innerHTML = `
-    <div class="dir-stat"><div class="k">CME 集团品种</div><div class="v">${cat.total}</div></div>
+    <div class="dir-stat"><div class="k">已覆盖品种</div><div class="v">${cat.total}</div></div>
     <div class="dir-stat"><div class="k">已完成三指标</div><div class="v" style="color:var(--green);">${cat.v2_ready} / ${cat.total}</div></div>
-    <div class="dir-stat"><div class="k">含 Flatten 品种</div><div class="v" style="color:var(--amber);">${totalFlatProds}</div></div>
+    <div class="dir-stat"><div class="k">覆盖交易所</div><div class="v">${exList.length}</div></div>
+    <div class="dir-stat"><div class="k">含平仓保护品种</div><div class="v" style="color:var(--amber);">${totalFlatProds}</div></div>
   `;
 
   const q = state.dirQuery.trim().toLowerCase();
   const filtered = all.filter((p) => {
-    if (state.dirEx !== "all" && p.exchange !== state.dirEx) return false;
+    if (state.dirEx === "cme_group" && !CME_EX_SET.has(p.exchange)) return false;
+    if (state.dirEx !== "all" && state.dirEx !== "cme_group" && p.exchange !== state.dirEx) return false;
     if (state.dirOnlyV2 && !p.has_vol_l2) return false;
     if (q) {
-      const hay = `${p.product} ${p.name_cn} ${p.category} ${p.exchange} ${p.latest_long_ric}`.toLowerCase();
+      const exTitle = (EX_META[p.exchange] && EX_META[p.exchange].title) || "";
+      const hay = `${p.product} ${p.name_cn} ${p.category} ${p.exchange} ${exTitle} ${p.latest_long_ric}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1629,7 +1674,6 @@ function bindSeg(id, onPick) {
   });
 }
 
-bindSeg("dirExSeg", (b) => { state.dirEx = b.dataset.ex; renderDirectory(); });
 $("dirSearch").addEventListener("input", (e) => { state.dirQuery = e.target.value; renderDirectory(); });
 $("dirOnlyV2").addEventListener("change", (e) => { state.dirOnlyV2 = e.target.checked; renderDirectory(); });
 

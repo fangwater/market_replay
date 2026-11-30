@@ -86,6 +86,83 @@ pub const CME_GROUP_PRODUCTS: [(&str, &str); 53] = [
     ("RB", "nymex"),
 ];
 
+/// Verified non-CME overseas futures (38 products across 14 exchanges) that have full
+/// 2020–2026 OI in `lseg_open_interest` and verified 2020–2027 Layer-2 deadlines in
+/// `cme_roll.contract_deadlines` (Eurex 6 physical rules + 6 cash, plus 26 global cash).
+pub const NON_CME_VERIFIED_PRODUCTS: [(&str, &str); 38] = [
+    // Eurex (12: 6 physical bonds with verified rules + 6 cash indices/rates)
+    ("FBTP", "eurex"),
+    ("FDX", "eurex"),
+    ("FGBL", "eurex"),
+    ("FGBM", "eurex"),
+    ("FGBS", "eurex"),
+    ("FGBX", "eurex"),
+    ("FOAT", "eurex"),
+    ("FSMI", "eurex"),
+    ("FSR3", "eurex"),
+    ("FVS", "eurex"),
+    ("FXXP", "eurex"),
+    ("STXE", "eurex"),
+    // HKEX (3)
+    ("HCEI", "hkex_futures"),
+    ("HHTI", "hkex_futures"),
+    ("HSI", "hkex_futures"),
+    // SGX (3)
+    ("SFC", "sgx"),
+    ("STWN", "sgx"),
+    ("SZZF", "sgx"),
+    // ASX24 (4)
+    ("YAA", "asx24"),
+    ("YAP", "asx24"),
+    ("YTC", "asx24"),
+    ("YTT", "asx24"),
+    // ICE Europe Cash (5)
+    ("ATWM", "ice_europe"),
+    ("FEI", "ice_europe"),
+    ("FFI", "ice_europe"),
+    ("TFUBM", "ice_europe"),
+    ("WTCL", "ice_europe"),
+    // ICE US Cash (2)
+    ("MEM", "ice_us"),
+    ("MFS", "ice_us"),
+    // CFE (1)
+    ("VX", "cfe"),
+    // Euronext Paris (1)
+    ("FCE", "euronext_paris"),
+    // Montreal (1)
+    ("SXF", "montreal"),
+    // OSE (1)
+    ("JNI", "ose"),
+    // KRX (1)
+    ("KS", "krx"),
+    // B3 (2)
+    ("ETH", "b3"),
+    ("SEK", "b3"),
+    // MexDer (1)
+    ("IPC", "mexder"),
+    // NSE IFSC (1)
+    ("GIF", "nse_ifsc"),
+];
+
+/// Returns all 91 globally verified products `(lseg_product, lseg_exchange_dir)`:
+/// CME Group (53) + Non-CME Verified (38).
+pub fn all_verified_products() -> Vec<(&'static str, &'static str)> {
+    CME_GROUP_PRODUCTS
+        .iter()
+        .chain(NON_CME_VERIFIED_PRODUCTS.iter())
+        .copied()
+        .collect()
+}
+
+/// Looks up the LSEG exchange directory for any product in `all_verified_products()`.
+pub fn exchange_of_product(product: &str) -> Option<&'static str> {
+    CME_GROUP_PRODUCTS
+        .iter()
+        .chain(NON_CME_VERIFIED_PRODUCTS.iter())
+        .find(|(p, _)| *p == product)
+        .map(|(_, ex)| *ex)
+}
+
 /// Which exchange date a contract's risk day is (see docs/cme_roll.md "期限保护").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskClass {
