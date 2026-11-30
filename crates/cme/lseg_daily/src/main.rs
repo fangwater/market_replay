@@ -1140,7 +1140,7 @@ fn follow_roots(cfg: &Config, pr: &ProductRun, map: &mut BTreeMap<String, String
         if v != "review" {
             continue;
         }
-        let (venue, rule, evidence) = venue_fix::resolve(ric, year, first, None, &roots);
+        let (venue, rule, evidence) = venue_fix::resolve(ric, year, first, &[first], None, &roots);
         if venue == "review" {
             continue;
         }
@@ -2193,7 +2193,7 @@ fn venues_plan(cfg: &Config, out: &Path) -> Result<()> {
     let dirs = venue_fix::review_dirs(&cfg.delivery_root)?;
     let years: BTreeSet<i32> = dirs
         .iter()
-        .flat_map(|(_, y, _, _)| (*y - 3)..=(*y + 3))
+        .flat_map(|(_, y, _)| (*y - 3)..=(*y + 3))
         .collect();
     let roots = venue_fix::root_venues(&cfg.delivery_root, &years)?;
     let bares: std::collections::HashSet<String> = dirs
@@ -2204,11 +2204,13 @@ fn venues_plan(cfg: &Config, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let mut w = csv::Writer::from_path(out.join("venue_plan.csv"))?;
     let mut summary: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for (ric, year, first, last) in &dirs {
+    for (ric, year, days) in &dirs {
+        let (first, last) = (days[0], days[days.len() - 1]);
         let (venue, rule, evidence) = venue_fix::resolve(
             ric,
             *year,
-            *first,
+            first,
+            days,
             versions.get(venue_fix::bare(ric)),
             &roots,
         );

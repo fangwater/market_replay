@@ -10,6 +10,16 @@
 //! Rules, first match wins, each recorded with its evidence:
 //! 1. `hrd_by_date`: of the HRD versions of the bare RIC, those whose life (first trading date
 //!    .. last trading day, 31 days slack) contains the first data day; one venue -> that venue.
+//!    Several venues (user approval 2026-11-30): keep the versions of the contract trading
+//!    then (expiry within a year of the earliest expiry not before the first data day; the
+//!    same code ten years later is another contract); one venue
+//!    -> `hrd_by_expiry`. Still several: the contract moved between exchanges (ICE EUA
+//!    ICE Europe -> ICE Endex 2021-06-05, HRC NYMEX -> COMEX 2020-07-11, canola ICE Canada ->
+//!    ICE US 2018-07-28); the HRD `Change Date` of each version gives the venue in effect on
+//!    every data day, and the RIC-year goes to the venue of most of its data days
+//!    (`hrd_change_date`; a tie goes to the later venue; a timeline that switches back stays
+//!    `review`). Venue names of one exchange are merged first ([`canonical`]: VIX futures are
+//!    CFE even where an HRD row carries the Cboe options MIC; Bolsa Mexico -> MexDer).
 //! 2. `root_follow`: no HRD version covers it; every outright contract of the same root
 //!    (`<root><month code><year digits>`) delivered within three years of the data year sits
 //!    in one exchange directory -> that directory. Two directories -> stays `review`.
@@ -30,6 +40,17 @@ pub struct HrdVersion {
     pub venue: String,
     pub first: Option<NaiveDate>,
     pub last: Option<NaiveDate>,
+    /// HRD `Change Date`: the day this version of the record took effect.
+    pub changed: Option<NaiveDate>,
+}
+
+/// One exchange under two directory names: the futures directory wins.
+pub fn canonical(venue: &str) -> &str {
+    match venue {
+        "cboe" => "cfe",
+        "bmv" => "mexder",
+        v => v,
+    }
 }
 
 /// `TNH2^1` -> `TNH2`.
@@ -87,6 +108,7 @@ pub fn hrd_versions(
             pos("Last Trading Day")?,
             pos("Expiration Date")?,
         );
+        let change_i = pos("Change Date").ok();
         for row in rdr.records() {
             let row = row?;
             let Some(ric) = row.get(ric_i) else { continue };
@@ -110,9 +132,10 @@ pub fn hrd_versions(
                 .or_else(|| row.get(exp_i).and_then(date));
             let version = HrdVersion {
                 ric: ric.to_string(),
-                venue: v.to_lowercase(),
+                venue: canonical(&v.to_lowercase()).to_string(),
                 first: row.get(first_i).and_then(date),
                 last,
+                changed: change_i.and_then(|i| row.get(i)).and_then(date),
             };
             let list = out.entry(bare(ric).to_string()).or_default();
             if !list.contains(&version) {
@@ -123,19 +146,77 @@ pub fn hrd_versions(
     Ok(out)
 }
 
+fn covers(v: &HrdVersion, day: NaiveDate) -> bool {
+    let slack = Duration::days(31);
+    let Some(last) = v.last else { return false };
+    last + slack >= day
+        && v.first.is_none_or(|f| f - slack <= day)
+        && last - day <= Duration::days(366 * 11)
+}
+
 /// Rule 1: venues of the versions whose life contains `day`.
 pub fn covering_venues(versions: &[HrdVersion], day: NaiveDate) -> BTreeSet<String> {
-    let slack = Duration::days(31);
     versions
         .iter()
-        .filter(|v| {
-            let Some(last) = v.last else { return false };
-            last + slack >= day
-                && v.first.is_none_or(|f| f - slack <= day)
-                && last - day <= Duration::days(366 * 11)
-        })
+        .filter(|v| covers(v, day))
         .map(|v| v.venue.clone())
         .collect()
+}
+
+/// Rule 1 with several covering venues: the contract trading on the first data day, then
+/// its venue timeline (HRD `Change Date`) over the data days. `None`: stays `review`.
+pub fn by_change_date(
+    versions: &[HrdVersion],
+    first_day: NaiveDate,
+    days: &[NaiveDate],
+) -> Option<(String, String, String)> {
+    let cover: Vec<&HrdVersion> = versions.iter().filter(|v| covers(v, first_day)).collect();
+    let expiry = cover
+        .iter()
+        .filter_map(|v| v.last)
+        .filter(|l| *l + Duration::days(31) >= first_day)
+        .min()?;
+    let same: Vec<&HrdVersion> = cover
+        .into_iter()
+        .filter(|v| v.last.is_some_and(|l| (l - expiry).num_days().abs() <= 366))
+        .collect();
+    let venues: BTreeSet<&str> = same.iter().map(|v| v.venue.as_str()).collect();
+    if venues.len() == 1 {
+        let v = venues.into_iter().next()?.to_string();
+        return Some((
+            v,
+            "hrd_by_expiry".into(),
+            format!("the contract trading on {first_day} expires around {expiry}"),
+        ));
+    }
+    let mut tl: Vec<(NaiveDate, &str)> = same
+        .iter()
+        .filter_map(|v| v.changed.map(|c| (c, v.venue.as_str())))
+        .collect();
+    tl.sort();
+    tl.dedup();
+    let mut switches: Vec<(NaiveDate, &str, &str)> = Vec::new();
+    for w in tl.windows(2) {
+        if w[0].1 != w[1].1 {
+            switches.push((w[1].0, w[0].1, w[1].1));
+        }
+    }
+    // one move between two exchanges; back and forth stays review
+    if switches.len() != 1 {
+        return None;
+    }
+    let (at, from, to) = switches[0];
+    let before = days.iter().filter(|d| **d < at).count();
+    let after = days.len() - before;
+    let venue = if before > after { from } else { to };
+    Some((
+        venue.to_string(),
+        "hrd_change_date".into(),
+        format!(
+            "contract expiring {expiry} moved {from} -> {to} on {at} (HRD Change Date); \
+             data days before {before}, from then on {after}"
+        ),
+    ))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -188,6 +269,7 @@ pub fn resolve(
     ric: &str,
     utc_year: i32,
     first_day: NaiveDate,
+    days: &[NaiveDate],
     versions: Option<&Vec<HrdVersion>>,
     roots: &HashMap<(String, i32), BTreeMap<String, usize>>,
 ) -> (String, String, String) {
@@ -220,14 +302,21 @@ pub fn resolve(
             )
         }
         n if n > 1 => {
-            return (
-                "review".into(),
-                "unresolved".into(),
-                format!(
-                    "several HRD venues cover {first_day}: {}",
-                    describe(versions)
+            return match by_change_date(versions, first_day, days) {
+                Some((venue, rule, why)) => (
+                    venue,
+                    rule,
+                    format!("{why}; HRD versions: {}", describe(versions)),
                 ),
-            )
+                None => (
+                    "review".into(),
+                    "unresolved".into(),
+                    format!(
+                        "several HRD venues cover {first_day}: {}",
+                        describe(versions)
+                    ),
+                ),
+            }
         }
         _ => {}
     }
@@ -272,7 +361,6 @@ pub fn resolve(
     }
 }
 
-/// Every RIC-year under `<delivery>/review/`, with its first and last data day.
 /// For each of `rics` (path components), the latest UTC year that has a directory
 /// `<venue>/<year>/<ric>` under any venue, `review/` included. A RIC code can name
 /// contracts ten years apart (one-digit year) that sit in different venues; new
@@ -306,7 +394,10 @@ pub fn latest_years(
     Ok(out)
 }
 
-pub fn review_dirs(delivery: &Path) -> Result<Vec<(String, i32, NaiveDate, NaiveDate)>> {
+pub type ReviewDir = (String, i32, Vec<NaiveDate>);
+
+/// Every RIC-year under `<delivery>/review/` with its data days (sorted, non-empty).
+pub fn review_dirs(delivery: &Path) -> Result<Vec<ReviewDir>> {
     let mut out = Vec::new();
     let review = delivery.join("review");
     for y in std::fs::read_dir(&review)? {
@@ -329,7 +420,8 @@ pub fn review_dirs(delivery: &Path) -> Result<Vec<(String, i32, NaiveDate, Naive
             days.sort();
             if let (Some(a), Some(b)) = (days.first(), days.last()) {
                 ensure_year(*a, year)?;
-                out.push((ric, year, *a, *b));
+                ensure_year(*b, year)?;
+                out.push((ric, year, days));
             }
         }
     }
@@ -369,18 +461,20 @@ mod tests {
                 venue: "nymex".into(),
                 first: None,
                 last: Some(d("2012-03-30")),
+                changed: None,
             },
             HrdVersion {
                 ric: "TNH2^2".into(),
                 venue: "cbot".into(),
                 first: Some(d("2021-03-23")),
                 last: Some(d("2022-03-22")),
+                changed: None,
             },
         ];
         let roots = HashMap::new();
-        let (venue, rule, _) = resolve("TNH2", 2022, d("2022-01-01"), Some(&v), &roots);
+        let (venue, rule, _) = resolve("TNH2", 2022, d("2022-01-01"), &[], Some(&v), &roots);
         assert_eq!((venue.as_str(), rule.as_str()), ("cbot", "hrd_by_date"));
-        let (venue, _, _) = resolve("TNH2", 2012, d("2012-01-03"), Some(&v), &roots);
+        let (venue, _, _) = resolve("TNH2", 2012, d("2012-01-03"), &[], Some(&v), &roots);
         assert_eq!(venue, "nymex");
         // Both cover: stays review.
         let both = vec![
@@ -389,18 +483,181 @@ mod tests {
                 venue: "nymex".into(),
                 first: None,
                 last: Some(d("2022-06-30")),
+                changed: None,
             },
             HrdVersion {
                 ric: "X^2".into(),
                 venue: "cbot".into(),
                 first: None,
                 last: Some(d("2022-03-22")),
+                changed: None,
             },
         ];
         assert_eq!(
-            resolve("XH2", 2022, d("2022-01-01"), Some(&both), &roots).0,
+            resolve("XH2", 2022, d("2022-01-01"), &[], Some(&both), &roots).0,
             "review"
         );
+    }
+
+    fn ver(ric: &str, venue: &str, first: Option<&str>, last: &str, changed: &str) -> HrdVersion {
+        HrdVersion {
+            ric: ric.into(),
+            venue: venue.into(),
+            first: first.map(d),
+            last: Some(d(last)),
+            changed: Some(d(changed)),
+        }
+    }
+
+    #[test]
+    fn a_contract_that_moved_goes_to_the_venue_of_most_data_days() {
+        // ICE EUA Dec-26: ICE Futures Europe until 2021-06-04, ICE Endex from 2021-06-05
+        let v = vec![
+            ver(
+                "CFI2Z6",
+                "ice_europe",
+                Some("2010-08-06"),
+                "2016-12-19",
+                "2010-08-06",
+            ),
+            ver(
+                "CFI2Z6",
+                "ice_europe",
+                Some("2019-12-18"),
+                "2026-12-14",
+                "2019-12-18",
+            ),
+            ver(
+                "CFI2Z6",
+                "ice_endex",
+                Some("2019-12-18"),
+                "2026-12-14",
+                "2021-06-05",
+            ),
+            ver(
+                "CFI2Z6",
+                "ice_endex",
+                Some("2019-12-18"),
+                "2026-12-14",
+                "2023-03-08",
+            ),
+        ];
+        let roots = HashMap::new();
+        let days = |a: &str, b: &str| -> Vec<NaiveDate> {
+            d(a).iter_days().take_while(|x| *x <= d(b)).collect()
+        };
+        let r = resolve(
+            "CFI2Z6",
+            2020,
+            d("2020-01-02"),
+            &days("2020-01-02", "2020-12-31"),
+            Some(&v),
+            &roots,
+        );
+        assert_eq!(
+            (r.0.as_str(), r.1.as_str()),
+            ("ice_europe", "hrd_change_date")
+        );
+        // 2021: 155 days before the move, 210 after -> ice_endex
+        let r = resolve(
+            "CFI2Z6",
+            2021,
+            d("2021-01-01"),
+            &days("2021-01-01", "2021-12-31"),
+            Some(&v),
+            &roots,
+        );
+        assert_eq!(r.0, "ice_endex");
+        assert!(
+            r.2.contains("moved ice_europe -> ice_endex on 2021-06-05"),
+            "{}",
+            r.2
+        );
+        // only the spring of 2021: ice_europe
+        let r = resolve(
+            "CFI2Z6",
+            2021,
+            d("2021-01-01"),
+            &days("2021-01-01", "2021-07-01"),
+            Some(&v),
+            &roots,
+        );
+        assert_eq!(r.0, "ice_europe");
+        // the 2016 contract of the same code is another contract
+        let r = resolve(
+            "CFI2Z6",
+            2011,
+            d("2011-01-03"),
+            &days("2011-01-03", "2011-12-30"),
+            Some(&v),
+            &roots,
+        );
+        assert_eq!((r.0.as_str(), r.1.as_str()), ("ice_europe", "hrd_by_date"));
+        // back and forth: stays review
+        let mut flap = v.clone();
+        flap.push(ver(
+            "CFI2Z6",
+            "ice_europe",
+            Some("2019-12-18"),
+            "2026-12-14",
+            "2024-01-01",
+        ));
+        assert_eq!(
+            resolve(
+                "CFI2Z6",
+                2025,
+                d("2025-01-02"),
+                &days("2025-01-02", "2025-03-01"),
+                Some(&flap),
+                &roots
+            )
+            .0,
+            "review"
+        );
+    }
+
+    #[test]
+    fn a_far_contract_of_the_same_code_does_not_count() {
+        // PAZ0: NYMEX palladium Dec-2010; a mislabelled LME row with the 2020 expiry
+        let v = vec![
+            ver(
+                "PAZ0",
+                "nymex",
+                Some("2009-09-29"),
+                "2010-12-29",
+                "2010-01-01",
+            ),
+            HrdVersion {
+                ric: "PAZ0".into(),
+                venue: "lme".into(),
+                first: None,
+                last: Some(d("2020-12-29")),
+                changed: Some(d("2019-09-26")),
+            },
+            ver(
+                "PAZ0",
+                "nymex",
+                Some("2019-09-27"),
+                "2020-12-29",
+                "2019-09-27",
+            ),
+        ];
+        let r = resolve(
+            "PAZ0",
+            2010,
+            d("2010-01-01"),
+            &[d("2010-01-01")],
+            Some(&v),
+            &HashMap::new(),
+        );
+        assert_eq!((r.0.as_str(), r.1.as_str()), ("nymex", "hrd_by_expiry"));
+    }
+
+    #[test]
+    fn one_exchange_under_two_names() {
+        assert_eq!(canonical("cboe"), "cfe");
+        assert_eq!(canonical("bmv"), "mexder");
+        assert_eq!(canonical("cbot"), "cbot");
     }
 
     #[test]
@@ -414,18 +671,18 @@ mod tests {
             ("TY".to_string(), 2026),
             BTreeMap::from([("cbot".to_string(), 3)]),
         );
-        let (venue, rule, _) = resolve("TYH27", 2026, d("2026-11-20"), None, &roots);
+        let (venue, rule, _) = resolve("TYH27", 2026, d("2026-11-20"), &[], None, &roots);
         assert_eq!((venue.as_str(), rule.as_str()), ("cbot", "root_follow"));
         roots.insert(
             ("TY".to_string(), 2024),
             BTreeMap::from([("nymex".to_string(), 1)]),
         );
         assert_eq!(
-            resolve("TYH27", 2026, d("2026-11-20"), None, &roots).0,
+            resolve("TYH27", 2026, d("2026-11-20"), &[], None, &roots).0,
             "review"
         );
         assert_eq!(
-            resolve("QQH27", 2026, d("2026-11-20"), None, &roots).0,
+            resolve("QQH27", 2026, d("2026-11-20"), &[], None, &roots).0,
             "review"
         );
     }
