@@ -385,6 +385,105 @@ pub async fn product_detail(
     Ok(payload)
 }
 
+/// Fast directory catalog of all products with generated roll histories (`cme_roll.roll_daily`).
+/// Powers the multi-page index (`#/`) where each product opens its own dedicated detail page.
+pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
+    let cache_key = "roll_rules:catalog".to_string();
+    if let Some(hit) = st.drill_cache.lock().unwrap().get(&cache_key) {
+        return Ok(hit);
+    }
+
+    let rows = sources::psql(
+        st,
+        "WITH agg AS ( \
+           SELECT product, \
+                  count(*)::text AS days, \
+                  min(trading_day)::text AS first_day, \
+                  max(trading_day)::text AS last_day, \
+                  bool_or(from_volume IS NOT NULL OR cand_volume IS NOT NULL)::text AS has_vol_l2 \
+           FROM cme_roll.roll_daily \
+           GROUP BY product \
+         ), latest AS ( \
+           SELECT DISTINCT ON (product) \
+                  product, \
+                  COALESCE(long_ric, '') AS latest_long_ric, \
+                  COALESCE(short_ric, '') AS latest_short_ric, \
+                  COALESCE(market_ric, '') AS latest_mkt_ric \
+           FROM cme_roll.roll_daily \
+           ORDER BY product, trading_day DESC \
+         ), evs AS ( \
+           SELECT product, \
+                  count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason IN ('roll_market', 'score'))::text AS l_mkt, \
+                  count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason = 'roll_deadline')::text AS l_ddl, \
+                  count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason = 'flatten')::text AS l_flat, \
+                  count(*) FILTER (WHERE track = 'strategy_short' AND trigger_reason = 'flatten')::text AS s_flat, \
+                  COALESCE(max(effective_day) FILTER (WHERE track = 'strategy_long')::text, '') AS last_ev_day \
+           FROM cme_roll.roll_events \
+           GROUP BY product \
+         ) \
+         SELECT a.product, a.days, a.first_day, a.last_day, a.has_vol_l2, \
+                l.latest_long_ric, l.latest_short_ric, l.latest_mkt_ric, \
+                COALESCE(e.l_mkt, '0'), COALESCE(e.l_ddl, '0'), COALESCE(e.l_flat, '0'), \
+                COALESCE(e.s_flat, '0'), COALESCE(e.last_ev_day, '') \
+         FROM agg a \
+         JOIN latest l ON l.product = a.product \
+         LEFT JOIN evs e ON e.product = a.product \
+         ORDER BY a.product",
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut v2_count = 0usize;
+    for r in rows {
+        if r.len() < 13 {
+            continue;
+        }
+        let has_vol_l2 = pg_bool(&r[4]);
+        if has_vol_l2 {
+            v2_count += 1;
+        }
+        let m = lseg_names
+            .get(&r[0])
+            .or_else(|| ib_names.get(&r[0]))
+            .cloned()
+            .unwrap_or_default();
+        items.push(json!({
+            "product": r[0],
+            "exchange": m.exchange,
+            "name_cn": m.name_cn,
+            "category": m.category,
+            "days": r[1].parse::<i64>().unwrap_or(0),
+            "first_day": r[2],
+            "last_day": r[3],
+            "has_vol_l2": has_vol_l2,
+            "latest_long_ric": r[5],
+            "latest_short_ric": r[6],
+            "latest_mkt_ric": r[7],
+            "long_market_rolls": r[8].parse::<i64>().unwrap_or(0),
+            "long_deadline_rolls": r[9].parse::<i64>().unwrap_or(0),
+            "long_flattens": r[10].parse::<i64>().unwrap_or(0),
+            "short_flattens": r[11].parse::<i64>().unwrap_or(0),
+            "last_event_day": r[12],
+        }));
+    }
+
+    let payload = json!({
+        "generated_at": crate::util::now_utc(),
+        "total": items.len(),
+        "v2_ready": v2_count,
+        "products": items,
+    });
+    if names_ready {
+        st.drill_cache
+            .lock()
+            .unwrap()
+            .put(cache_key, payload.clone());
+    }
+    Ok(payload)
+}
+
 /// Historical CME roll time series & event attribution for interactive line charts.
 /// Reads `cme_roll.roll_daily` and `cme_roll.roll_events` strictly read-only.
 pub async fn roll_history(st: &AppState, product: &str) -> Result<Value, (StatusCode, String)> {

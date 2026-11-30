@@ -205,6 +205,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(roll_rules_overview_api),
         )
         .route(
+            "/api/dashboard/roll-rules/catalog",
+            get(roll_rules_catalog_api),
+        )
+        .route(
             "/api/dashboard/roll-rules/product",
             get(roll_rules_product_api),
         )
@@ -239,6 +243,13 @@ async fn roll_rules_page() -> Response {
 
 async fn roll_rules_overview_api(State(st): State<Arc<AppState>>) -> Response {
     match roll_rules::overview(&st).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
+}
+
+async fn roll_rules_catalog_api(State(st): State<Arc<AppState>>) -> Response {
+    match roll_rules::catalog(&st).await {
         Ok(v) => Json(v).into_response(),
         Err((c, e)) => err(c, &e),
     }
