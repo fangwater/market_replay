@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS cme_roll.contract_deadlines (
     deadline_local         timestamp   NOT NULL,
     timezone               text,                 -- IANA tz (NULL if exchange unmapped)
     deadline_utc           timestamptz,
+    time_precision         text        NOT NULL DEFAULT 'minute', -- 'minute' | 'date_only'
     cash_accounts_only     boolean     NOT NULL DEFAULT false,
     liquid_time_limit      text,
     source_date_utc        timestamptz,
@@ -92,6 +93,9 @@ CREATE TABLE IF NOT EXISTS cme_roll.contract_deadlines (
     active_in_latest_sync  boolean     NOT NULL DEFAULT true,
     PRIMARY KEY (conid, constraint_kind, direction, source)
 );
+
+ALTER TABLE cme_roll.contract_deadlines
+    ADD COLUMN IF NOT EXISTS time_precision text NOT NULL DEFAULT 'minute';
 
 CREATE INDEX IF NOT EXISTS idx_contract_deadlines_lseg
     ON cme_roll.contract_deadlines (lseg_exchange_dir, lseg_product, contract_month, direction);

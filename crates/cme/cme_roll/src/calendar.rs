@@ -84,9 +84,83 @@ pub fn us_holidays(year: i32) -> Vec<NaiveDate> {
 
 /// Projected business days in `[from, to]`.
 pub fn projected_business_days(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    business_days_excluding(from, to, us_holidays)
+}
+
+/// CME Group exchange observance for fixed-date holidays (July 4, Dec 25):
+/// Saturday -> observed Friday; Sunday -> observed Monday.
+/// (New Year's Day on Saturday is NOT observed on Dec 31 and uses `observed` instead.)
+fn observed_cme_sat_fri(d: NaiveDate) -> Option<NaiveDate> {
+    match d.weekday() {
+        Weekday::Sat => Some(d - Duration::days(1)),
+        Weekday::Sun => Some(d + Duration::days(1)),
+        _ => Some(d),
+    }
+}
+
+/// CME Group exchange business holidays (weekdays closed for Globex/exchange business days):
+/// identical to `us_holidays` except Columbus Day and Veterans Day are open CME business days,
+/// and Saturday Independence Day / Christmas Day are observed on Friday (e.g. 2021-12-24).
+pub fn cme_globex_holidays(year: i32) -> Vec<NaiveDate> {
+    let ymd = |m, d| NaiveDate::from_ymd_opt(year, m, d).unwrap();
+    let mut v: Vec<NaiveDate> = [
+        observed(ymd(1, 1)),
+        Some(nth_weekday(year, 1, Weekday::Mon, 3)),
+        Some(nth_weekday(year, 2, Weekday::Mon, 3)),
+        Some(easter(year) - Duration::days(2)),
+        Some(last_weekday(year, 5, Weekday::Mon)),
+        if year >= 2021 {
+            observed(ymd(6, 19))
+        } else {
+            None
+        },
+        observed_cme_sat_fri(ymd(7, 4)),
+        Some(nth_weekday(year, 9, Weekday::Mon, 1)),
+        Some(nth_weekday(year, 11, Weekday::Thu, 4)),
+        observed_cme_sat_fri(ymd(12, 25)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    v.sort();
+    v
+}
+
+/// Projected CME exchange business days in `[from, to]` (open on Columbus Day & Veterans Day).
+pub fn cme_globex_business_days(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    business_days_excluding(from, to, cme_globex_holidays)
+}
+
+/// TARGET2 / Eurex fixed-income settlement holidays: Jan 1, Good Friday, Easter Monday,
+/// May 1 (Labour Day), Dec 25, Dec 26.
+pub fn target2_holidays(year: i32) -> Vec<NaiveDate> {
+    let ymd = |m, d| NaiveDate::from_ymd_opt(year, m, d).unwrap();
+    let e = easter(year);
+    let mut v = vec![
+        ymd(1, 1),
+        e - Duration::days(2),
+        e + Duration::days(1),
+        ymd(5, 1),
+        ymd(12, 25),
+        ymd(12, 26),
+    ];
+    v.sort();
+    v
+}
+
+/// Projected Eurex/TARGET2 business days in `[from, to]`.
+pub fn target2_business_days(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    business_days_excluding(from, to, target2_holidays)
+}
+
+fn business_days_excluding(
+    from: NaiveDate,
+    to: NaiveDate,
+    holidays_fn: fn(i32) -> Vec<NaiveDate>,
+) -> Vec<NaiveDate> {
     let mut holidays = Vec::new();
     for y in from.year() - 1..=to.year() + 1 {
-        holidays.extend(us_holidays(y));
+        holidays.extend(holidays_fn(y));
     }
     let mut out = Vec::new();
     let mut d = from;

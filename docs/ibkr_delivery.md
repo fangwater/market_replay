@@ -46,8 +46,23 @@ WHERE lseg_product = 'TY' AND active_in_latest_sync
 ORDER BY contract_month, direction, deadline_utc;
 ```
 
-手动试跑（不写库）：
+## 5. 三分法架构与历史期限回补（`cme-deadlines-backfill`）
+
+`crates/cme/cme_roll` 已按“三分法”拆成三层：
+
+1. **层 1 — 市场主力判定（`rule::RuleConfig::market_v2` / `Engine::decide_market`）**
+   - 三指标（OI、成交量、L2 深度）几何平均 > 1.1 倍、只往远月换，**不再耦合期限保护，也不需要 `RiskTable`**，可直接扩展到全部 188+ 品种。
+2. **层 2 — 账户持仓截止时间（`deadlines::resolve_account_deadline` + `cme_roll.contract_deadlines`）**
+   - 按 `(conid, constraint_kind, direction, source)` 统一存储多源期限：
+     - `source = 'ibkr_physicaldelivery'`：在市与未来合约（含交易所截止 + 盈透多空强平精确时刻，每日由 `ibkr-delivery-daily` 自动更新）；
+     - `source = 'exchange_rule'`：由 `cme-deadlines-backfill`（[`deadline_rules.rs`](../crates/cme/cme_roll/src/deadline_rules.rs)）按交易所确定性公式回补的 2020–2027 历史实物交割期限（**硬门禁**：必须与 PostgreSQL 内所有在市 IBKR 合约做到**日期与分钟 100% 精确一致**且与 `risk_days.csv` 零冲突，才允许写库）；
+     - `source = 'hrd_ltd'`：由 `cme-deadlines-backfill` 从 LSEG `hrd.csv` 回补的纯现金交割品种 `Last Trading Day`（已验证停盘时刻如 CME 股指 `08:30 America/Chicago` 标为 `time_precision = 'minute'`；其余未核对具体停盘分钟的显式标为 `time_precision = 'date_only'`，绝不编造时刻）。
+   - `resolve_account_deadline` 按账户策略（如保证金 vs 现金/IRA、是否启用经纪商强平）与持仓方向（`long` / `short`）自动取最早生效约束。
+3. **层 3 — 策略实际退出时间（`deadlines::resolve_strategy_action`）**
+   - 在账户截止时间之前预留 `buffer_sessions` 个完整交易时段（默认 `1`）；到达退出日时，若层 1 已切到期限安全的新主力则 `Roll`，否则必须发出 `Flatten`（先平仓、空仓，不得继续持有）；缺少层 2 期限数据的合约返回 `BlockedMissingDeadline`，绝不猜测。
+
+运行历史期限核验与回补：
 
 ```bash
-/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/ibkr-delivery-sync --dry-run --no-dingtalk
+/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/cme-deadlines-backfill --strict
 ```

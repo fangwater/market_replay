@@ -28,8 +28,14 @@ use std::collections::{BTreeMap, HashMap};
 pub struct RuleConfig {
     pub threshold: f64,
     pub guard_days: usize,
-    /// Off only for the counterfactual "OI alone" path of the evidence report.
+    /// When true, enforce the legacy coupled deadline guard inside the dominant engine.
+    /// In the three-layer architecture ("三分法"), Layer 1 market dominant sets this to
+    /// `false` (see `RuleConfig::market_v2()`), and deadlines are enforced in Layer 2/3.
     pub guard: bool,
+    /// When true, contracts without a risk-day entry are excluded from candidates.
+    /// Kept true for legacy/counterfactual `cme_roll_evidence` parity; set to `false` in
+    /// `RuleConfig::market_v2()` so Layer 1 works across all 188+ products with no risk table.
+    pub require_risk_day: bool,
     /// Minutes before the session open at which the decision is taken.
     pub cutoff_minutes: i64,
     /// Without the guard: a current contract whose latest value is older than this many
@@ -48,10 +54,29 @@ impl Default for RuleConfig {
             threshold: 1.1,
             guard_days: 1,
             guard: true,
+            require_risk_day: true,
             cutoff_minutes: 5,
             stale_days: 5,
             next_only: false,
             indicators: false,
+        }
+    }
+}
+
+impl RuleConfig {
+    /// Layer-1 pure market dominant config ("三分法"): three-indicator v2 geometric mean
+    /// (> 1.1x, forward-only) with deadline guard stripped out so any product can run
+    /// without a risk-day table.
+    pub fn market_v2() -> Self {
+        Self {
+            threshold: 1.1,
+            guard_days: 0,
+            guard: false,
+            require_risk_day: false,
+            cutoff_minutes: 5,
+            stale_days: 5,
+            next_only: false,
+            indicators: true,
         }
     }
 }
@@ -213,10 +238,35 @@ impl Engine {
         cal.nth_before(b, self.cfg.guard_days)
     }
 
+    /// Layer-1 pure market dominant decision ("三分法"): needs no `RiskTable` and never
+    /// enforces deadline guards. Requires `cfg.guard == false && cfg.require_risk_day == false`
+    /// (as constructed by `RuleConfig::market_v2()`).
+    pub fn decide_market(&mut self, cal: &Calendar, e_idx: usize) -> Decision {
+        debug_assert!(
+            !self.cfg.guard && !self.cfg.require_risk_day,
+            "decide_market requires guard=false and require_risk_day=false"
+        );
+        let empty = RiskTable::default();
+        self.decide_inner(cal, e_idx, &empty, false)
+    }
+
     pub fn decide(&mut self, cal: &Calendar, e_idx: usize, risk: &RiskTable) -> Decision {
+        let enforce_safe = self.cfg.guard || self.cfg.require_risk_day;
+        self.decide_inner(cal, e_idx, risk, enforce_safe)
+    }
+
+    fn decide_inner(
+        &mut self,
+        cal: &Calendar,
+        e_idx: usize,
+        risk: &RiskTable,
+        enforce_safe: bool,
+    ) -> Decision {
         let e = cal.0[e_idx];
-        // A contract without a known risk day cannot be guarded and is never chosen.
-        let safe = |m: Month| self.guard_day(cal, risk, m).is_some_and(|r| e < r);
+        // When coupled guard or require_risk_day is active, a contract without a known risk day
+        // is never chosen. In pure Layer-1 market mode (`enforce_safe == false`), every contract
+        // with data is eligible and deadlines are enforced separately in Layer 2/3.
+        let safe = |m: Month| !enforce_safe || self.guard_day(cal, risk, m).is_some_and(|r| e < r);
         let value_at = |m: Month, d: NaiveDate| self.known.get(&m).and_then(|v| v.get(&d)).copied();
         let lag_of = |d: NaiveDate| cal.index_of(d).map(|i| e_idx.saturating_sub(i));
         let best_at = |d: NaiveDate, after: Option<Month>| {
@@ -656,5 +706,33 @@ mod tests {
         // Same values, but now 08-20 is 4 trading days old: U is treated as gone.
         let x = e.decide(&cal, 5, &risk);
         assert_eq!((x.reason, x.contract), (Reason::Expired, Some(z)));
+    }
+
+    #[test]
+    fn layer1_market_v2_runs_without_any_risk_table() {
+        let (cal, _) = setup();
+        let (u, z) = (Month::new(2026, 9), Month::new(2026, 12));
+        // Arbitrary product with zero risk-day entries (e.g. a product outside the original 16).
+        let mut e = Engine::new("FGBL", RuleConfig::market_v2());
+        e.observe(u, d("2026-08-20"), 200);
+        e.observe(z, d("2026-08-20"), 50);
+        let s = e.decide_market(&cal, 2);
+        assert_eq!((s.reason, s.contract), (Reason::Seed, Some(u)));
+
+        // Still holds even on dates that would have been guarded in TY, until score > 1.1.
+        e.observe(u, d("2026-08-21"), 200);
+        e.observe(z, d("2026-08-21"), 180);
+        e.observe_activity(u, d("2026-08-24"), act(1000, Some(500.0)));
+        e.observe_activity(z, d("2026-08-24"), act(1000, Some(500.0)));
+        let h = e.decide_market(&cal, 3);
+        assert_eq!((h.reason, h.contract), (Reason::Hold, Some(u)));
+
+        // Switches purely on three-indicator score > 1.1 without touching any risk table.
+        e.observe(u, d("2026-08-24"), 200);
+        e.observe(z, d("2026-08-24"), 240);
+        e.observe_activity(u, d("2026-08-25"), act(1000, Some(500.0)));
+        e.observe_activity(z, d("2026-08-25"), act(1300, Some(600.0)));
+        let r = e.decide_market(&cal, 4);
+        assert_eq!((r.reason, r.contract), (Reason::Score, Some(z)));
     }
 }
