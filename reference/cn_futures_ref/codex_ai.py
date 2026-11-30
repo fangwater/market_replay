@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover - Python 3.8-3.10 compatibility
 from .models import DataError
 
 
-MODEL = "gpt-5.6-sol"
+MODEL = "gpt-6.2-sol"
 REASONING_EFFORT = "high"
 
 

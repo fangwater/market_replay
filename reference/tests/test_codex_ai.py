@@ -23,7 +23,7 @@ class CodexAiTests(unittest.TestCase):
                 settings = codex_ai.load_settings()
         self.assertEqual(settings.responses_url, "http://api.test/v1/responses")
         self.assertEqual(settings.api_key, "secret")
-        self.assertEqual(settings.model, "gpt-5.6-sol")
+        self.assertEqual(settings.model, "gpt-6.2-sol")
         self.assertEqual(settings.reasoning_effort, "high")
 
     def test_loads_provider_command_auth_and_configured_model(self):
@@ -55,7 +55,7 @@ class CodexAiTests(unittest.TestCase):
             "venue": "CFFEX", "title": "公告", "published_date": "2026-09-02",
             "source_url": "https://example.test/notice", "extracted_text": "正文",
         }, [])
-        self.assertEqual(payload["model"], "gpt-5.6-sol")
+        self.assertEqual(payload["model"], "gpt-6.2-sol")
         self.assertEqual(payload["reasoning"], {"effort": "high"})
         self.assertFalse(payload["store"])
         self.assertEqual(payload["text"]["format"]["type"], "json_schema")

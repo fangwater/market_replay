@@ -60,7 +60,7 @@ python cn_futures_ref.py refresh-announcements
 
 每日任务同步 OpenCTP 手续费参考数据和连续竞价时段，不会拉取或分析公告。每次公告刷新均在 `announcement_refresh_runs` 中记录 `trigger_type=MANUAL`。
 
-分析服务直接读取当前用户的 `~/.codex/config.toml`（优先使用当前 `model_provider` 配置的 `auth.command`、`experimental_bearer_token` 或 `env_key`，否则回退 `~/.codex/auth.json` 的 `OPENAI_API_KEY`）以及其中配置的 `model` / `model_reasoning_effort`（未配置时默认 `gpt-5.6-sol` / `high`），并关闭响应存储。仓库及 `.env` 不保存或复制密钥。可通过 `CN_FUTURES_REF_CODEX_HOME` 指向另一份同结构配置。
+分析服务直接读取当前用户的 `~/.codex/config.toml`（优先使用当前 `model_provider` 配置的 `auth.command`、`experimental_bearer_token` 或 `env_key`，否则回退 `~/.codex/auth.json` 的 `OPENAI_API_KEY`）以及其中配置的 `model` / `model_reasoning_effort`（未配置时默认 `gpt-6.2-sol` / `high`），并关闭响应存储。仓库及 `.env` 不保存或复制密钥。可通过 `CN_FUTURES_REF_CODEX_HOME` 指向另一份同结构配置。
 
 模型产出的规则默认是 `PENDING`。统计粒度、生效日或分档不完整的结果仅作为“待补充候选”保留在分析 JSON 中，不能审核通过，也不会参与计算。只有网页审核或导入时标记为 `VERIFIED` 的规则才可执行。
 
