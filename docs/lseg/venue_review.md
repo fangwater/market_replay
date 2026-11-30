@@ -103,3 +103,36 @@
 - 复查：现在每个年份都没有同一 RIC 同时在 `review/` 和其他目录下的情况。
 - 之后：`lseg_catalog build`、`l2-sync`、IB 清单改回 `review` 并 `ib-sync`，再重跑 l2-daily（成功，交付到 11-28）。
 - 修复前的 state、批次映射、覆盖表、IB 清单和派生文件的备份，核对无误后于 2026-11-29 删除；留下的是操作记录（`repair.jsonl`、`state_unpinned.json`、`l2_plan.csv`、`l2_journal/migrate.jsonl`）。
+
+## 2026-11-30：迁移过交易所的合约、同一交易所的两个目录名（用户批准）
+
+**查明：** 11-26 剩下的 719 个 RIC-年里，"HRD 同期两个交易所"的 369 个一个真正的双重挂牌都没有，HRD 的 `Change Date` 显示它们都是先后关系：
+
+| 品种 | RIC-年 | 实际情况 |
+| --- | ---: | --- |
+| HRC（美国中西部热轧卷钢） | 243 | 2020-07-11 从 NYMEX（`NYM`）迁到 COMEX（`CMX`） |
+| CFI2（ICE 欧盟碳排放配额 EUA） | 70 | 2021-06-05 从 ICE Futures Europe（`IEU`）迁到 ICE Endex（`EDX`），2021-06-07 起 ISIN 从 `GB…` 换成 `NLICE…` |
+| RS（加拿大油菜籽） | 33 | 2018-07-28 从 ICE Canada（`ICA`）迁到 ICE US（`IUS`） |
+| VX（VIX 期货） | 16 | 交易所代码一直是 `CBF`（Cboe Futures），部分 HRD 行的 MIC 是期权所的 `XCBO`，被分到了 `cboe` |
+| IPC（墨西哥 IPC 指数） | 4 | Bolsa Mexico / MexDer 改名为 MexDer Futures，同一家交易所 |
+| PA（钯金） | 3 | NYMEX；一条 LME 的错配记录（"CASH SEA-ALU"）用了同一个代码 |
+
+**规则（`venue_fix.rs`，覆盖首个数据日的 HRD 版本有多个交易所时）：**
+
+1. 交易所名先合并：`cboe` → `cfe`，`bmv` → `mexder`（`venue_fix::canonical`）。
+2. 只保留当时在交易的那个合约的版本：到期日在"首个数据日之后最早的到期日"一年以内。同一代码相隔十年的另一个合约不算。剩一个交易所时记 `hrd_by_expiry`。
+3. 仍有两个交易所：按各版本的 `Change Date` 排出时间线，得到每个数据日当时所在的交易所，整个 RIC-年归数据天数多的一边；平局归迁入的一边。记 `hrd_change_date`，依据里写迁移日期和两边的天数。时间线来回切换的不判，仍留 `review`。
+
+**结果：** 369 个全部判定，迁移链接 211,956 个文件，没有冲突（产物在 `artifacts/venue_review_20261130/`）。
+
+- 跨迁移日的 69 个 RIC-年按天数归属：HRC 2020 的 42 个归 nymex，CFI2 2021 的 13 个归 ice_endex、2 个归 ice_europe，RS 2018 的 8 个归 ice_canada、3 个归 ice_us。
+- CFI2Z6/Z7 的 2026 合约归 ice_endex（11-29 的 `keep_review` 覆盖行被新判定取代），批次映射和 IB 清单同步改为 ice_endex。
+- 只按最新年份钉 state 的保护生效：有 286 个 RIC-年记为 `state_not_pinned`。
+- 迁移后对 369 个合约逐个重算 K 线，再跑 catalog、`l2-sync`、`ib-sync`。
+
+**仍留在 `review/` 的 350 个：**
+
+- NGLND（302 个 RIC、324 个 RIC-年，2017–2018）：ICE 英国 NBP 天然气日合约（ICE Futures Europe）。HRD 里这些 RIC 的行全是空的，品种的其他行都是 `IEU`。目录里只有交易状态文件，没有成交。
+- RA（23 个，2026-06 起）：静态 HRD 在 06-06 提取，没有收录；IB 也没有。
+- LSUSPOT（2 个）、GIFV4_TMP（1 个）：非期货代码，只有交易状态或 3 天 L2。
+- `cboe/` 下另有 8 个已交付的 VX RIC-年（7 个 2017 年只有 K 线，1 个 `VXU2:VE` 只有交易状态），不在 `review/`，要搬到 `cfe/` 需另做。
