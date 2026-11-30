@@ -269,43 +269,97 @@ a { color: inherit; }
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
 
-/* Sequence Chain */
-.chain-wrap {
-  padding: 13px 18px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+/* Modern Arrow Timeline (Old ──[ Why ]──▶ New, Newest First) */
+.arrow-wrap { padding: 14px 18px 16px; }
+.arrow-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px;
 }
-.chain-contract {
-  font-family: var(--mono); font-weight: 700; font-size: 12.2px;
-  padding: 3.5px 9px; border-radius: 4px;
+@media (max-width: 1180px) { .arrow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 740px) { .arrow-grid { grid-template-columns: 1fr; } }
+
+.arrow-card {
+  position: relative;
+  background: #fff; border: 1px solid var(--border); border-radius: 8px;
+  padding: 11px 13px 10px;
+  cursor: pointer; text-align: left; font-family: var(--sans);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  display: flex; flex-direction: column; gap: 7px;
+}
+.arrow-card:hover {
+  transform: translateY(-1.5px);
+  border-color: var(--rule-dark);
+  box-shadow: 0 6px 16px rgba(17, 24, 39, 0.07);
+}
+.arrow-card.is-latest {
+  border-color: rgba(29, 78, 216, 0.45);
+  background: linear-gradient(180deg, #fcfdff 0%, #ffffff 100%);
+}
+.ac-meta {
+  display: flex; align-items: center; justify-content: space-between;
+  font-family: var(--mono); font-size: 11px; color: var(--ink-3);
+}
+.ac-meta-l { display: inline-flex; align-items: center; gap: 6px; }
+.ac-date { font-weight: 700; color: var(--ink); }
+.ac-flow {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 8px;
+}
+.ac-node {
+  font-family: var(--mono); font-size: 12.2px; font-weight: 700;
+  padding: 4.5px 9px; border-radius: 6px;
   background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--ink);
+  white-space: nowrap;
 }
-.chain-contract.latest {
+.ac-node.is-to {
   background: var(--rule-dark); color: #fff; border-color: var(--rule-dark);
 }
-.chain-step {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-size: 11.2px; padding: 2.5px 8px; border-radius: 99px;
-  border: 1px solid var(--border); background: #fff; color: var(--ink-2);
-  cursor: pointer; font-family: var(--mono);
+.ac-node.is-flat {
+  background: var(--red-bg); color: var(--red); border: 1px dashed var(--red-bd);
 }
-.chain-step:hover { border-color: var(--rule-dark); color: var(--ink); }
-.chain-step.st-score { border-color: var(--blue-bd); background: var(--blue-bg); color: var(--blue); }
-.chain-step.st-ddl { border-color: var(--amber-bd); background: var(--amber-bg); color: var(--amber); }
-.chain-step.st-flat { border-color: var(--red-bd); background: var(--red-bg); color: var(--red); }
-.chain-step.st-reenter { border-color: var(--green-bd); background: var(--green-bg); color: var(--green); }
+.ac-bridge {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0;
+}
+.ac-why {
+  font-size: 11px; font-weight: 700; padding: 1.5px 8px; border-radius: 99px;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.ac-why.r-score { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+.ac-why.r-ddl { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+.ac-why.r-flat { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+.ac-why.r-reenter { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+.ac-svg-arrow { width: 100%; height: 12px; display: block; }
+.ac-sub {
+  font-family: var(--mono); font-size: 10.6px; color: var(--ink-3);
+  text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
-/* Controls & Wrapped Line Charts */
+/* Controls & Reason Legend */
 .ctrl-bar {
   padding: 10px 18px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   border-bottom: 1px solid var(--border); background: #fff;
 }
 .cg { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .cg-lbl { font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
-.legend-strip {
-  padding: 8px 18px; background: var(--paper); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; gap: 15px; flex-wrap: wrap; font-size: 11.8px; color: var(--ink-2);
+.curve-chips {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto;
 }
-.legend-strip label { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-.dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.curve-chip {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  font-size: 11.3px; font-weight: 600; color: var(--ink-2);
+  padding: 2.5px 8px; border-radius: 99px;
+  border: 1px solid var(--border); background: var(--paper);
+}
+.curve-chip input { margin: 0; accent-color: var(--rule-dark); }
+.reason-legend {
+  padding: 9px 18px; background: var(--paper); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.8px; color: var(--ink-2);
+}
+.rl-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2.5px 10px; border-radius: 99px;
+  background: #fff; border: 1px solid var(--border); font-weight: 600; font-size: 11.5px;
+}
+.rl-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
 .rows-stack { display: flex; flex-direction: column; gap: 15px; padding: 15px 18px 18px; }
 .chart-row {
@@ -487,14 +541,14 @@ tbody tr.clickable { cursor: pointer; }
     <div class="prod-rule-strip" id="prodRuleStrip" style="display:none;"></div>
   </section>
 
-  <!-- Dominant Roll Order Sequence Chain (Newest -> Oldest) -->
+  <!-- Modern Arrow Roll Timeline (Old ──[ Why ]──▶ New, Newest First) -->
   <section class="card">
     <div class="card-hdr">
-      <h2>主力合约换月顺序总览（从最近往回，点击事件跳至折线图）</h2>
+      <h2>主力换月箭头时序（从最近开始 · 点击跳转对应折线图）</h2>
       <span class="muted mono" style="font-size:11.5px;" id="chainMeta">—</span>
     </div>
-    <div class="chain-wrap" id="chainWrap">
-      <span class="muted">正在整理主力换月顺序…</span>
+    <div class="arrow-wrap" id="chainWrap">
+      <div class="empty-msg">正在整理主力换月时序…</div>
     </div>
   </section>
 
@@ -509,33 +563,35 @@ tbody tr.clickable { cursor: pointer; }
       <div class="cg">
         <span class="cg-lbl">换行分段</span>
         <div class="seg" id="wrapSeg">
-          <button data-w="half" class="active">按半年换行（推荐）</button>
+          <button data-w="half" class="active">按半年换行</button>
           <button data-w="year">按年换行</button>
         </div>
       </div>
       <div class="cg">
-        <span class="cg-lbl">下方同步交叉图</span>
+        <span class="cg-lbl">下方交叉图</span>
         <div class="seg" id="absSeg">
-          <button data-a="oi" class="active">叠加 OI 交叉</button>
-          <button data-a="vol">叠加 Vol 交叉</button>
-          <button data-a="dep">叠加 L2 交叉</button>
-          <button data-a="none">仅看四线比值</button>
+          <button data-a="oi" class="active">叠加 OI</button>
+          <button data-a="vol">叠加 Vol</button>
+          <button data-a="dep">叠加 L2</button>
+          <button data-a="none">仅比值图</button>
         </div>
+      </div>
+      <div class="curve-chips">
+        <label class="curve-chip"><input type="checkbox" id="chkScore" checked /><span style="color:var(--blue);">━ 综合分</span></label>
+        <label class="curve-chip"><input type="checkbox" id="chkOi" checked /><span style="color:var(--green);">━ OI</span></label>
+        <label class="curve-chip"><input type="checkbox" id="chkVol" checked /><span style="color:var(--orange);">━ Vol</span></label>
+        <label class="curve-chip"><input type="checkbox" id="chkDep" checked /><span style="color:var(--purple);">┄ L2</span></label>
       </div>
     </div>
 
-    <div class="legend-strip">
-      <label><input type="checkbox" id="chkScore" checked /> <strong style="color:var(--blue);">━ 综合分 Score</strong></label>
-      <label><input type="checkbox" id="chkOi" checked /> <strong style="color:var(--green);">━ 持仓比 r_OI</strong></label>
-      <label><input type="checkbox" id="chkVol" checked /> <strong style="color:var(--orange);">━ 成交量比 r_Vol</strong></label>
-      <label><input type="checkbox" id="chkDep" checked /> <strong style="color:var(--purple);">┄ L2深度比 r_Depth</strong></label>
-      <span class="muted">|</span>
-      <span><span class="dot" style="background:var(--blue);"></span> Score 换月</span>
-      <span><span class="dot" style="background:var(--amber);"></span> 红线换月</span>
-      <span><span class="dot" style="background:var(--red);"></span> 强制平仓 Flatten</span>
-      <span><span class="dot" style="background:var(--green);"></span> 空仓后重入</span>
-      <span><strong style="color:var(--red);">▲</strong> 账户红线日</span>
-      <span class="muted" style="margin-left:auto;">交叉图：<strong style="color:var(--blue);">━ 当前旧合约</strong> / <strong style="color:var(--green);">━ 候选远月合约</strong></span>
+    <!-- Clean Legend: ONLY explains WHY rolls happen -->
+    <div class="reason-legend">
+      <span class="cg-lbl">换月原因图例</span>
+      <span class="rl-pill" style="border-color:var(--blue-bd); color:var(--blue);"><span class="rl-dot" style="background:var(--blue);"></span>流动性达标换月（Score &gt; 1.10×）</span>
+      <span class="rl-pill" style="border-color:var(--amber-bd); color:var(--amber);"><span class="rl-dot" style="background:var(--amber);"></span>红线前安全换月（到达退出日）</span>
+      <span class="rl-pill" style="border-color:var(--red-bd); color:var(--red);"><span class="rl-dot" style="background:var(--red);"></span>红线强制平仓（主力未切出 → 空仓）</span>
+      <span class="rl-pill" style="border-color:var(--green-bd); color:var(--green);"><span class="rl-dot" style="background:var(--green);"></span>空仓后重入新主力</span>
+      <span class="rl-pill"><strong style="color:var(--red);">▲</strong>账户硬红线日</span>
     </div>
 
     <div class="rows-stack" id="rowsStack">
@@ -690,6 +746,7 @@ const state = {
   wrapBy: "half",         // half | year
   absBand: "oi",          // oi | vol | dep | none
   showAllRows: false,
+  showAllArrows: false,
 };
 
 function showTip(evt, html) {
@@ -705,18 +762,74 @@ function hideTip() { $("svgTip").style.display = "none"; }
 
 function evMeta(reason) {
   if (reason === "score" || reason === "roll_market") {
-    return { col: "#1d4ed8", badge: "b-blue", stepCls: "st-score", short: "Score", label: "三指标自然换月" };
+    return {
+      col: "#1d4ed8", bg: "#eff6ff", bd: "#93c5fd",
+      badge: "b-blue", whyCls: "r-score", short: "达标", label: "流动性达标换月",
+    };
   }
   if (reason === "roll_deadline") {
-    return { col: "#b45309", badge: "b-amber", stepCls: "st-ddl", short: "红线", label: "红线触发换月" };
+    return {
+      col: "#b45309", bg: "#fffbeb", bd: "#fcd34d",
+      badge: "b-amber", whyCls: "r-ddl", short: "红线换月", label: "红线前安全换月",
+    };
   }
   if (reason === "flatten") {
-    return { col: "#b91c1c", badge: "b-red", stepCls: "st-flat", short: "Flatten", label: "红线强制平仓" };
+    return {
+      col: "#b91c1c", bg: "#fef2f2", bd: "#fca5a5",
+      badge: "b-red", whyCls: "r-flat", short: "红线平仓", label: "红线强制平仓",
+    };
   }
   if (reason === "reenter") {
-    return { col: "#15803d", badge: "b-green", stepCls: "st-reenter", short: "重入", label: "空仓后重入" };
+    return {
+      col: "#15803d", bg: "#f0fdf4", bd: "#86efac",
+      badge: "b-green", whyCls: "r-reenter", short: "空仓重入", label: "空仓后重入",
+    };
   }
-  return { col: "#4b5563", badge: "b-gray", stepCls: "", short: reason || "事件", label: reason || "事件" };
+  return {
+    col: "#4b5563", bg: "#f3f4f6", bd: "#d1d5db",
+    badge: "b-gray", whyCls: "", short: reason || "事件", label: reason || "事件",
+  };
+}
+
+function whyPillText(ev) {
+  if (ev.reason === "score" || ev.reason === "roll_market") {
+    const oiOnly = ev.r_vol == null && ev.r_dep == null;
+    if (ev.score != null) return oiOnly ? `OI ${ev.score.toFixed(2)}×` : `Score ${ev.score.toFixed(2)}×`;
+    return "流动性达标";
+  }
+  if (ev.reason === "roll_deadline") return "红线换月";
+  if (ev.reason === "flatten") return "红线平仓";
+  if (ev.reason === "reenter") return "空仓重入";
+  return ev.reason || "换月";
+}
+
+function whyCardText(ev) {
+  if (ev.reason === "score" || ev.reason === "roll_market") {
+    const oiOnly = ev.r_vol == null && ev.r_dep == null;
+    if (ev.score != null) {
+      return oiOnly ? `OI 达标 ${ev.score.toFixed(2)}×` : `三指标达标 ${ev.score.toFixed(2)}×`;
+    }
+    return "流动性达标换月";
+  }
+  if (ev.reason === "roll_deadline") return "红线前安全换月";
+  if (ev.reason === "flatten") return "红线强制平仓";
+  if (ev.reason === "reenter") return "新主力就绪重入";
+  return ev.reason || "换月";
+}
+
+function whyEvidenceText(ev) {
+  const parts = [];
+  if (ev.r_oi != null) parts.push(`OI ${ev.r_oi.toFixed(2)}×`);
+  if (ev.r_vol != null) parts.push(`Vol ${ev.r_vol.toFixed(2)}×`);
+  if (ev.r_dep != null) parts.push(`L2 ${ev.r_dep.toFixed(2)}×`);
+  if (ev.reason === "flatten" || ev.reason === "roll_deadline") {
+    const dl = ev.deadline ? `红线 ${ev.deadline.slice(5)}` : "触及红线";
+    const lead = ev.days_before != null ? ` 提前${ev.days_before}日` : "";
+    const sc = ev.score != null ? ` · Score ${ev.score.toFixed(2)}×` : "";
+    return `${dl}${lead}${sc}`;
+  }
+  if (parts.length) return parts.join(" · ");
+  return ev.summary || "";
 }
 
 function matchRuleFamily(prod) {
@@ -887,6 +1000,7 @@ function populateJumpSelect(curCode) {
 async function openProductPage(code) {
   state.curProd = code;
   state.showAllRows = false;
+  state.showAllArrows = false;
   populateJumpSelect(code);
   $("dhCode").textContent = code;
   $("dhName").textContent = "加载中…";
@@ -1011,35 +1125,65 @@ function scrollToSegment(segKey) {
 function renderSequenceChain() {
   const wrap = $("chainWrap");
   const evs = trackEvents();
-  const daily = (state.history && state.history.daily) || [];
-  $("chainMeta").textContent = `共 ${evs.length} 次事件`;
-  if (!daily.length) {
-    wrap.innerHTML = `<span class="muted">暂无数据</span>`;
+  $("chainMeta").textContent = `共 ${evs.length} 次换月 / 规则事件（最新在前）`;
+  if (!evs.length) {
+    wrap.innerHTML = `<div class="empty-msg">当前轨道下暂无换月事件</div>`;
     return;
   }
-  const latest = daily[daily.length - 1];
-  const curRic = state.track === "strategy_long" ? latest.l_ric
-               : state.track === "strategy_short" ? latest.s_ric
-               : latest.mkt_ric;
 
-  const recent = evs.slice(-12).reverse();
-  let html = `<span class="chain-contract latest">${esc(curRic || "空仓 FLAT")}</span>`;
-  for (const ev of recent) {
+  const ordered = evs.map((ev, i) => ({ ev, seq: i + 1 })).reverse();
+  const limit = 6;
+  const visible = state.showAllArrows ? ordered : ordered.slice(0, limit);
+
+  const cards = visible.map(({ ev, seq }, idx) => {
     const em = evMeta(ev.reason);
-    const sc = ev.score != null ? ` ${ev.score.toFixed(2)}×` : "";
-    const lbl = `${ev.day.slice(2)} ${em.short}${(ev.reason === "score" || ev.reason === "roll_market") ? sc : ""}`;
-    html += `<span class="muted">←</span>`;
-    html += `<button class="chain-step ${em.stepCls}" data-seg="${esc(segmentKeyOf(ev.day))}" title="${esc(ev.summary)}">${esc(lbl)}</button>`;
-    html += `<span class="muted">←</span>`;
-    html += `<span class="chain-contract">${esc(ev.from_ric || "FLAT")}</span>`;
+    const isLatest = idx === 0;
+    const fromFlat = !ev.from_ric || ev.from_ric === "FLAT";
+    const toFlat = !ev.to_ric || ev.to_ric === "FLAT";
+    const fromCls = fromFlat ? "ac-node is-flat" : "ac-node";
+    const toCls = toFlat ? "ac-node is-flat" : (isLatest ? "ac-node is-to" : "ac-node");
+    const segKey = segmentKeyOf(ev.day);
+    return `<button class="arrow-card ${isLatest ? "is-latest" : ""}" data-seg="${esc(segKey)}" title="${esc(ev.summary)}">
+      <div class="ac-meta">
+        <span class="ac-meta-l">
+          <span>#${seq}</span>
+          <span class="ac-date">${esc(ev.day)}</span>
+          ${isLatest ? '<span class="badge b-blue">最新</span>' : ""}
+        </span>
+        <span>${esc(segmentTitleOf(segKey))}</span>
+      </div>
+      <div class="ac-flow">
+        <span class="${fromCls}">${esc(fromFlat ? "空仓" : ev.from_ric)}</span>
+        <div class="ac-bridge">
+          <span class="ac-why ${em.whyCls}">${esc(whyCardText(ev))}</span>
+          <svg class="ac-svg-arrow" viewBox="0 0 120 12" preserveAspectRatio="none">
+            <line x1="2" y1="6" x2="110" y2="6" stroke="${em.col}" stroke-width="2" stroke-linecap="round"/>
+            <polyline points="105,2 114,6 105,10" fill="none" stroke="${em.col}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <span class="${toCls}">${esc(toFlat ? "空仓" : ev.to_ric)}</span>
+      </div>
+      <div class="ac-sub">${esc(whyEvidenceText(ev))}</div>
+    </button>`;
+  }).join("");
+
+  let moreHtml = "";
+  if (ordered.length > visible.length) {
+    moreHtml = `<div class="more-btn-wrap" style="margin-top:11px;">
+      <button class="more-btn" id="btnMoreArrows" type="button">展开全部 ${ordered.length} 次换月箭头时序</button>
+    </div>`;
+  } else if (ordered.length > limit && state.showAllArrows) {
+    moreHtml = `<div class="more-btn-wrap" style="margin-top:11px;">
+      <button class="more-btn" id="btnLessArrows" type="button">收起至最近 ${limit} 次</button>
+    </div>`;
   }
-  if (evs.length > recent.length) {
-    html += `<span class="muted" style="font-size:11.5px; margin-left:4px;">… 更早 ${evs.length - recent.length} 次见下方明细表</span>`;
-  }
-  wrap.innerHTML = html;
-  wrap.querySelectorAll(".chain-step").forEach((b) =>
+
+  wrap.innerHTML = `<div class="arrow-grid">${cards}</div>${moreHtml}`;
+  wrap.querySelectorAll(".arrow-card").forEach((b) =>
     b.addEventListener("click", () => scrollToSegment(b.dataset.seg))
   );
+  if ($("btnMoreArrows")) $("btnMoreArrows").addEventListener("click", () => { state.showAllArrows = true; renderSequenceChain(); });
+  if ($("btnLessArrows")) $("btnLessArrows").addEventListener("click", () => { state.showAllArrows = false; renderSequenceChain(); });
 }
 
 // =========================================================================
@@ -1084,10 +1228,6 @@ function renderWrappedCharts() {
   visible.forEach(([segKey, rows], segIdx) => {
     const d0 = rows[0].day, d1 = rows[rows.length - 1].day;
     const evsInSeg = allEvs.filter((e) => e.day >= d0 && e.day <= d1);
-    const pills = evsInSeg.map((ev) => {
-      const em = evMeta(ev.reason);
-      return `<span class="badge ${em.badge}" title="${esc(ev.summary)}">${esc(ev.day.slice(5))} ${esc(em.short)}→${esc(ev.to_ric || "FLAT")}</span>`;
-    }).join("");
 
     html += `<div class="chart-row" id="seg-${esc(segKey)}">
       <div class="row-hdr">
@@ -1095,7 +1235,7 @@ function renderWrappedCharts() {
           <span>${esc(segmentTitleOf(segKey))}</span>
           <span class="sub-range">${esc(d0)} ~ ${esc(d1)} · ${rows.length} 交易日</span>
         </div>
-        <div class="row-evs">${pills || '<span class="muted" style="font-size:11.2px;">本段无换月事件</span>'}</div>
+        <span class="muted mono" style="font-size:11.2px;">${evsInSeg.length ? `${evsInSeg.length} 次事件` : "无换月事件"}</span>
       </div>
       <div class="row-svg-wrap">
         ${buildRowSvg(segIdx, rows, evsInSeg, vis)}
@@ -1127,9 +1267,9 @@ function renderWrappedCharts() {
 function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   const showAbs = state.absBand !== "none";
   const W = 1360;
-  const padL = 62, padR = 22, ribY = 8, ribH = 19, aTop = 46, aH = 158;
+  const padL = 62, padR = 22, ribY = 8, ribH = 21, aTop = 62, aH = 156;
   const aBot = aTop + aH;
-  const bGap = 32, bTop = aBot + bGap, bH = 110, bBot = bTop + bH;
+  const bGap = 32, bTop = aBot + bGap, bH = 108, bBot = bTop + bH;
   const H = showAbs ? (bBot + 24) : (aBot + 26);
   const plotW = W - padL - padR;
   const n = rows.length;
@@ -1146,9 +1286,13 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
     <pattern id="fh-${segIdx}" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
       <line x1="0" y1="0" x2="0" y2="6" stroke="#dc2626" stroke-width="1.6" stroke-opacity="0.38"/>
     </pattern>
+    <linearGradient id="sg-${segIdx}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d4ed8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#1d4ed8" stop-opacity="0.0"/>
+    </linearGradient>
   </defs>`;
 
-  // 1. Dominant Contract Ribbon
+  // 1. Dominant Contract Ribbon with clean directional chevrons
   const pal = ["#e0e7ff", "#dcfce7", "#fef3c7", "#f3e8ff", "#e0f2fe", "#fce7f3"];
   const txtPal = ["#1e40af", "#166534", "#92400e", "#5b21b6", "#075985", "#9d174d"];
   const spans = [];
@@ -1161,33 +1305,39 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
       spans[spans.length - 1].i1 = i;
     }
   }
-  svg += `<text x="${padL - 8}" y="${ribY + 13}" text-anchor="end" font-family="var(--sans)" font-size="10.2" fill="#6b7280" font-weight="600">持有主力</text>`;
-  for (const sp of spans) {
+  svg += `<text x="${padL - 8}" y="${ribY + 14}" text-anchor="end" font-family="var(--sans)" font-size="10.2" fill="#6b7280" font-weight="600">持有主力</text>`;
+  spans.forEach((sp, sIdx) => {
     const x0 = sp.i0 === 0 ? padL : (xOf(sp.i0 - 1) + xOf(sp.i0)) / 2;
     const x1 = sp.i1 === n - 1 ? W - padR : (xOf(sp.i1) + xOf(sp.i1 + 1)) / 2;
-    const bw = Math.max(2, x1 - x0);
+    const bw = Math.max(2, x1 - x0 - (sIdx < spans.length - 1 ? 2 : 0));
     if (!sp.ric) {
-      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="url(#fh-${segIdx})" stroke="#fca5a5" stroke-width="0.9" rx="2"/>`;
-      svg += `<rect x="${x0}" y="${aTop}" width="${bw}" height="${aH}" fill="rgba(185,28,28,0.08)"/>`;
-      if (showAbs) svg += `<rect x="${x0}" y="${bTop}" width="${bw}" height="${bH}" fill="rgba(185,28,28,0.06)"/>`;
-      if (bw >= 34) svg += `<text x="${(x0 + x1) / 2}" y="${ribY + 13}" text-anchor="middle" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#b91c1c">FLAT</text>`;
+      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="url(#fh-${segIdx})" stroke="#fca5a5" stroke-width="0.9" rx="4"/>`;
+      svg += `<rect x="${x0}" y="${aTop}" width="${bw}" height="${aH}" fill="rgba(185,28,28,0.07)"/>`;
+      if (showAbs) svg += `<rect x="${x0}" y="${bTop}" width="${bw}" height="${bH}" fill="rgba(185,28,28,0.05)"/>`;
+      if (bw >= 34) svg += `<text x="${x0 + bw / 2}" y="${ribY + 14}" text-anchor="middle" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#b91c1c">空仓</text>`;
     } else {
-      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="${pal[sp.ci]}" stroke="#cbd5e1" stroke-width="0.6" rx="2"/>`;
-      if (bw >= 44) svg += `<text x="${(x0 + x1) / 2}" y="${ribY + 13}" text-anchor="middle" font-family="var(--mono)" font-size="10.2" font-weight="700" fill="${txtPal[sp.ci]}">${esc(sp.ric)}</text>`;
+      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="${pal[sp.ci]}" stroke="#cbd5e1" stroke-width="0.6" rx="4"/>`;
+      if (bw >= 44) svg += `<text x="${x0 + bw / 2}" y="${ribY + 14}" text-anchor="middle" font-family="var(--mono)" font-size="10.4" font-weight="700" fill="${txtPal[sp.ci]}">${esc(sp.ric)}</text>`;
     }
-  }
+    if (sIdx > 0) {
+      const cx = x0;
+      const cy = ribY + ribH / 2;
+      svg += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="#ffffff" stroke="#94a3b8" stroke-width="0.8"/>`;
+      svg += `<polyline points="${cx - 1.5},${cy - 2.6} ${cx + 2},${cy} ${cx - 1.5},${cy + 2.6}" fill="none" stroke="#334155" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+  });
 
   // 2. Band A: 4-Line Ratio Chart
   const yCap = 2.6;
   const yA = (v) => aTop + (1 - Math.max(0, Math.min(yCap, v)) / yCap) * aH;
   for (const yt of [0, 0.5, 1.0, 1.5, 2.0, 2.5]) {
     const y = yA(yt);
-    svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${yt === 1.0 ? "#cbd5e1" : "#eceff3"}" stroke-width="1" ${yt === 1.0 ? 'stroke-dasharray="3 3"' : ""}/>`;
+    svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${yt === 1.0 ? "#cbd5e1" : "#f1f5f9"}" stroke-width="1" ${yt === 1.0 ? 'stroke-dasharray="3 3"' : ""}/>`;
     svg += `<text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${yt.toFixed(1)}×</text>`;
   }
   const yThr = yA(1.10);
-  svg += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#b91c1c" stroke-width="1.3" stroke-dasharray="5 3"/>`;
-  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="10" font-weight="700" fill="#b91c1c">换月门槛 1.10×</text>`;
+  svg += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="5 3" opacity="0.82"/>`;
+  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#dc2626">1.10× 门槛</text>`;
 
   // X-axis monthly grid lines
   let lastYm = "";
@@ -1221,25 +1371,31 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
     }
   }
 
-  // Rule Event Vertical Lines & Staggered Callouts
-  let lastLblX = -999, stag = 0;
+  // Rule Event Vertical Lines & Modern Rounded Reason Pills (ONLY explaining WHY!)
+  const placedPills = [];
   for (const ev of evsInSeg) {
     const idx = dayToIdx.get(ev.day);
     if (idx == null) continue;
     const x = xOf(idx), em = evMeta(ev.reason);
     const dash = ev.reason === "flatten" ? "" : ev.reason === "reenter" ? 'stroke-dasharray="2 2"' : 'stroke-dasharray="4 2"';
-    svg += `<line x1="${x}" y1="${aTop - 2}" x2="${x}" y2="${aBot}" stroke="${em.col}" stroke-width="1.5" ${dash} opacity="0.88"/>`;
-    if (showAbs) svg += `<line x1="${x}" y1="${bTop}" x2="${x}" y2="${bBot}" stroke="${em.col}" stroke-width="1.2" ${dash} opacity="0.58"/>`;
-    if (x - lastLblX < 94) stag = (stag + 1) % 2;
-    else stag = 0;
-    lastLblX = x;
-    const ly = aTop - (stag === 0 ? 5 : 16);
-    const lbl = `${ev.day.slice(5)} ${em.short}${ev.to_ric ? "→" + ev.to_ric : ""}`;
-    const anchor = x > W - padR - 64 ? "end" : x < padL + 64 ? "start" : "middle";
-    svg += `<text x="${x}" y="${ly}" text-anchor="${anchor}" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="${em.col}">${esc(lbl)}</text>`;
+    svg += `<line x1="${x}" y1="${aTop}" x2="${x}" y2="${aBot}" stroke="${em.col}" stroke-width="1.5" ${dash} opacity="0.86"/>`;
+    if (showAbs) svg += `<line x1="${x}" y1="${bTop}" x2="${x}" y2="${bBot}" stroke="${em.col}" stroke-width="1.2" ${dash} opacity="0.55"/>`;
+
+    const txt = whyPillText(ev);
+    const pillW = Math.max(54, txt.length * 8.2 + 16);
+    const pillH = 16;
+    const cx = Math.max(padL + pillW / 2, Math.min(W - padR - pillW / 2, x));
+    // Pick lane 0 (lower) or lane 1 (upper) to avoid overlap
+    const collides = (lane) => placedPills.some((p) => p.lane === lane && Math.abs(p.cx - cx) < (p.w + pillW) / 2 + 6);
+    const lane = collides(0) ? 1 : 0;
+    placedPills.push({ cx, w: pillW, lane });
+    const py = lane === 0 ? (aTop - 19) : (aTop - 37);
+    svg += `<line x1="${x}" y1="${py + pillH}" x2="${x}" y2="${aTop}" stroke="${em.col}" stroke-width="1" opacity="0.65"/>`;
+    svg += `<rect x="${cx - pillW / 2}" y="${py}" width="${pillW}" height="${pillH}" rx="8" fill="${em.bg}" stroke="${em.bd}" stroke-width="1"/>`;
+    svg += `<text x="${cx}" y="${py + 11.3}" text-anchor="middle" font-family="var(--sans)" font-size="9.6" font-weight="700" fill="${em.col}">${esc(txt)}</text>`;
   }
 
-  // Band A polylines
+  // Band A polylines (smooth rounded joins)
   const pathOf = (yFn, getter) => {
     let d = "", pen = false;
     for (let i = 0; i < n; i++) {
@@ -1250,10 +1406,25 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
     }
     return d;
   };
-  if (vis.showDep) svg += `<path d="${pathOf(yA, (d) => d.r_dep)}" fill="none" stroke="#7c3aed" stroke-width="1.4" stroke-dasharray="4 2.5" opacity="0.9"/>`;
-  if (vis.showVol) svg += `<path d="${pathOf(yA, (d) => d.r_vol)}" fill="none" stroke="#ea580c" stroke-width="1.5" opacity="0.9"/>`;
-  if (vis.showOi) svg += `<path d="${pathOf(yA, (d) => d.r_oi)}" fill="none" stroke="#15803d" stroke-width="1.6" opacity="0.92"/>`;
-  if (vis.showScore) svg += `<path d="${pathOf(yA, (d) => d.score)}" fill="none" stroke="#1d4ed8" stroke-width="2.15"/>`;
+  const areaOf = (yFn, getter, baseY) => {
+    let segs = [], cur = [];
+    for (let i = 0; i < n; i++) {
+      const v = getter(rows[i]);
+      if (v == null || !Number.isFinite(v)) { if (cur.length > 1) segs.push(cur); cur = []; continue; }
+      cur.push([xOf(i), yFn(v)]);
+    }
+    if (cur.length > 1) segs.push(cur);
+    return segs.map((pts) => {
+      const line = pts.map(([x, y], k) => `${k === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      return `${line} L${pts[pts.length - 1][0].toFixed(1)},${baseY.toFixed(1)} L${pts[0][0].toFixed(1)},${baseY.toFixed(1)} Z`;
+    }).join(" ");
+  };
+
+  if (vis.showScore) svg += `<path d="${areaOf(yA, (d) => d.score, aBot)}" fill="url(#sg-${segIdx})"/>`;
+  if (vis.showDep) svg += `<path d="${pathOf(yA, (d) => d.r_dep)}" fill="none" stroke="#7c3aed" stroke-width="1.4" stroke-dasharray="4 2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>`;
+  if (vis.showVol) svg += `<path d="${pathOf(yA, (d) => d.r_vol)}" fill="none" stroke="#ea580c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>`;
+  if (vis.showOi) svg += `<path d="${pathOf(yA, (d) => d.r_oi)}" fill="none" stroke="#15803d" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>`;
+  if (vis.showScore) svg += `<path d="${pathOf(yA, (d) => d.score)}" fill="none" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
 
   // 3. Optional Band B: Synchronized Old vs Candidate Absolute Crossover
   if (showAbs) {
@@ -1277,11 +1448,11 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
     for (let k = 0; k <= 3; k++) {
       const val = maxV * 1.08 * (k / 3);
       const y = yB(val);
-      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#eceff3" stroke-width="1"/>`;
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#f1f5f9" stroke-width="1"/>`;
       svg += `<text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--mono)" font-size="9.8" fill="#6b7280">${fmtCompact(val)}</text>`;
     }
-    svg += `<path d="${pathOf(yB, absInfo.f)}" fill="none" stroke="#1d4ed8" stroke-width="1.9"/>`;
-    svg += `<path d="${pathOf(yB, absInfo.c)}" fill="none" stroke="#15803d" stroke-width="1.9"/>`;
+    svg += `<path d="${pathOf(yB, absInfo.f)}" fill="none" stroke="#1d4ed8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
+    svg += `<path d="${pathOf(yB, absInfo.c)}" fill="none" stroke="#15803d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
   }
 
   // 4. Unified Crosshair across Ribbon + Band A + Band B
