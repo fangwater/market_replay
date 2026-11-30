@@ -10,7 +10,7 @@ use cme_roll::{
     calendar::projected_business_days,
     contract::{parse_ric, Month, PRODUCTS},
     risk::{self, RiskTable},
-    rule::{cutoff_ns, Calendar, Decision, Engine, Reason, RuleConfig},
+    rule::{cutoff_ns, Activity, Calendar, Decision, Engine, Reason, RuleConfig},
 };
 use futures_util::TryStreamExt;
 use serde::Serialize;
@@ -64,6 +64,10 @@ struct Args {
     /// calendar still comes from the OI.
     #[arg(long)]
     signal_csv: Option<PathBuf>,
+    /// Rule v2 (docs/cme_roll.md section 1A): OI, volume and L2 depth together, the volume and
+    /// depth from `cme_roll.daily_indicators` (`cme_roll_indicators`).
+    #[arg(long)]
+    indicators: bool,
 }
 
 #[derive(Serialize)]
@@ -77,6 +81,12 @@ struct DailyRow {
     current_oi: Option<i64>,
     best_ric: String,
     best_oi: Option<i64>,
+    activity_date: Option<NaiveDate>,
+    score_ric: String,
+    score: Option<f64>,
+    r_oi: Option<f64>,
+    r_volume: Option<f64>,
+    r_depth: Option<f64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -89,6 +99,11 @@ struct RollRow {
     oi_date: Option<NaiveDate>,
     from_oi: Option<i64>,
     to_oi: Option<i64>,
+    /// v2: score and ratios (OI, volume, depth) of the contract switched to.
+    score: Option<f64>,
+    r_oi: Option<f64>,
+    r_volume: Option<f64>,
+    r_depth: Option<f64>,
     risk_day: Option<NaiveDate>,
     guard_day: Option<NaiveDate>,
     /// Trading days from the effective day to the risk day (>= 1 when the guard holds).
@@ -246,6 +261,7 @@ fn main() -> Result<()> {
             threshold: a.threshold,
             cutoff_minutes: a.cutoff_minutes,
             next_only: a.next_only.iter().any(|p| p == product),
+            indicators: a.indicators,
             ..RuleConfig::default()
         };
         let (sum, rolls) = rt.block_on(run_product(
@@ -335,6 +351,32 @@ async fn run_product(
                 Box::pin(futures_util::stream::iter(v.into_iter().map(Ok)))
             }
         };
+    // v2: volume and depth by trade date, fed once the trade date is before the decision day
+    let mut activity: BTreeMap<NaiveDate, Vec<(Month, Activity)>> = BTreeMap::new();
+    if cfg.indicators {
+        let rows: Vec<(String, NaiveDate, i64, Option<f64>)> = sqlx::query_as(
+            "SELECT contract_month, trade_date, volume, depth_twa FROM cme_roll.daily_indicators
+             WHERE product = $1 AND trade_date >= $2",
+        )
+        .bind(product)
+        .bind(warm)
+        .fetch_all(pool)
+        .await?;
+        anyhow::ensure!(
+            !rows.is_empty(),
+            "{product}: no rows in cme_roll.daily_indicators"
+        );
+        for (m, d, v, dep) in rows {
+            activity.entry(d).or_default().push((
+                Month::parse(&m)?,
+                Activity {
+                    volume: v.max(0) as u64,
+                    depth: dep,
+                },
+            ));
+        }
+    }
+    let mut fed_until: Option<NaiveDate> = None;
     let mut pending: Option<(String, NaiveDate, i64, i64)> = None;
     let mut changes_g: Vec<Change> = Vec::new();
     let mut changes_a: Vec<Change> = Vec::new();
@@ -342,6 +384,15 @@ async fn run_product(
     for e_idx in first..cal.0.len() {
         let e = cal.0[e_idx];
         let cutoff = cutoff_ns(cfg, e);
+        // sessions of trade dates before E end by 16:00 CT on E-1, before the 16:55 CT cutoff
+        let from = fed_until.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+        for (d, list) in activity.range((from, std::ops::Bound::Excluded(e))) {
+            for (m, a) in list {
+                guarded.observe_activity(*m, *d, *a);
+                alone.observe_activity(*m, *d, *a);
+            }
+            fed_until = Some(*d);
+        }
         loop {
             if pending.is_none() {
                 pending = match rows.try_next().await? {
@@ -405,6 +456,12 @@ async fn run_product(
                     current_oi: d.current_oi,
                     best_ric: d.best.map(|(m, _)| m.ric(product)).unwrap_or_default(),
                     best_oi: d.best.map(|(_, v)| v),
+                    activity_date: d.activity_date,
+                    score_ric: d.score.map(|s| s.month.ric(product)).unwrap_or_default(),
+                    score: d.score.map(|s| s.score),
+                    r_oi: d.score.and_then(|s| s.oi),
+                    r_volume: d.score.and_then(|s| s.volume),
+                    r_depth: d.score.and_then(|s| s.depth),
                 })?;
             }
         }
@@ -447,7 +504,11 @@ async fn run_product(
             reason: c.d.reason,
             oi_date: c.d.oi_date,
             from_oi: c.d.current_oi,
-            to_oi: c.d.best.map(|(_, v)| v),
+            to_oi: c.d.best.filter(|(m, _)| *m == c.to).map(|(_, v)| v),
+            score: c.d.score.filter(|x| x.month == c.to).map(|x| x.score),
+            r_oi: c.d.score.filter(|x| x.month == c.to).and_then(|x| x.oi),
+            r_volume: c.d.score.filter(|x| x.month == c.to).and_then(|x| x.volume),
+            r_depth: c.d.score.filter(|x| x.month == c.to).and_then(|x| x.depth),
             risk_day,
             guard_day,
             days_before_risk: risk_day.map(|b| tdiff(b, c.day)),
