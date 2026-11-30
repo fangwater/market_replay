@@ -136,3 +136,57 @@
 - RA（23 个，2026-06 起）：静态 HRD 在 06-06 提取，没有收录；IB 也没有。
 - LSUSPOT（2 个）、GIFV4_TMP（1 个）：非期货代码，只有交易状态或 3 天 L2。
 - `cboe/` 下另有 8 个已交付的 VX RIC-年（7 个 2017 年只有 K 线，1 个 `VXU2:VE` 只有交易状态），不在 `review/`，要搬到 `cfe/` 需另做。
+
+## 2026-11-30：迁移过交易所的合约、同一交易所两个目录名、人工判定（用户批准）
+
+还留在 `review/` 的 719 个 RIC-年，按原因分三类，处理如下。产物在 `artifacts/venue_review_20261130/`。
+
+### 1. HRD 显示"同期两个交易所"的 369 个：其实是先后迁移
+
+按 HRD 每个版本的 `Change Date` 逐个核对后，没有一个是真正的同期双重挂牌：
+
+| 品种 | RIC-年 | 实际情况（HRD `Change Date`） |
+| --- | ---: | --- |
+| HRC（美国中西部热轧卷钢） | 243 | 2020-07-11 交易所代码 NYM → CMX，从 NYMEX 迁到 COMEX |
+| CFI2（ICE 欧盟碳排放配额 EUA） | 70 | 2021-06-05 IEU → EDX、2021-06-07 ISIN 从 GB 换成 NL：从 ICE Futures Europe 迁到 ICE Endex |
+| RS（加拿大油菜籽） | 33 | 2018-07-28 ICA → IUS，从 ICE Canada 迁到 ICE US |
+| VX（VIX 期货） | 16 | 交易所代码一直是 CBF（Cboe 期货交易所），部分行的 MIC 填成了期权交易所 XCBO |
+| IPC（墨西哥 IPC 指数） | 4 | 同一家交易所改名（Bolsa Mexico / MexDer → MexDer Futures） |
+| PA（钯金） | 3 | NYMEX；同代码有一条 LME 的错配记录（"CASH SEA-ALU"，到期日是 2020 年） |
+
+新增规则（`venue_fix::by_change_date`，`venue_fix::canonical`）：
+
+- 同一交易所的两个目录名先合并：`cboe` → `cfe`，`bmv` → `mexder`。
+- 覆盖首个数据日的版本有多个交易所时，只看当时在交易的那个合约（到期日在"首个数据日之后最早的到期日"一年以内；同代码十年后的合约不算），只剩一个交易所 → `hrd_by_expiry`。
+- 仍有两个交易所：按 `Change Date` 排出时间线，得出每个数据日当时所在的交易所，RIC-年归数据天数多的那一边（`hrd_change_date`，平局归后一个交易所）。时间线来回切换的仍留 `review`。
+- 跨迁移日的 RIC-年共 69 个。例如 CFI2Z6 2021：迁移前 133 天、之后 179 天，归 ice_endex；CFI2M1 2021：合约 6 月到期，迁移后只有 28 天，归 ice_europe；HRC 2020 的 42 个都归 nymex（7-11 之前的天数多）。
+
+结果：369 个全部判定，`venues-migrate --apply` 链接 211,956 个文件，没有冲突（UTC 00:54–02:44）。state 只给每个代码最新的那一年钉交易所，更早年份的 286 个按 11-29 的修复记 `state_not_pinned`。CFI2Z6/Z7 2026 由此归到 ice_endex，11-29 临时加的 `keep_review` 覆盖行被新行替换；三个批次映射（11-27/28/29）和 IB 清单（CFI2Z4/Z5/Z6）也相应改成 ice_endex（IB 的记录本来就是 `ECF` / `ENDEX`）。
+
+### 2. 人工判定的 347 个（`manual_plan.csv`，规则 `manual_evidence`）
+
+- **RA（23 个，2026 年新品种）→ `cme`：** CME 南非兰特期货。HRD（2026-06-06 提取）和 IB 都没有，依据来自日包 TAS：
+  - 价格 0.0565–0.0573 美元/兰特，报价全是 0.000025（CME 兰特期货最小变动）的整数倍；
+  - GMT 偏移 −6（芝加哥），一天交易约 23 小时；
+  - 2026-11-27（感恩节后周五）结算价在 12:12 CT 发布，和 CME 当天提前收盘一致；
+  - 其余 CME 外汇（URO、JY、AD、BP、CD、SF）都在 `cme/`。
+
+  state 已改成 `cme`，以后的新数据直接进 `cme/`。
+- **NGLND（324 个，2017–2018）→ `ice_europe`：** ICE 英国 NBP 天然气日合约。这些 RIC 自己的 HRD 行是空的，但品种 NGLND 所有有交易所的 HRD 行都是 IEU（"NATGS DLY" / "ICE UK NBP NATURAL GAS"，GBp，每手 1,000）。目录里只有交易状态文件，没有成交。
+
+迁移链接 27,939 个文件，没有冲突。
+
+### 3. `cboe/` 并入 `cfe/`
+
+`cboe/` 下的 8 个 RIC-年（VX02F7、VX04F7、VX05G7、VX06G7、VX08G7、VXF7、VXG7 的 2017 年，VXU2:VE 的 2011 年）都是 VIX 期货，只有 K 线或交易状态文件。用硬链接搬到 `cfe/`（201 个文件，日志 `vx_cboe_to_cfe.jsonl`），覆盖表加 `alias_cfe` 行，`cboe/` 目录已删除。核定表（`tas_status_20261109/plan.json`）里它们仍记为 `cboe`，由覆盖表最后生效。
+
+### 4. 仍留在 `review/` 的 3 个（用户决定不处理，2026-11-30）
+
+- `LSUSPOT` 2010、2011：只有交易状态文件，没有成交；不是期货合约代码，HRD 没有可用的交易所。
+- `GIFV4_TMP` 2024：只有 3 天 L2，没有 TAS 成交；是临时代码（`_TMP`），HRD 没有记录。
+
+### 之后
+
+K 线逐个重算（724 个作业，带 `--backup-root` 和 `--replaced-log`，脚本 `runtime/venue_kline_20261130/run_all2.sh`，结果 `results2.txt`），然后 `lseg_catalog build`、`l2-sync`（`all_ric_years.tsv`，724 个 RIC-年）和 `ib-sync`。
+
+另：11-30 有两个会话同时在做这件事（同一段对话在两个终端里跑）。另一个会话在 02:45 改了 IB 清单和批次映射，并跑了 `l2-sync`/`ib-sync`，核对无误；它准备的 K 线重算在开始前就停掉了，没有写任何文件。

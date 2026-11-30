@@ -286,7 +286,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
   - 迁移后要逐个 RIC 重算 K 线，再跑 catalog `build`、`l2-sync`、`ib-sync`；
   - 日常运行里，新 RIC 自动套用 `root_follow`，已经在 `review/` 里的不自动改目录。
 
-  判不出来的（HRD 双重挂牌、非单月代码）仍留在 `review/`。详见 [docs/lseg/venue_review.md](docs/lseg/venue_review.md)。
+  2026-11-30 又加了三条（用户批准）：按 HRD `Change Date` 认出迁移过交易所的合约（HRC、ICE EUA、油菜籽），跨迁移日的 RIC-年归数据天数多的一边；同一交易所的两个目录名合并（`cboe`→`cfe`、`bmv`→`mexder`）；RA（CME 南非兰特）和 NGLND（ICE 英国 NBP 天然气日合约）按证据人工判定。`review/` 现在只剩 LSUSPOT 2 个和 GIFV4_TMP 1 个（都没有成交，用户决定不处理）。详见 [docs/lseg/venue_review.md](docs/lseg/venue_review.md)。
 - **持仓量 OI（2026-11-25）：** CME 并非没有 OI。TAS 源文件的 `Open Interest` 列有值，但 RocksDB 和 parquet 都没收。现在由 `tas_open_interest`（`crates/cme/lseg_delivery`）从原始 gzip 提取，写进 PostgreSQL `market_metadata.lseg_open_interest`，只写这个 schema。
   - 每个交易日发两次：预估值约 20:15 CT，终值次日约 09:05 CT。`Date` 是所属交易日，早年为空时存 NULL，不推算。
   - 使用时必须按发布时间取"当时已知"的值。
