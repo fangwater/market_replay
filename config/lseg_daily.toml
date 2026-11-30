@@ -50,3 +50,9 @@ status = 3
 kline = 2
 # 8 groups x 2 workers = 16 cores (budget 18)
 kline_groups = 8
+
+# Open interest of every new daily gzip -> market_metadata.lseg_open_interest
+# (docs/lseg/open_interest.md); local socket, peer auth, no secret in the URL.
+[open_interest]
+database_url = "postgresql:///market_metadata?host=%2Fmnt%2Fnvme-raid0-28t%2Ffanghaizhou%2Fpostgresql%2Fdomestic_futures%2F16%2Frun&port=5433&user=u171"
+workers = 1
