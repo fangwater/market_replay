@@ -21,15 +21,18 @@ fn pg_bool(s: &str) -> bool {
     matches!(s.trim(), "t" | "true" | "TRUE" | "1")
 }
 
-/// Looks up `(name_cn, category)` maps for LSEG and IB products from the in-memory dashboard index.
+#[derive(Clone, Default)]
+struct NameMeta {
+    name_cn: String,
+    category: String,
+    exchange: String,
+}
+
+/// Looks up `NameMeta` maps for LSEG and IB products from the in-memory dashboard index.
 /// Returns `(lseg_map, ib_map, index_ready)`.
 async fn product_name_maps(
     st: &AppState,
-) -> (
-    HashMap<String, (String, String)>,
-    HashMap<String, (String, String)>,
-    bool,
-) {
+) -> (HashMap<String, NameMeta>, HashMap<String, NameMeta>, bool) {
     let guard = st.index.read().await;
     let Some(ix) = guard.as_ref() else {
         return (HashMap::new(), HashMap::new(), false);
@@ -40,13 +43,17 @@ async fn product_name_maps(
         let Some(cn) = p.name_cn.as_ref().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let cat = p.category.clone().unwrap_or_default();
+        let meta = NameMeta {
+            name_cn: cn.clone(),
+            category: p.category.clone().unwrap_or_default(),
+            exchange: p.exchanges.first().cloned().unwrap_or_default(),
+        };
         match p.market {
             Market::Lseg => {
-                lseg.insert(p.code.clone(), (cn.clone(), cat));
+                lseg.insert(p.code.clone(), meta);
             }
             Market::Ib => {
-                ib.insert(p.code.clone(), (cn.clone(), cat));
+                ib.insert(p.code.clone(), meta);
             }
             Market::Cn => {}
         }
@@ -146,7 +153,7 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
         let has_rule = pg_bool(&r[8]);
         let has_hrd = pg_bool(&r[9]);
         let has_minute = pg_bool(&r[10]);
-        let (name_cn, category) = if is_lseg {
+        let meta = if is_lseg {
             lseg_names
                 .get(&r[1])
                 .or_else(|| ib_names.get(&r[4]))
@@ -160,6 +167,8 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
                 .cloned()
                 .unwrap_or_default()
         };
+        let name_cn = meta.name_cn;
+        let category = meta.category;
         if is_lseg {
             lseg_covered += 1;
             let e = by_exchange.entry(r[0].clone()).or_default();
@@ -352,7 +361,7 @@ pub async fn product_detail(
         .collect();
 
     let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
-    let (name_cn, category) = lseg_names
+    let meta = lseg_names
         .get(prod)
         .or_else(|| ib_names.get(prod))
         .cloned()
@@ -361,8 +370,8 @@ pub async fn product_detail(
     let payload = json!({
         "exchange": ex_clean,
         "product": prod,
-        "name_cn": name_cn,
-        "category": category,
+        "name_cn": meta.name_cn,
+        "category": meta.category,
         "count": deadlines.len(),
         "deadlines": deadlines,
     });
@@ -390,14 +399,36 @@ pub async fn roll_history(st: &AppState, product: &str) -> Result<Value, (Status
 
     let avail_rows = sources::psql(
         st,
-        "SELECT DISTINCT product FROM cme_roll.roll_daily ORDER BY 1",
+        "SELECT d.product, count(*)::text, \
+                bool_or(d.from_volume IS NOT NULL OR d.cand_volume IS NOT NULL)::text, \
+                COALESCE(e.cnt, 0)::text, \
+                max(d.trading_day)::text \
+         FROM cme_roll.roll_daily d \
+         LEFT JOIN ( \
+           SELECT product, count(*) AS cnt \
+           FROM cme_roll.roll_events \
+           WHERE track = 'strategy_long' \
+           GROUP BY product \
+         ) e ON e.product = d.product \
+         GROUP BY d.product, e.cnt \
+         ORDER BY d.product",
     )
     .await
     .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    let available_products: Vec<String> = avail_rows
+    let avail_stats: Vec<(String, i64, bool, i64, String)> = avail_rows
         .into_iter()
-        .filter_map(|r| r.into_iter().next())
+        .filter(|r| r.len() >= 5)
+        .map(|r| {
+            (
+                r[0].clone(),
+                r[1].parse::<i64>().unwrap_or(0),
+                pg_bool(&r[2]),
+                r[3].parse::<i64>().unwrap_or(0),
+                r[4].clone(),
+            )
+        })
         .collect();
+    let available_products: Vec<String> = avail_stats.iter().map(|s| s.0.clone()).collect();
 
     let daily_sql = format!(
         "SELECT trading_day::text, \
@@ -517,29 +548,60 @@ pub async fn roll_history(st: &AppState, product: &str) -> Result<Value, (Status
         .collect();
 
     let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
-    let (name_cn, category) = lseg_names
+    let meta = lseg_names
         .get(&prod)
         .or_else(|| ib_names.get(&prod))
         .cloned()
         .unwrap_or_default();
-    let product_names: BTreeMap<String, Value> = available_products
+    let has_vol_l2 = avail_stats
         .iter()
-        .map(|p| {
-            let (cn, cat) = lseg_names
+        .find(|s| s.0 == prod)
+        .map(|s| s.2)
+        .unwrap_or(false);
+    let product_names: BTreeMap<String, Value> = avail_stats
+        .iter()
+        .map(|(p, _, _, _, _)| {
+            let m = lseg_names
                 .get(p)
                 .or_else(|| ib_names.get(p))
                 .cloned()
                 .unwrap_or_default();
-            (p.clone(), json!({ "name_cn": cn, "category": cat }))
+            (
+                p.clone(),
+                json!({ "name_cn": m.name_cn, "category": m.category, "exchange": m.exchange }),
+            )
+        })
+        .collect();
+    let available_meta: Vec<Value> = avail_stats
+        .iter()
+        .map(|(p, days, has_vl, long_evs, last_day)| {
+            let m = lseg_names
+                .get(p)
+                .or_else(|| ib_names.get(p))
+                .cloned()
+                .unwrap_or_default();
+            json!({
+                "product": p,
+                "exchange": m.exchange,
+                "name_cn": m.name_cn,
+                "category": m.category,
+                "days": days,
+                "has_vol_l2": has_vl,
+                "long_events": long_evs,
+                "last_day": last_day,
+            })
         })
         .collect();
 
     let payload = json!({
         "product": prod,
-        "name_cn": name_cn,
-        "category": category,
+        "exchange": meta.exchange,
+        "name_cn": meta.name_cn,
+        "category": meta.category,
+        "has_vol_l2": has_vol_l2,
         "available_products": available_products,
         "product_names": product_names,
+        "available_meta": available_meta,
         "days": daily.len(),
         "daily": daily,
         "events": events,

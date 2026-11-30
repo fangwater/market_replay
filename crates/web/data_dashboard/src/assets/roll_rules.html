@@ -3,36 +3,34 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>海外期货换月与期限规则工作台 · 三分法可视化</title>
+<title>海外期货主力换月时序与规则</title>
 <link rel="icon" href="data:," />
 <style>
 :root {
   --bg: #f8f8f6;
   --surface: #ffffff;
-  --surface-2: #f4f5f7;
-  --surface-paper: #fcfcfb;
+  --surface-2: #f3f4f6;
+  --paper: #fcfcfb;
   --border: #dfe3e8;
   --border-strong: #c4cbd4;
   --rule-dark: #1f2937;
   --ink: #111827;
   --ink-2: #4b5563;
   --ink-3: #6b7280;
-  --accent: #1d4ed8;
-  --accent-soft: #eff6ff;
-  --accent-border: #bfdbfe;
-  --pos: #15803d;
-  --pos-soft: #f0fdf4;
-  --pos-border: #bbf7d0;
-  --neg: #b91c1c;
-  --neg-soft: #fef2f2;
-  --neg-border: #fecaca;
-  --warn: #a16207;
-  --warn-bg: #fefce8;
-  --warn-border: #fde68a;
-  --sky: #0369a1;
-  --sky-bg: #f0f9ff;
-  --purple: #6d28d9;
-  --purple-bg: #f5f3ff;
+  --blue: #1d4ed8;
+  --blue-bg: #eff6ff;
+  --blue-bd: #bfdbfe;
+  --green: #15803d;
+  --green-bg: #f0fdf4;
+  --green-bd: #bbf7d0;
+  --orange: #ea580c;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+  --amber-bd: #fde68a;
+  --red: #b91c1c;
+  --red-bg: #fef2f2;
+  --red-bd: #fecaca;
+  --purple: #7c3aed;
   --grid: #eceff3;
   --serif: "Georgia", "Noto Serif SC", "Songti SC", "Source Han Serif SC", "STSong", serif;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -46,8 +44,11 @@ html, body {
   font-family: var(--sans); font-size: 13px; line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
+.mono { font-family: var(--mono); }
+.muted { color: var(--ink-3); }
+.num { text-align: right; font-family: var(--mono); }
 
-/* Editorial Topbar (aligned with 8890 /combo) */
+/* Editorial Topbar */
 .topbar {
   background: var(--surface);
   border-bottom: 1.5px solid var(--rule-dark);
@@ -56,648 +57,516 @@ html, body {
   gap: 14px; flex-wrap: wrap;
   position: sticky; top: 0; z-index: 40;
 }
-.tb-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.tb-left { display: flex; align-items: center; gap: 11px; }
 .tb-badge {
   width: 34px; height: 34px; border-radius: 5px;
   background: var(--rule-dark); color: #fff;
-  font-family: var(--serif); font-weight: 700; font-size: 13px;
-  display: grid; place-items: center; flex-shrink: 0; letter-spacing: 0.02em;
+  font-family: var(--serif); font-weight: 700; font-size: 12.5px;
+  display: grid; place-items: center; flex-shrink: 0;
 }
 .topbar h1 {
-  margin: 0; font-family: var(--serif); font-size: 16.5px; font-weight: 700;
-  color: var(--ink); line-height: 1.25;
+  margin: 0; font-family: var(--serif); font-size: 16px; font-weight: 700; line-height: 1.25;
 }
 .tb-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
 .tb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.nav-pill {
+
+.main-tabs {
+  display: inline-flex; background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: 5px; padding: 2px; gap: 2px;
+}
+.main-tabs button {
+  border: none; background: transparent; color: var(--ink-2);
+  padding: 5px 14px; border-radius: 4px; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; font-family: var(--sans);
+}
+.main-tabs button:hover { color: var(--ink); }
+.main-tabs button.active {
+  background: var(--rule-dark); color: #fff;
+}
+.nav-link {
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 5px 11px; border-radius: 4px;
+  padding: 5px 10px; border-radius: 4px;
   border: 1px solid var(--border-strong); background: var(--surface);
   color: var(--ink-2); text-decoration: none; font-size: 12px; font-weight: 600;
   cursor: pointer; font-family: var(--sans);
 }
-.nav-pill:hover { color: var(--ink); border-color: var(--rule-dark); background: var(--surface-paper); }
-.nav-pill.active { background: var(--rule-dark); color: #fff; border-color: var(--rule-dark); }
-.stat-pill {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px; border-radius: 4px;
-  background: var(--surface-2); border: 1px solid var(--border);
-  font-size: 11.5px; color: var(--ink-3);
+.nav-link:hover { color: var(--ink); border-color: var(--rule-dark); }
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+  padding: 1px 6px; border-radius: 3px; white-space: nowrap;
 }
-.stat-pill strong { color: var(--ink); font-family: var(--mono); font-size: 12px; }
+.b-blue { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+.b-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+.b-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+.b-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+.b-gray { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border); }
 
-.container { max-width: 1540px; margin: 0 auto; padding: 14px 20px 44px; }
+/* View A: Clean 2-column Workspace (Sidebar + Main Wrapped Charts) */
+.workspace {
+  max-width: 1580px; margin: 0 auto; padding: 14px 18px 44px;
+  display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 16px;
+  align-items: start;
+}
+@media (max-width: 980px) {
+  .workspace { grid-template-columns: 1fr; }
+  .sidebar { position: static !important; max-height: 300px !important; }
+}
 
-/* Collapsible Editorial Spec Card */
-.intro-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-top: 2.5px solid var(--rule-dark);
-  border-radius: 6px;
-  margin-bottom: 12px;
+.sidebar {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  position: sticky; top: 66px;
+  display: flex; flex-direction: column;
+  max-height: calc(100vh - 82px);
   overflow: hidden;
 }
-.intro-card summary {
-  padding: 9px 16px; cursor: pointer;
-  font-family: var(--serif); font-size: 14px; font-weight: 700; color: var(--ink);
-  background: var(--surface-paper); list-style: none;
+.sb-head {
+  padding: 10px 11px 9px; background: var(--paper); border-bottom: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.sb-search {
+  width: 100%; height: 30px; padding: 0 9px;
+  border: 1px solid var(--border-strong); border-radius: 4px;
+  font-size: 12px; font-family: var(--sans); outline: none; background: #fff;
+}
+.sb-search:focus { border-color: var(--blue); }
+.sb-pills {
+  display: flex; gap: 3px; flex-wrap: wrap;
+}
+.sb-pills button {
+  border: 1px solid var(--border); background: #fff; color: var(--ink-2);
+  padding: 2px 7px; border-radius: 3px; font-size: 11px; font-weight: 600;
+  cursor: pointer; font-family: var(--mono);
+}
+.sb-pills button.active {
+  background: var(--rule-dark); color: #fff; border-color: var(--rule-dark);
+}
+.sb-meta {
   display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; color: var(--ink-3);
 }
-.intro-card summary::-webkit-details-marker { display: none; }
-.intro-card summary::after {
-  content: "点击折叠 / 展开规则导读";
-  font-family: var(--sans); font-size: 11.5px; color: var(--ink-3); font-weight: 500;
+.sb-list {
+  overflow-y: auto; flex: 1; padding: 4px;
 }
-.intro-grid {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
-  padding: 13px 16px; border-top: 1px solid var(--border);
+.sb-item {
+  width: 100%; border: 1px solid transparent; background: transparent;
+  border-radius: 4px; padding: 6px 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; text-align: left; font-family: var(--sans);
 }
-@media (max-width: 1100px) { .intro-grid { grid-template-columns: 1fr; } }
-.intro-col h3 {
-  margin: 0 0 6px; font-family: var(--serif); font-size: 13.5px;
-  display: flex; align-items: center; justify-content: space-between;
-  border-bottom: 1px solid var(--border); padding-bottom: 4px;
+.sb-item:hover { background: var(--surface-2); }
+.sb-item.active {
+  background: var(--blue-bg); border-color: var(--blue-bd);
 }
-.intro-col p, .intro-col li { margin: 0 0 5px; font-size: 12.2px; color: var(--ink-2); line-height: 1.58; }
-.intro-col ul { margin: 0; padding-left: 16px; }
-.intro-eq {
-  background: var(--surface-paper); border: 1px solid var(--border);
-  border-left: 2.5px solid var(--rule-dark); border-radius: 3px;
-  padding: 6px 9px; margin: 6px 0 8px;
-  font-family: var(--mono); font-size: 11.5px; color: var(--ink);
-  overflow-x: auto; white-space: nowrap;
+.sb-item-l { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sb-code-row { display: flex; align-items: baseline; gap: 6px; }
+.sb-code { font-family: var(--mono); font-weight: 700; font-size: 12.5px; color: var(--ink); }
+.sb-ex { font-family: var(--mono); font-size: 10px; color: var(--ink-3); text-transform: uppercase; }
+.sb-cn {
+  font-size: 11.8px; color: var(--ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.intro-eq.eq-blue { border-left-color: var(--accent); background: #f8fbff; }
-.intro-eq.eq-green { border-left-color: var(--pos); background: #f7fcf8; }
-.intro-eq.eq-amber { border-left-color: var(--warn); background: #fffdf5; }
+.sb-item.active .sb-code, .sb-item.active .sb-cn { color: var(--blue); }
+.sb-tag {
+  font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 3px; flex-shrink: 0;
+}
+.sb-tag.v2 { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+.sb-tag.oi { background: var(--surface-2); color: var(--ink-3); border: 1px solid var(--border); }
 
-/* Main Cards */
+/* Right Main Canvas */
+.main-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
-  margin-bottom: 12px; overflow: hidden;
+  overflow: hidden;
 }
-.card.ctrl-card { border-color: rgba(29, 78, 216, 0.35); }
 .card-hdr {
-  padding: 9px 14px; background: var(--surface-paper);
-  border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; flex-wrap: wrap;
+  padding: 10px 15px; background: var(--paper); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
 }
 .card-hdr h2 {
-  margin: 0; font-family: var(--serif); font-size: 14px; font-weight: 700; color: var(--ink);
+  margin: 0; font-family: var(--serif); font-size: 15px; font-weight: 700; color: var(--ink);
 }
-.formula-pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  background: #f3f2ed; border: 1px solid var(--border); border-radius: 4px;
-  padding: 2px 8px; font-size: 11.3px; font-family: var(--mono); color: var(--ink-2);
-}
-.formula-pill strong { color: var(--ink); }
 
-/* Controls & Segmented Buttons */
-.controls { padding: 9px 14px; }
-.ctrl-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ctrl-row + .ctrl-row { margin-top: 7px; }
-.ctrl-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.cg-label { font-size: 11.5px; font-weight: 600; color: var(--ink-3); white-space: nowrap; }
-select, input[type="text"], input[type="number"] {
-  height: 29px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 4px;
-  background: var(--surface); color: var(--ink); font-size: 12px; font-family: var(--sans);
-  outline: none;
+/* Product Header & Controls */
+.prod-hero {
+  padding: 12px 15px 11px; border-bottom: 1px solid var(--border); background: var(--paper);
 }
-select:focus, input:focus { border-color: var(--accent); }
-.btn-group {
+.prod-title-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.prod-title {
+  margin: 0; font-family: var(--serif); font-size: 18px; font-weight: 700; color: var(--ink);
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+}
+.prod-title .code-chip {
+  font-family: var(--mono); font-size: 15px; background: var(--rule-dark); color: #fff;
+  padding: 1px 8px; border-radius: 4px;
+}
+.prod-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ctrl-bar {
+  padding: 9px 15px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); background: #fff;
+}
+.cg { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cg-lbl { font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+.seg {
   display: inline-flex; background: var(--surface-2); border: 1px solid var(--border);
-  border-radius: 4px; padding: 2px; gap: 2px; flex-wrap: wrap;
+  border-radius: 4px; padding: 2px; gap: 2px;
 }
-.btn-group button {
+.seg button {
   border: 1px solid transparent; background: transparent; color: var(--ink-2);
   padding: 3px 9px; border-radius: 3px; font-size: 11.8px; font-weight: 600;
   cursor: pointer; font-family: var(--sans); white-space: nowrap;
 }
-.btn-group button:hover { color: var(--ink); }
-.btn-group button.active {
-  background: var(--surface); border-color: var(--border-strong); color: var(--ink);
+.seg button.active {
+  background: #fff; border-color: var(--border-strong); color: var(--ink);
   box-shadow: 0 1px 1px rgba(0,0,0,0.04);
 }
-#histProdGroup button {
-  padding: 3px 7px; font-size: 11.4px;
-  display: inline-flex; align-items: baseline; gap: 4px;
+.legend-strip {
+  padding: 7px 15px; background: #fbfbfa; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.6px; color: var(--ink-2);
 }
-#histProdGroup .prod-cn {
-  font-weight: 500; color: var(--ink-3); font-size: 11px;
-}
-#histProdGroup button.active .prod-cn {
-  color: var(--accent); font-weight: 600;
-}
-.action-btn {
-  height: 28px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 4px;
-  background: var(--surface); color: var(--ink-2); font-size: 11.8px; font-weight: 600;
-  cursor: pointer; font-family: var(--sans);
-}
-.action-btn:hover { color: var(--ink); border-color: var(--rule-dark); }
+.legend-strip label { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 
-/* Three-Column Layer Boxes (styled after /combo .combo-grid) */
-.combo-grid {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
-  padding: 10px 14px; background: #fbfbfa; border-top: 1px solid var(--border);
+/* Roll Sequence Chain (Newest First) */
+.chain-wrap {
+  padding: 11px 15px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
-@media (max-width: 1180px) { .combo-grid { grid-template-columns: 1fr; } }
-.layer-box {
+.chain-contract {
+  font-family: var(--mono); font-weight: 700; font-size: 12px;
+  padding: 3px 8px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--ink);
+}
+.chain-contract.latest {
+  background: var(--rule-dark); color: #fff; border-color: var(--rule-dark);
+}
+.chain-step {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; padding: 2px 7px; border-radius: 99px;
+  border: 1px solid var(--border); background: #fff; color: var(--ink-2);
+  cursor: pointer; font-family: var(--mono);
+}
+.chain-step:hover { border-color: var(--rule-dark); color: var(--ink); }
+.chain-step.st-score { border-color: var(--blue-bd); background: var(--blue-bg); color: var(--blue); }
+.chain-step.st-ddl { border-color: var(--amber-bd); background: var(--amber-bg); color: var(--amber); }
+.chain-step.st-flat { border-color: var(--red-bd); background: var(--red-bg); color: var(--red); }
+.chain-step.st-reenter { border-color: var(--green-bd); background: var(--green-bg); color: var(--green); }
+
+/* Wrapped Line Chart Rows */
+.rows-stack { display: flex; flex-direction: column; gap: 12px; padding: 12px 15px 15px; }
+.chart-row {
   border: 1px solid var(--border); border-radius: 6px; background: #fff;
-  padding: 9px 11px; display: flex; flex-direction: column; gap: 7px;
+  overflow: hidden; transition: border-color 0.2s, box-shadow 0.2s;
 }
-.layer-box.l1 { border-left: 3px solid var(--accent); }
-.layer-box.l2 { border-left: 3px solid var(--pos); }
-.layer-box.l3 { border-left: 3px solid var(--warn); }
-.layer-box-hdr {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-size: 12.2px; font-weight: 700; color: var(--ink);
-  border-bottom: 1px solid #f0efe9; padding-bottom: 5px;
+.chart-row.flash {
+  border-color: var(--blue); box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.16);
 }
-.badge {
-  display: inline-block; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
-  padding: 1px 6px; border-radius: 3px; white-space: nowrap;
+.row-hdr {
+  padding: 7px 12px; background: var(--paper); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
 }
-.b-blue { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
-.b-green { background: var(--pos-soft); color: var(--pos); border: 1px solid var(--pos-border); }
-.b-amber { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
-.b-rose { background: var(--neg-soft); color: var(--neg); border: 1px solid var(--neg-border); }
-.b-sky { background: var(--sky-bg); color: var(--sky); border: 1px solid #bae6fd; }
-.b-gray { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border); }
+.row-period {
+  font-family: var(--serif); font-weight: 700; font-size: 13.5px; color: var(--ink);
+  display: flex; align-items: center; gap: 8px;
+}
+.row-period .sub-range { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--ink-3); }
+.row-evs {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+}
+.row-svg-wrap { padding: 4px 10px 8px; }
+.more-btn-wrap { text-align: center; padding: 2px 0 6px; }
+.more-btn {
+  padding: 6px 18px; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: #fff;
+  color: var(--ink); font-size: 12.2px; font-weight: 600; cursor: pointer;
+}
+.more-btn:hover { border-color: var(--rule-dark); background: var(--paper); }
 
-/* Layer 1 mini calculator */
-.mini-sim {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  background: var(--surface-paper); border: 1px solid var(--border);
-  border-radius: 4px; padding: 5px 8px; font-size: 11.5px;
-}
-.mini-sim input[type="number"] { width: 58px; height: 24px; font-family: var(--mono); font-size: 11.5px; padding: 0 5px; }
-
-/* 6-Tile KPI Strip (exact /combo .ab-strip) */
-.ab-strip {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px;
-}
-@media (max-width: 1200px) { .ab-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 720px) { .ab-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.ab-tile {
-  background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 9px 11px;
-}
-.ab-tile.hl-overlay { border-color: rgba(21, 128, 61, 0.45); background: #f8fcf9; }
-.ab-tile.hl-blocked { border-color: rgba(217, 119, 6, 0.45); background: #fffcf7; }
-.ab-tile.hl-blue { border-color: rgba(29, 78, 216, 0.4); background: #f8fbff; }
-.ab-tile .st-k { font-size: 11px; color: var(--ink-3); font-weight: 600; }
-.ab-tile .st-v { font-size: 16.5px; font-weight: 700; font-family: var(--mono); margin: 3px 0 2px; color: var(--ink); }
-.ab-tile .st-s { font-size: 11px; color: var(--ink-2); font-family: var(--mono); line-height: 1.35; }
-
-/* Two-column Charts Row */
-.chart-row-2 {
-  display: grid; grid-template-columns: 1.28fr 1fr; gap: 12px; margin-bottom: 12px;
-}
-@media (max-width: 1120px) { .chart-row-2 { grid-template-columns: 1fr; } }
-.chart-body { padding: 10px 14px 12px; position: relative; }
-.legend-bar {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  font-size: 11.3px; color: var(--ink-2); margin-bottom: 6px;
-}
-.leg-item { display: inline-flex; align-items: center; gap: 5px; }
-.leg-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-.leg-diamond { width: 8px; height: 8px; transform: rotate(45deg); display: inline-block; }
-
-/* SVG Tooltip */
-.svg-tip {
-  position: fixed; pointer-events: none; z-index: 100;
-  background: rgba(17, 24, 39, 0.95); color: #f9fafb;
-  border: 1px solid #374151; border-radius: 5px;
-  padding: 7px 10px; font-size: 11.5px; font-family: var(--mono);
-  line-height: 1.5; max-width: 340px; box-shadow: 0 6px 20px rgba(0,0,0,0.18);
-  display: none;
-}
-
-/* Ledger Tables */
-.ledger-tabs { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
-.tab-btn {
-  border: 1px solid var(--border); background: var(--surface); color: var(--ink-2);
-  padding: 4px 10px; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-.tab-btn:hover { color: var(--ink); border-color: var(--border-strong); }
-.tab-btn.active { background: var(--rule-dark); color: #fff; border-color: var(--rule-dark); }
-.table-wrap { overflow-x: auto; max-height: 520px; overflow-y: auto; }
+/* Tables */
+.table-wrap { overflow-x: auto; max-height: 460px; overflow-y: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 thead th {
   position: sticky; top: 0; z-index: 2;
-  background: var(--surface-paper); border-bottom: 1.5px solid var(--border-strong);
+  background: var(--paper); border-bottom: 1.5px solid var(--border-strong);
   padding: 7px 9px; text-align: left; font-weight: 700; color: var(--ink-2);
-  white-space: nowrap; font-size: 11.5px;
+  white-space: nowrap; font-size: 11.4px;
 }
 tbody td {
-  padding: 6px 9px; border-bottom: 1px solid #eef0f3;
-  vertical-align: middle; white-space: nowrap;
+  padding: 6px 9px; border-bottom: 1px solid #eef0f3; vertical-align: middle; white-space: nowrap;
 }
 tbody td.wrap { white-space: normal; max-width: 340px; line-height: 1.45; }
 tbody tr:hover { background: #f8fafc; }
 tbody tr.clickable { cursor: pointer; }
-tbody tr.selected { background: var(--accent-soft); }
-.mono { font-family: var(--mono); }
-.muted { color: var(--ink-3); }
-.num { text-align: right; font-family: var(--mono); }
-.empty-msg { padding: 24px; text-align: center; color: var(--ink-3); font-size: 12.5px; }
+.empty-msg { padding: 28px; text-align: center; color: var(--ink-3); font-size: 12.5px; }
+
+/* View B: Dedicated Formula & Rules Document */
+.rules-doc {
+  max-width: 1180px; margin: 0 auto; padding: 18px 20px 56px;
+  display: none; flex-direction: column; gap: 16px;
+}
+.doc-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-top: 2.5px solid var(--rule-dark); border-radius: 6px;
+  padding: 18px 22px;
+}
+.doc-card h2 {
+  margin: 0 0 10px; font-family: var(--serif); font-size: 17px; color: var(--ink);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.doc-card h3 {
+  margin: 14px 0 6px; font-family: var(--serif); font-size: 14px; color: var(--ink);
+}
+.doc-card p, .doc-card li {
+  margin: 0 0 6px; color: var(--ink-2); font-size: 13px; line-height: 1.68;
+}
+.doc-card ul { margin: 4px 0 8px; padding-left: 18px; }
+.math-block {
+  background: var(--paper); border: 1px solid var(--border);
+  border-left: 3px solid var(--rule-dark); border-radius: 4px;
+  padding: 10px 14px; margin: 8px 0 12px;
+  font-family: var(--mono); font-size: 12.2px; line-height: 1.75; color: var(--ink);
+  overflow-x: auto; white-space: pre;
+}
+.math-block.m-blue { border-left-color: var(--blue); background: #f8fbff; }
+.math-block.m-green { border-left-color: var(--green); background: #f7fcf8; }
+.math-block.m-amber { border-left-color: var(--amber); background: #fffdf5; }
+.doc-kpi-row {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 4px;
+}
+@media (max-width: 820px) { .doc-kpi-row { grid-template-columns: repeat(2, 1fr); } }
+.doc-kpi {
+  border: 1px solid var(--border); border-radius: 5px; padding: 9px 12px; background: var(--paper);
+}
+.doc-kpi .k { font-size: 11px; color: var(--ink-3); font-weight: 600; }
+.doc-kpi .v { font-family: var(--mono); font-size: 16px; font-weight: 700; margin: 2px 0; }
+.doc-kpi .s { font-size: 11px; color: var(--ink-2); }
+
+/* Tooltip */
+.svg-tip {
+  position: fixed; pointer-events: none; z-index: 100;
+  background: rgba(17, 24, 39, 0.96); color: #f9fafb;
+  border: 1px solid #374151; border-radius: 5px;
+  padding: 8px 11px; font-size: 11.5px; font-family: var(--mono);
+  line-height: 1.55; max-width: 390px; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+  display: none;
+}
 </style>
 </head>
 <body>
 
 <header class="topbar">
   <div class="tb-left">
-    <div class="tb-badge">3L</div>
+    <div class="tb-badge">CME</div>
     <div>
-      <h1>海外期货换月与期限规则工作台 · 三分法可视化</h1>
-      <div class="tb-sub">层 1 市场主力 (OI × 成交量 × L2) · 层 2 账户硬截止 (交易所 + IBKR 实时同步) · 层 3 策略安全退出 (固定缓冲 / Flatten 保护)</div>
+      <h1>海外期货主力换月时序与规则</h1>
+      <div class="tb-sub">CME 集团 53 品种逐日换月折线（从最近倒序换行展开） · 独立三分法公式规范</div>
     </div>
   </div>
   <div class="tb-right">
-    <div class="stat-pill"><span>品种覆盖</span><strong id="topCoverage">—</strong></div>
-    <div class="stat-pill"><span>IBKR 同步</span><strong id="topIbkrSync">—</strong></div>
-    <a class="nav-pill" href="./">← 数据看板</a>
-    <a class="nav-pill" href="./#admin">服务与任务</a>
-    <button class="nav-pill" id="btnReload" type="button">↻ 刷新数据</button>
+    <div class="main-tabs" id="mainTabs">
+      <button data-view="charts" class="active" type="button">品种换月时序</button>
+      <button data-view="rules" type="button">规则与公式说明</button>
+    </div>
+    <a class="nav-link" href="./">← 数据看板</a>
+    <button class="nav-link" id="btnReload" type="button">↻ 刷新</button>
   </div>
 </header>
 
-<main class="container">
-  <!-- Collapsible Editorial Rule Architecture Intro -->
-  <details class="intro-card" open>
-    <summary>三分法完整规则体系说明（市场主力 · 账户截止 · 策略退出）</summary>
-    <div class="intro-grid">
-      <div class="intro-col">
-        <h3><span>层 1 · 市场主力判定</span><span class="badge b-blue">管“市场往哪切”</span></h3>
-        <div class="intro-eq eq-blue">Score(c, p) = ( OI_c/OI_p · Vol_c/Vol_p · Depth_c/Depth_p )^(1/k) &gt; 1.10</div>
-        <ul>
-          <li><strong>决策截面（严格因果）：</strong>交易日 E 开盘前 5 分钟（<span class="mono">16:55 CT</span>），仅吸收截至该时刻已发布的 OI（常见滞后 1–2 交易日）与已收盘会话的成交量、L2 前五档时间加权深度。</li>
-          <li><strong>无期限耦合：</strong>剥离期限保护后不再依赖 <span class="mono">risk_days.csv</span>，可直接扩展到全市场 188+ 品种；缺指标自动降维（如缺 L2 时退化为 OI × 成交量）；只往远月换，永不回切。</li>
-          <li><strong>特例说明：</strong>原油 <span class="mono">CL</span> 12 月合约结构性持仓高峰，开启 <span class="mono">next_only</span> 仅考察下一挂牌月。</li>
-        </ul>
+<!-- ==================== VIEW A: PRODUCT ROLL TIMELINES ==================== -->
+<div class="workspace" id="viewCharts">
+  <!-- Left Sidebar: 53 CME Products -->
+  <aside class="sidebar">
+    <div class="sb-head">
+      <input class="sb-search" id="sbSearch" type="text" placeholder="搜代码或中文名，如 黄金 / 原油 / 美债…" />
+      <div class="sb-pills" id="sbExPills">
+        <button data-ex="all" class="active">全部</button>
+        <button data-ex="cbot">CBOT</button>
+        <button data-ex="cme">CME</button>
+        <button data-ex="comex">COMEX</button>
+        <button data-ex="nymex">NYMEX</button>
       </div>
-      <div class="intro-col">
-        <h3><span>层 2 · 账户持仓截止时间</span><span class="badge b-green">管“红线在哪里”</span></h3>
-        <div class="intro-eq eq-green">AccountDeadline(c, dir, acct) = min_{k ∈ applicable} deadline_utc(k)</div>
-        <ul>
-          <li><strong>三源统一入库（<span class="mono">cme_roll.contract_deadlines</span>）：</strong>
-            <span class="badge b-green">ibkr_physicaldelivery</span> 每日 00:30 上海自动同步 19 家交易所 771 在市合约（含交易所截止 + IBKR 多空强平精确时刻）；
-            <span class="badge b-blue">exchange_rule</span> 42 个实物品种 2020–2027 历史确定性公式（硬门禁：289 条 IBKR 实盘日期与分钟 100% 匹配 + 752 条已审核日期 0 差异）；
-            <span class="badge b-sky">hrd_ltd</span> 101 个纯现金交割品种 LSEG HRD 最后交易日（明确标注 <span class="mono">minute</span> / <span class="mono">date_only</span>）。
-          </li>
-          <li><strong>多空分治：</strong>美债与金属多头红线在首次意向/持仓日，空头红线在最后交易日；盈透对部分品种（如 <span class="mono">TN</span>）提前一天强平。</li>
-        </ul>
-      </div>
-      <div class="intro-col">
-        <h3><span>层 3 · 策略实际退出时间</span><span class="badge b-amber">管“如何安全退出”</span></h3>
-        <div class="intro-eq eq-amber">ExitDay(c, dir) = nth_before(DeadlineDate, buffer_sessions)</div>
-        <ul>
-          <li><strong>固定安全缓冲：</strong>实盘推荐 <span class="mono">buffer_sessions = 1</span> 个完整交易时段（已含 IBKR 强平锚点）；2020–2026 历史回测推荐 <span class="mono">2</span>（保守覆盖 IBKR 提前强平）。</li>
-          <li><strong>强制平仓兜底：</strong>到达 <span class="mono">ExitDay</span> 时，若层 1 已切到期限安全远月 → <span class="mono">Roll(deadline_exit)</span>；若层 1 尚未满足 1.1 倍门槛 → <strong>强制 <span class="mono">Flatten</span>（先平仓、空仓，绝不越线）</strong>。</li>
-          <li><strong>零猜测拦截：</strong>无层 2 期限记录的合约一律返回 <span class="mono">BlockedMissingDeadline</span>，绝不静默放行。</li>
-        </ul>
+      <div class="sb-meta">
+        <span id="sbCount">载入中…</span>
+        <label style="cursor:pointer;"><input type="checkbox" id="sbOnlyV2" /> 仅看已含三指标</label>
       </div>
     </div>
-  </details>
-
-  <!-- Unified Control & Parameter Workbench (matching /combo) -->
-  <section class="card ctrl-card">
-    <div class="card-hdr">
-      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        <h2>三分法交互参数实验台与品种对照</h2>
-        <span class="formula-pill" id="activeRulePill">载入中…</span>
-      </div>
-      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-        <span class="muted mono" style="font-size:11px;" id="loadTimeTag"></span>
-      </div>
+    <div class="sb-list" id="sbList">
+      <div class="empty-msg">正在加载品种列表…</div>
     </div>
+  </aside>
 
-    <div class="controls">
-      <div class="ctrl-row">
-        <div class="ctrl-group">
-          <label class="cg-label">交易所</label>
-          <select id="selExchange" style="min-width:130px;"></select>
-          <label class="cg-label" style="margin-left:4px;">品种</label>
-          <select id="selProduct" style="min-width:220px; font-family:var(--mono); font-weight:600;"></select>
-        </div>
-        <div class="ctrl-group">
-          <label class="cg-label">典型场景快捷切换</label>
-          <div class="btn-group" id="presetGroup">
-            <button data-ex="cbot" data-prod="TY" class="active">TY 美债多空分化</button>
-            <button data-ex="cbot" data-prod="TN">TN 强平提前1天</button>
-            <button data-ex="comex" data-prod="GC">GC 黄金持仓日</button>
-            <button data-ex="nymex" data-prod="CL">CL 原油跨月</button>
-            <button data-ex="cme" data-prod="URO">URO 欧元外汇</button>
-            <button data-ex="eurex" data-prod="FGBL">FGBL 德债</button>
-            <button data-ex="ice_us" data-prod="CC">CC 可可</button>
-            <button data-ex="cme" data-prod="ES">ES 标普现金</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Three-Column Layer Parameter Boxes -->
-    <div class="combo-grid">
-      <!-- Layer 1 Box -->
-      <div class="layer-box l1">
-        <div class="layer-box-hdr">
-          <span>层 1 · 市场主力判定（纯市场流动性）</span>
-          <span class="badge b-blue">无期限表依赖</span>
-        </div>
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <label class="cg-label">切换门槛</label>
-            <div class="btn-group" id="l1ThreshGroup">
-              <button data-v="1.00">1.00×</button>
-              <button data-v="1.05">1.05×</button>
-              <button data-v="1.10" class="active">1.10× (标准)</button>
-              <button data-v="1.20">1.20×</button>
-            </div>
-          </div>
-        </div>
-        <div class="mini-sim">
-          <span class="cg-label">模拟比值：OI</span>
-          <input type="number" id="simOi" value="1.05" step="0.05" min="0" />
-          <span class="cg-label">Vol</span>
-          <input type="number" id="simVol" value="1.25" step="0.05" min="0" />
-          <span class="cg-label">L2</span>
-          <input type="number" id="simDepth" value="1.15" step="0.05" min="0" />
-          <span id="simScoreOut" class="badge b-blue">Score=1.147 → 切换</span>
+  <!-- Right Main Canvas -->
+  <main class="main-col">
+    <!-- Product Header + Clean Controls + Sequence Ribbon -->
+    <section class="card">
+      <div class="prod-hero">
+        <div class="prod-title-row">
+          <h2 class="prod-title" id="prodTitle">
+            <span class="code-chip" id="prodCodeChip">—</span>
+            <span id="prodNameCn">载入中…</span>
+          </h2>
+          <div class="prod-badges" id="prodBadges"></div>
         </div>
       </div>
 
-      <!-- Layer 2 Box -->
-      <div class="layer-box l2">
-        <div class="layer-box-hdr">
-          <span>层 2 · 账户持仓截止策略（多空 × 经纪商）</span>
-          <span class="badge b-green">取最早生效红线</span>
-        </div>
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <label class="cg-label">持仓方向</label>
-            <div class="btn-group" id="l2DirGroup">
-              <button data-v="both" class="active">多空对照</button>
-              <button data-v="long">仅多头 Long</button>
-              <button data-v="short">仅空头 Short</button>
-            </div>
-          </div>
-          <div class="ctrl-group">
-            <label class="cg-label">IBKR强平</label>
-            <div class="btn-group" id="l2BrokerGroup">
-              <button data-v="1" class="active">开启 (实盘)</button>
-              <button data-v="0">仅交易所</button>
-            </div>
+      <div class="ctrl-bar">
+        <div class="cg">
+          <span class="cg-lbl">策略轨道</span>
+          <div class="seg" id="trackSeg">
+            <button data-t="strategy_long" class="active">多头策略</button>
+            <button data-t="strategy_short">空头策略</button>
+            <button data-t="market_v2">纯市场主力</button>
           </div>
         </div>
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <label class="cg-label">账户</label>
-            <div class="btn-group" id="l2AcctGroup">
-              <button data-v="margin" class="active">保证金账户</button>
-              <button data-v="cash">现金 / IRA</button>
-            </div>
+        <div class="cg">
+          <span class="cg-lbl">换行分段</span>
+          <div class="seg" id="wrapSeg">
+            <button data-w="half" class="active">按半年换行</button>
+            <button data-w="year">按年换行</button>
           </div>
-          <div class="ctrl-group">
-            <label class="cg-label">来源</label>
-            <div class="btn-group" id="l2SrcGroup">
-              <button data-v="all" class="active">全部</button>
-              <button data-v="ibkr_physicaldelivery">IBKR 实时</button>
-              <button data-v="exchange_rule">规则回补</button>
-              <button data-v="hrd_ltd">HRD 现金</button>
-            </div>
+        </div>
+        <div class="cg">
+          <span class="cg-lbl">折线指标</span>
+          <div class="seg" id="modeSeg">
+            <button data-m="ratio" class="active">四线比值 (Score+三指标)</button>
+            <button data-m="oi">绝对量 OI</button>
+            <button data-m="vol">绝对量 Vol</button>
+            <button data-m="dep">绝对量 L2</button>
           </div>
         </div>
       </div>
 
-      <!-- Layer 3 Box -->
-      <div class="layer-box l3">
-        <div class="layer-box-hdr">
-          <span>层 3 · 策略安全退出缓冲（固定硬门槛）</span>
-          <span class="badge b-amber">未切主力则 Flatten</span>
-        </div>
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <label class="cg-label">预留交易时段</label>
-            <div class="btn-group" id="l3BufGroup">
-              <button data-v="0">0 日</button>
-              <button data-v="1" class="active">1 日 (实盘)</button>
-              <button data-v="2">2 日 (回测)</button>
-              <button data-v="3">3 日</button>
-              <button data-v="5">5 日</button>
-            </div>
-          </div>
-        </div>
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <label class="cg-label">退出日情境推演</label>
-            <div class="btn-group" id="l3ScenarioGroup">
-              <button data-v="before_exit" class="active">未到退出日</button>
-              <button data-v="exit_ready">到期且新主力已就绪</button>
-              <button data-v="exit_not_ready">到期但主力未切出</button>
-              <button data-v="missing">缺失期限表</button>
-            </div>
-          </div>
-        </div>
+      <div class="legend-strip" id="legendStrip">
+        <span id="ratioCheckboxes" style="display:inline-flex; gap:12px; flex-wrap:wrap;">
+          <label><input type="checkbox" id="chkScore" checked /> <strong style="color:var(--blue);">━ 综合分 Score</strong></label>
+          <label><input type="checkbox" id="chkOi" checked /> <strong style="color:var(--green);">━ 持仓比 r_OI</strong></label>
+          <label><input type="checkbox" id="chkVol" checked /> <strong style="color:var(--orange);">━ 成交量比 r_Vol</strong></label>
+          <label><input type="checkbox" id="chkDep" checked /> <strong style="color:var(--purple);">┄ L2深度比 r_Depth</strong></label>
+        </span>
+        <span id="absLegend" style="display:none; gap:12px;">
+          <span><strong style="color:var(--blue);">━ 当前旧合约</strong></span>
+          <span><strong style="color:var(--green);">━ 候选新合约（远月）</strong></span>
+        </span>
+        <span class="muted">|</span>
+        <span><span class="dot" style="background:var(--blue);"></span> Score 换月</span>
+        <span><span class="dot" style="background:var(--amber);"></span> 红线换月</span>
+        <span><span class="dot" style="background:var(--red);"></span> 强制平仓 Flatten</span>
+        <span><span class="dot" style="background:var(--green);"></span> 空仓后重入</span>
+        <span><strong style="color:var(--red);">▲</strong> 账户红线日</span>
       </div>
-    </div>
-  </section>
 
-  <!-- 6-Tile KPI Strip -->
-  <section class="ab-strip" id="kpiStrip">
-    <div class="ab-tile hl-blue">
-      <div class="st-k">全市场 LSEG 覆盖品种</div>
-      <div class="st-v" id="kpiCovered">—</div>
-      <div class="st-s" id="kpiCoveredSub">载入中…</div>
-    </div>
-    <div class="ab-tile">
-      <div class="st-k">统一期限库记录数</div>
-      <div class="st-v" id="kpiRows">—</div>
-      <div class="st-s" id="kpiRowsSub">cme_roll.contract_deadlines</div>
-    </div>
-    <div class="ab-tile hl-overlay">
-      <div class="st-k">IBKR 每日实时同步</div>
-      <div class="st-v" id="kpiIbkr">—</div>
-      <div class="st-s" id="kpiIbkrSub">每天 00:30 上海自动更新</div>
-    </div>
-    <div class="ab-tile hl-overlay">
-      <div class="st-k">硬门禁校验（零差异）</div>
-      <div class="st-v" id="kpiGate">42 / 42</div>
-      <div class="st-s" id="kpiGateSub">289 IBKR 实盘 + 752 历史 0 差异</div>
-    </div>
-    <div class="ab-tile hl-blocked">
-      <div class="st-k" id="kpiSelTitle">当前品种 · 最近在市合约退出日</div>
-      <div class="st-v" id="kpiSelExit">—</div>
-      <div class="st-s" id="kpiSelExitSub">选择品种查看多空退出时间</div>
-    </div>
-    <div class="ab-tile">
-      <div class="st-k">多空红线差 / IBKR 提前量</div>
-      <div class="st-v" id="kpiSpread">—</div>
-      <div class="st-s" id="kpiSpreadSub">—</div>
-    </div>
-  </section>
+      <!-- Recent Dominant Roll Sequence Chain (Newest -> Oldest) -->
+      <div class="chain-wrap" id="chainWrap">
+        <span class="muted">正在整理主力换月顺序…</span>
+      </div>
+    </section>
 
-  <!-- HERO SECTION: CME Historical Roll Attribution Line Charts (2020-2026) -->
-  <section class="card ctrl-card" id="histSection">
-    <div class="card-hdr">
-      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        <h2 id="histTitle">CME 历史换月归因折线图（2020–2026 · 逐日三指标与事件标注）</h2>
-        <span class="formula-pill" id="histMetaPill">载入中…</span>
-      </div>
-      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-        <button class="action-btn" id="btnPrevRoll" type="button">◀ 上一次换月</button>
-        <select id="selRollEvent" style="min-width:240px; font-family:var(--mono); font-size:11.5px;"></select>
-        <button class="action-btn" id="btnNextRoll" type="button">下一次换月 ▶</button>
-      </div>
-    </div>
-
-    <div class="controls" style="border-bottom:1px solid var(--border); background:#fbfbfa;">
-      <div class="ctrl-row">
-        <div class="ctrl-group">
-          <label class="cg-label">CME 集团分所</label>
-          <div class="btn-group" id="histExGroup">
-            <button data-ex="all" class="active">全部</button>
-            <button data-ex="cbot">CBOT</button>
-            <button data-ex="cme">CME</button>
-            <button data-ex="comex">COMEX</button>
-            <button data-ex="nymex">NYMEX</button>
-          </div>
-        </div>
-        <div class="ctrl-group">
-          <label class="cg-label">筛选品种</label>
-          <input type="text" id="histProdSearch" placeholder="代码或中文名，如 黄金 / 原油 / 玉米 / 美债…" style="width:240px; height:26px;" />
-        </div>
-        <span class="cg-label" id="histProdLabel">已生成品种</span>
-      </div>
-      <div class="ctrl-row">
-        <div class="btn-group" id="histProdGroup" style="max-width:100%;"></div>
-      </div>
-      <div class="ctrl-row">
-        <div class="ctrl-group">
-          <label class="cg-label">时间窗口</label>
-          <div class="btn-group" id="histZoomGroup">
-            <button data-z="roll20" class="active">聚焦单次换月 (±20日)</button>
-            <button data-z="2026">2026</button>
-            <button data-z="2025">2025</button>
-            <button data-z="2024">2024</button>
-            <button data-z="2023">2023</button>
-            <button data-z="2022">2022</button>
-            <button data-z="2021">2021</button>
-            <button data-z="2020">2020</button>
-            <button data-z="all">全历史 (2020–2026)</button>
-          </div>
-        </div>
-        <div class="ctrl-group">
-          <label class="cg-label">事件轨道</label>
-          <div class="btn-group" id="histTrackGroup">
-            <button data-t="strategy_long" class="active">多头策略 (含红线/Flatten)</button>
-            <button data-t="strategy_short">空头策略 (Short)</button>
-            <button data-t="market_v2">纯层1市场主力 (v2)</button>
-          </div>
-        </div>
-        <div class="ctrl-group">
-          <label class="cg-label">下方绝对量</label>
-          <div class="btn-group" id="histAbsGroup">
-            <button data-m="oi" class="active">持仓量 OI</button>
-            <button data-m="vol">日成交量 Vol</button>
-            <button data-m="dep">L2 深度 Depth</button>
-          </div>
-        </div>
-      </div>
-      <div class="ctrl-row">
-        <div class="ctrl-group" style="gap:12px; font-size:11.8px;">
-          <label style="cursor:pointer;"><input type="checkbox" id="chkScore" checked /> <strong style="color:#1d4ed8;">━ 综合分 Score</strong></label>
-          <label style="cursor:pointer;"><input type="checkbox" id="chkOi" checked /> <strong style="color:#15803d;">━ 持仓比 r_OI</strong></label>
-          <label style="cursor:pointer;"><input type="checkbox" id="chkVol" checked /> <strong style="color:#ea580c;">━ 成交量比 r_Vol</strong></label>
-          <label style="cursor:pointer;"><input type="checkbox" id="chkDep" checked /> <strong style="color:#7c3aed;">┄ L2深度比 r_Depth</strong></label>
-          <span class="muted">|</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;border-radius:2px;"></span>Score/自然换月</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#d97706;border-radius:2px;"></span>红线换月</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#b91c1c;border-radius:2px;"></span>强制平仓 Flatten</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#15803d;border-radius:2px;"></span>空仓后重入 Reenter</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="chart-body" style="padding-bottom:6px;">
-      <div id="histFocusBanner" style="margin-bottom:8px; padding:7px 11px; border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:4px; background:var(--surface-paper); font-size:12px; display:none;"></div>
-      <div id="histRatioWrap"></div>
-      <div style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
-        <div class="legend-bar" style="margin-bottom:4px;">
-          <strong style="color:var(--ink); font-size:12px;" id="histAbsTitle">旧合约 vs 候选新合约 · 持仓量 OI 绝对值交叉折线</strong>
-          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;"></span>当前旧合约</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#15803d;"></span>候选新合约（远月）</span>
-        </div>
-        <div id="histAbsWrap"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Two-Column Interactive SVG Charts -->
-  <section class="chart-row-2">
-    <div class="card" style="margin-bottom:0;">
+    <!-- Wrapped Multi-Row Line Charts (Newest First) -->
+    <section class="card">
       <div class="card-hdr">
-        <h2 id="timelineTitle">合约生命周期与多空退出时间轴</h2>
-        <span class="formula-pill" id="timelineMeta">—</span>
+        <h2 id="chartsCardTitle">逐段换行时序折线图（从最近开始）</h2>
+        <span class="muted mono" style="font-size:11.5px;" id="chartsCardMeta">—</span>
       </div>
-      <div class="chart-body">
-        <div class="legend-bar">
-          <span class="leg-item"><span class="leg-diamond" style="background:#d97706;"></span>层 3 策略退出日 (缓冲 <strong id="legBuf">1</strong> 日)</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#b91c1c;"></span>IBKR 多头强平</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;"></span>交易所多头截止 (FPD/FID)</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#fff; border:2px solid #b91c1c;"></span>IBKR 空头强平</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#15803d;"></span>交易所空头截止 (LTD)</span>
-        </div>
-        <div id="timelineWrap"></div>
+      <div class="rows-stack" id="rowsStack">
+        <div class="empty-msg">正在渲染折线图…</div>
       </div>
-    </div>
+    </section>
 
-    <div class="card" style="margin-bottom:0;">
+    <!-- Chronological Roll Events Ledger (Newest First) -->
+    <section class="card">
       <div class="card-hdr">
-        <h2>各交易所 188 品种覆盖矩阵（点击过滤）</h2>
-        <span class="formula-pill" id="covMeta">19 家交易所</span>
+        <h2 id="eventsTableTitle">主力换月顺序与触发依据明细（从最近倒序）</h2>
+        <span class="muted" style="font-size:11.5px;">点击任意一行可定位到上方对应时间段折线图</span>
       </div>
-      <div class="chart-body">
-        <div class="legend-bar">
-          <span class="leg-item"><span class="leg-dot" style="background:#15803d; border-radius:2px;"></span>IBKR 实时 + 历史公式双覆盖</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8; border-radius:2px;"></span>现金交割 HRD 覆盖</span>
-          <span class="leg-item"><span class="leg-dot" style="background:#0284c7; border-radius:2px;"></span>IBKR 实时在市覆盖</span>
-        </div>
-        <div id="coverageWrap"></div>
+      <div class="table-wrap" id="eventsTableWrap">
+        <div class="empty-msg">正在加载明细…</div>
       </div>
+    </section>
+  </main>
+</div>
+
+<!-- ==================== VIEW B: DEDICATED RULES & FORMULAS ==================== -->
+<div class="rules-doc" id="viewRules">
+  <section class="doc-card">
+    <h2><span>一、三分法总览与严格因果时间截面</span><span class="badge b-gray">解耦设计</span></h2>
+    <p>海外期货换月拆分作三个彼此解耦的层级：<strong>层 1 只决定市场流动性往哪切</strong>（不依赖交割期限表，可泛化至全市场）；<strong>层 2 只定义账户持仓红线</strong>（多空分治、汇总交易所与 IBKR 强平）；<strong>层 3 在红线前预留固定交易时段</strong>，宁可空仓绝不越线接货。</p>
+    <div class="math-block">决策截面（严格因果）：每个 CME 交易日 E 开盘前 5 分钟（t_cut = 16:55 America/Chicago）
+仅使用截至 t_cut 已公开的数据：
+  • 持仓量 OI(c, D*)：最近一期已发布持仓（常见滞后 1–2 个交易日，绝不使用未来 OI）
+  • 日成交量 Vol(c, T-1)：上一已收盘会话成交量
+  • L2 深度 Depth(c, T-1)：上一已收盘会话 TRADING 分钟内的前五档时间加权平均挂单量</div>
+  </section>
+
+  <section class="doc-card">
+    <h2><span>二、层 1：市场主力判定公式（market_v2）</span><span class="badge b-blue">管“市场往哪切”</span></h2>
+    <p>记当前主力合约为 p（交割月 m_p），候选合约 c 必须严格满足<strong>只向远月切换</strong>（m_c &gt; m_p，永不回切近月）。对每个有效指标计算候选相对当前的比值：</p>
+    <div class="math-block m-blue">r_OI(c, p)    = OI(c)    / OI(p)      （需 OI(p) &gt; 0）
+r_Vol(c, p)   = Vol(c)   / Vol(p)     （需 Vol(p) &gt; 0）
+r_Depth(c, p) = Depth(c) / Depth(p)   （需 Depth(p) &gt; 0）
+
+综合评分（有效指标集合 K ⊆ {OI, Vol, Depth}，k = |K| ≥ 1）：
+  Score(c, p) = ( ∏_{i ∈ K} r_i(c, p) ) ^ (1 / k)
+
+触发条件（固定门槛 θ = 1.10）：
+  当存在候选 c 满足 Score(c, p) &gt; 1.10 时，取 Score 最高的远月合约 c* 成为新市场主力。</div>
+    <ul>
+      <li><strong>自动降维：</strong>尚未补齐 Vol / L2 的品种或个别无 L2 历史日，集合 K 自动退化为可用子集（如仅有 OI 时 k = 1，Score = r_OI），不编造缺失数据。</li>
+      <li><strong>原油特例（CL）：</strong>因 12 月合约存在结构性远月持仓高峰，开启 <code>next_only = true</code>，候选集合仅限下一挂牌月。</li>
+    </ul>
+  </section>
+
+  <section class="doc-card">
+    <h2><span>三、层 2：账户持仓硬截止公式（contract_deadlines）</span><span class="badge b-green">管“红线在哪里”</span></h2>
+    <p>每个合约按持仓方向 <code>dir ∈ {long, short}</code> 与账户策略 <code>acct</code>（是否含 IBKR 经纪商强平、保证金/现金账户）汇总全部适用约束，取<strong>最早生效的 UTC 时刻</strong>：</p>
+    <div class="math-block m-green">AccountDeadline(c, dir, acct) = min_{k ∈ Applicable(c, dir, acct)} deadline_utc(k)
+
+其中约束来源按确定性三源统一入库（cme_roll.contract_deadlines）：
+  1. ibkr_physicaldelivery ：每日 00:30 上海自动同步 IBKR 在市合约（交易所截止 + IBKR 多空强平精确分钟）
+  2. exchange_rule         ：42 个实物品种 2020–2027 确定性日历公式（硬门禁：289 IBKR 实盘 + 752 历史 0 差异）
+  3. hrd_ltd               ：101 个纯现金交割品种 LSEG HRD 最后交易日（明确区分 minute / date_only）</div>
+    <p><strong>多空分治示例：</strong>美债（TU/FV/TY/TN/US/AUL）与贵金属（GC/SI）多头红线在交割月前的首次意向/持仓日（FPD/FID），空头红线在交割月内的最后交易日（LTD），两者相差约 20–30 个自然日；IBKR 对部分品种（如 TN）会再提前 1 日强平。</p>
+  </section>
+
+  <section class="doc-card">
+    <h2><span>四、层 3：策略安全退出日与 Flatten 状态机</span><span class="badge b-amber">管“如何安全退出”</span></h2>
+    <p>在账户硬截止日之前预留 <code>B</code> 个完整交易时段（实盘默认 <code>B = 1</code>，历史回测默认 <code>B = 2</code>），计算策略硬退出日 <code>ExitDay(c, dir)</code>：</p>
+    <div class="math-block m-amber">ExitDay(c, dir) = nth_trading_day_before( DeadlineDate(c, dir), B )
+
+逐日决策函数 Action(t, cur, mkt, dir)：
+  1. 若 cur 缺失层 2 期限记录                        ⇒ BlockedMissingDeadline（显式拦截，绝不猜测）
+  2. 若当前已空仓 (cur = ∅) 且 mkt 安全              ⇒ Reenter(mkt)（空仓后重入新主力）
+  3. 若 t &lt; ExitDay(cur, dir)：
+       • 若 mkt ≠ cur 且 mkt 安全                    ⇒ Roll(cur → mkt, trigger = roll_market)
+       • 否则                                        ⇒ Hold(cur)
+  4. 若 t ≥ ExitDay(cur, dir)（到达安全红线）：
+       • 若 mkt ≠ cur 且 mkt 安全                    ⇒ Roll(cur → mkt, trigger = roll_deadline)
+       • 否则（层 1 尚未切出安全远月）               ⇒ Flatten（强制平仓、保持空仓，绝不越线）</div>
+  </section>
+
+  <section class="doc-card">
+    <h2><span>五、已核验 12 组交易所期限公式与全市场覆盖</span><span class="badge b-gray" id="docCovBadge">载入中…</span></h2>
+    <div class="doc-kpi-row" id="docKpis"></div>
+    <div class="table-wrap" id="docFamiliesWrap" style="margin-top:12px;">
+      <div class="empty-msg">正在加载规则公式表…</div>
     </div>
   </section>
 
-  <!-- Full-Width Three-Layer Decision State Machine Flowchart -->
-  <section class="card">
-    <div class="card-hdr">
-      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        <h2>三分法逐日决策状态机（实时随上方参数高亮执行路径）</h2>
-        <span class="formula-pill" id="flowVerdictPill">—</span>
+  <section class="doc-card">
+    <h2><span>六、合约期限台账速查与 IBKR 每日同步审计</span>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <select id="docProdSelect" style="height:28px; padding:0 8px; border:1px solid var(--border-strong); border-radius:4px; font-family:var(--mono); font-size:12px;"></select>
       </div>
-      <span class="muted mono" style="font-size:11.5px;">crates/cme/cme_roll/src/{rule.rs, deadlines.rs}</span>
+    </h2>
+    <div class="table-wrap" id="docDeadlinesWrap" style="max-height:320px;">
+      <div class="empty-msg">选择品种查看合约期限台账…</div>
     </div>
-    <div class="chart-body" id="flowWrap"></div>
+    <h3>最近 IBKR 每日同步记录（每日 00:30 上海自动执行）</h3>
+    <div class="table-wrap" id="docSyncWrap" style="max-height:220px;"></div>
   </section>
-
-  <!-- Bottom Multi-Tab Interactive Ledger -->
-  <section class="card">
-    <div class="card-hdr">
-      <div class="ledger-tabs" id="ledgerTabs">
-        <button class="tab-btn active" data-tab="events">历史换月归因事件 <span id="cntEvents" class="mono"></span></button>
-        <button class="tab-btn" data-tab="deadlines">当前品种合约期限台账 <span id="cntDeadlines" class="mono"></span></button>
-        <button class="tab-btn" data-tab="families">12 组交易所规则公式百科</button>
-        <button class="tab-btn" data-tab="products">全市场覆盖品种清单 <span id="cntProducts" class="mono"></span></button>
-        <button class="tab-btn" data-tab="sync">IBKR 每日同步审计日志 <span id="cntSync" class="mono"></span></button>
-      </div>
-      <div style="display:flex; align-items:center; gap:8px;">
-        <input type="text" id="tableFilter" placeholder="搜索中文名 / 品种代码 / 合约月 / 交易所…" style="width:250px;" />
-      </div>
-    </div>
-    <div class="table-wrap" id="ledgerBody">
-      <div class="empty-msg">正在加载数据…</div>
-    </div>
-  </section>
-</main>
+</div>
 
 <div class="svg-tip" id="svgTip"></div>
 
@@ -706,81 +575,14 @@ tbody tr.selected { background: var(--accent-soft); }
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmtN = (n) => n == null ? "–" : Number(n).toLocaleString("zh-CN");
-
-const state = {
-  overview: null,
-  productData: null,
-  historyData: null,
-  histExFilter: "all",
-  histProdQuery: "",
-  histProd: "TY",
-  histZoom: "roll20",         // roll20 | 2026..2020 | all
-  histTrack: "strategy_long", // strategy_long | strategy_short | market_v2
-  histAbsMetric: "oi",        // oi | vol | dep
-  histFocusEventIdx: -1,
-  selectedEx: "cbot",
-  selectedProd: "TY",
-  filterEx: "",
-  threshold: 1.10,
-  dir: "both",        // both | long | short
-  includeBroker: true,
-  acct: "margin",     // margin | cash
-  sourceFilter: "all",
-  bufferSessions: 1,
-  scenario: "before_exit",
-  activeTab: "events",
-  searchText: "",
+const fmtN = (n) => n == null ? "—" : Number(n).toLocaleString("zh-CN");
+const fmtCompact = (v) => {
+  if (v == null) return "—";
+  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + "k";
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
 };
-
-function exchangeOfProduct(prod) {
-  if (state.overview && state.overview.products) {
-    const hit = state.overview.products.find((p) => p.product === prod && p.is_lseg);
-    if (hit) return hit.exchange_dir;
-  }
-  return "";
-}
-
-function nameCnOf(prod) {
-  if (!prod) return "";
-  const pm = state.historyData && state.historyData.product_names && state.historyData.product_names[prod];
-  if (pm && pm.name_cn) return pm.name_cn;
-  if (state.overview && state.overview.products) {
-    const hit = state.overview.products.find((p) => p.product === prod && p.name_cn);
-    if (hit) return hit.name_cn;
-  }
-  if (state.productData && state.productData.product === prod && state.productData.name_cn) {
-    return state.productData.name_cn;
-  }
-  return "";
-}
-
-function categoryOf(prod) {
-  if (!prod) return "";
-  const pm = state.historyData && state.historyData.product_names && state.historyData.product_names[prod];
-  if (pm && pm.category) return pm.category;
-  if (state.overview && state.overview.products) {
-    const hit = state.overview.products.find((p) => p.product === prod && p.category);
-    if (hit) return hit.category;
-  }
-  if (state.productData && state.productData.product === prod && state.productData.category) {
-    return state.productData.category;
-  }
-  return "";
-}
-
-function shortNameCn(prod) {
-  let s = nameCnOf(prod);
-  if (!s) return "";
-  s = s.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/期货$/, "").trim();
-  if (s.length > 10) s = s.slice(0, 10) + "…";
-  return s;
-}
-
-function prodDisplay(prod) {
-  const cn = nameCnOf(prod);
-  return cn ? `${prod} · ${cn}` : prod;
-}
+const fmtR = (v) => v == null ? "—" : Number(v).toFixed(2) + "×";
 
 const API_BASE = (() => {
   const p = location.pathname.replace(/\/roll-rules\/?$/, "/");
@@ -794,1033 +596,662 @@ async function fetchJson(path) {
   return j;
 }
 
-// Subtract N weekdays (approximation for display of exit day when full exchange calendar isn't in browser)
-function subtractBusinessDays(isoDate, n) {
-  if (!isoDate || isoDate.length < 10) return "";
-  const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  let left = n;
-  while (left > 0) {
-    dt.setUTCDate(dt.getUTCDate() - 1);
-    const wd = dt.getUTCDay();
-    if (wd !== 0 && wd !== 6) left -= 1;
-  }
-  return dt.toISOString().slice(0, 10);
+const state = {
+  view: "charts",           // charts | rules
+  product: "TY",
+  track: "strategy_long",   // strategy_long | strategy_short | market_v2
+  wrapBy: "half",           // half | year
+  mode: "ratio",            // ratio | oi | vol | dep
+  showAllRows: false,
+  sbEx: "all",
+  sbQuery: "",
+  sbOnlyV2: false,
+  history: null,
+  metaList: [],
+  overview: null,
+  docDeadlines: null,
+};
+
+function shortCn(cn) {
+  if (!cn) return "";
+  return cn.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/期货$/, "").trim();
 }
 
-function diffDays(d1, d2) {
-  if (!d1 || !d2) return null;
-  const t1 = Date.parse(d1.slice(0, 10) + "T00:00:00Z");
-  const t2 = Date.parse(d2.slice(0, 10) + "T00:00:00Z");
-  if (isNaN(t1) || isNaN(t2)) return null;
-  return Math.round((t2 - t1) / 86400000);
-}
-
-function fmtBeijing(iso) {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  if (isNaN(d)) return esc(iso);
-  return d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
-}
-
-// Compute Layer-2 resolved deadline for one contract month & direction under current UI policy
-function resolveLayer2(rows, direction) {
-  const elig = rows.filter((r) => {
-    if (r.direction !== direction) return false;
-    if (r.cash_accounts_only && state.acct !== "cash") return false;
-    if (r.constraint_kind === "broker_liquidation" && !state.includeBroker) return false;
-    if (state.sourceFilter !== "all" && r.source !== state.sourceFilter) return false;
-    return true;
-  });
-  if (!elig.length) return null;
-  elig.sort((a, b) => {
-    if (a.deadline_utc && b.deadline_utc) return a.deadline_utc.localeCompare(b.deadline_utc);
-    return a.deadline_local.localeCompare(b.deadline_local);
-  });
-  return elig[0];
-}
-
-// Group product deadlines by contract_month
-function groupByMonth(rows) {
-  const m = new Map();
-  for (const r of rows) {
-    if (!m.has(r.contract_month)) m.set(r.contract_month, []);
-    m.get(r.contract_month).push(r);
-  }
-  return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-}
-
-function updateScoreSim() {
-  const oi = parseFloat($("simOi").value);
-  const vol = parseFloat($("simVol").value);
-  const dep = parseFloat($("simDepth").value);
-  const vals = [oi, vol, dep].filter((x) => Number.isFinite(x));
-  const out = $("simScoreOut");
-  if (!vals.length) {
-    out.className = "badge b-gray";
-    out.textContent = "无可用指标";
-    return { score: null, triggered: false };
-  }
-  const score = vals.some((x) => x <= 0)
-    ? 0
-    : Math.exp(vals.reduce((a, b) => a + Math.log(b), 0) / vals.length);
-  const triggered = score > state.threshold;
-  out.className = triggered ? "badge b-blue" : "badge b-gray";
-  out.textContent = `Score=${score.toFixed(3)} ${triggered ? "> " + state.threshold.toFixed(2) + " → 切换" : "≤ " + state.threshold.toFixed(2) + " → 保持"}`;
-  return { score, triggered };
-}
-
-function populateSelectors() {
-  const prods = state.overview.products;
-  const exSet = Array.from(new Set(prods.map((p) => p.exchange_dir))).sort();
-  const selEx = $("selExchange");
-  selEx.innerHTML = `<option value="">全部交易所 (${exSet.length})</option>` +
-    exSet.map((ex) => `<option value="${esc(ex)}">${esc(ex)}</option>`).join("");
-  selEx.value = state.filterEx;
-
-  const filtered = state.filterEx ? prods.filter((p) => p.exchange_dir === state.filterEx) : prods;
-  const selProd = $("selProduct");
-  selProd.innerHTML = filtered.map((p) => {
-    const tag = p.has_ibkr && p.has_rule ? "★" : p.has_ibkr ? "●" : "○";
-    const key = `${p.exchange_dir}|${p.product}`;
-    const label = p.name_cn ? p.name_cn : p.description.slice(0, 26);
-    return `<option value="${esc(key)}">${tag} ${esc(p.exchange_dir)} / ${esc(p.product)} — ${esc(label)}</option>`;
-  }).join("");
-
-  const curKey = `${state.selectedEx}|${state.selectedProd}`;
-  if (Array.from(selProd.options).some((o) => o.value === curKey)) {
-    selProd.value = curKey;
-  } else if (selProd.options.length > 0) {
-    selProd.selectedIndex = 0;
-    const [ex, prod] = selProd.value.split("|");
-    state.selectedEx = ex;
-    state.selectedProd = prod;
-  }
-}
-
-function renderKpis() {
-  const ov = state.overview;
-  const t = ov.totals;
-  const totalRows = ov.source_summary.reduce((acc, r) => acc + r.rows, 0);
-  const ib = ov.ibkr_state || {};
-
-  $("topCoverage").textContent = `${t.lseg_covered}/${t.lseg_universe} LSEG`;
-  $("topIbkrSync").textContent = ib.source_date_utc ? ib.source_date_utc.slice(0, 10) : "已入库";
-
-  $("kpiCovered").textContent = `${t.lseg_covered} / ${t.lseg_universe}`;
-  $("kpiCoveredSub").textContent = `+${t.ibkr_extra_products} 个 IBKR 扩展类 · 缺期限自动拦截`;
-
-  $("kpiRows").textContent = fmtN(totalRows);
-  const srcParts = ov.source_summary.map((s) => `${s.source.replace("_physicaldelivery", "")}:${fmtN(s.rows)}`);
-  $("kpiRowsSub").textContent = srcParts.slice(0, 3).join(" · ");
-
-  $("kpiIbkr").textContent = ib.row_count ? `${ib.row_count} 合约` : "771 合约";
-  $("kpiIbkrSub").textContent = `${ib.exchange_count || 19} 交易所 · 88/88 对账通过 (${(ib.source_date_utc || "").slice(0, 10)})`;
-
-  $("kpiGate").textContent = `${t.physical_rules_approved} / ${t.physical_rules_total}`;
-  $("kpiGateSub").textContent = `${t.ibkr_verified_contracts} IBKR 合约 + ${t.risk_days_verified_rows} 历史 0 差异`;
-
-  // Dynamic KPIs for selected product
-  const rows = (state.productData && state.productData.deadlines) || [];
-  const byM = groupByMonth(rows);
-  // Pick earliest active IBKR month, else latest month
-  let focus = byM.find(([, rs]) => rs.some((r) => r.active)) || byM[byM.length - 1];
-  $("kpiSelTitle").textContent = `${prodDisplay(state.selectedProd)} · 代表合约退出日 (缓冲 ${state.bufferSessions} 日)`;
-  if (!focus) {
-    $("kpiSelExit").textContent = "无数据";
-    $("kpiSelExitSub").textContent = "BlockedMissingDeadline";
-    $("kpiSpread").textContent = "–";
-    $("kpiSpreadSub").textContent = "–";
-    return;
-  }
-  const [cm, rs] = focus;
-  const lDl = resolveLayer2(rs, "long");
-  const sDl = resolveLayer2(rs, "short");
-  const lExit = lDl ? subtractBusinessDays(lDl.deadline_local, state.bufferSessions) : "–";
-  const sExit = sDl ? subtractBusinessDays(sDl.deadline_local, state.bufferSessions) : "–";
-
-  if (state.dir === "long") {
-    $("kpiSelExit").textContent = lExit;
-    $("kpiSelExitSub").textContent = lDl ? `${cm} 多头截止 ${lDl.deadline_local} (${lDl.constraint_kind === "broker_liquidation" ? "IBKR强平" : "交易所"})` : "无多头记录";
-  } else if (state.dir === "short") {
-    $("kpiSelExit").textContent = sExit;
-    $("kpiSelExitSub").textContent = sDl ? `${cm} 空头截止 ${sDl.deadline_local} (${sDl.constraint_kind === "broker_liquidation" ? "IBKR强平" : "交易所"})` : "无空头记录";
-  } else {
-    $("kpiSelExit").textContent = lExit === sExit ? lExit : `L:${lExit.slice(5)} / S:${sExit.slice(5)}`;
-    $("kpiSelExitSub").textContent = `${cm} 多头 ${lDl ? lDl.deadline_local.slice(5) : "–"} · 空头 ${sDl ? sDl.deadline_local.slice(5) : "–"}`;
-  }
-
-  const spread = (lDl && sDl) ? diffDays(lDl.deadline_local, sDl.deadline_local) : null;
-  const exLong = rs.find((r) => r.direction === "long" && r.constraint_kind === "exchange_cutoff");
-  const brkLong = rs.find((r) => r.direction === "long" && r.constraint_kind === "broker_liquidation");
-  const brkLead = (exLong && brkLong) ? diffDays(brkLong.deadline_local, exLong.deadline_local) : null;
-  $("kpiSpread").textContent = spread != null ? `${spread} 天` : "–";
-  $("kpiSpreadSub").textContent = brkLead != null
-    ? `多空截止差 ${spread} 日 · IBKR 多头提前 ${brkLead === 0 ? "同日更早时刻" : brkLead + " 日"}`
-    : (spread === 0 ? "多空同一截止日（交割月前终止/现金）" : "历史交易所规则口径");
-
-  $("activeRulePill").innerHTML =
-    `<strong>${esc(state.selectedEx)} / ${esc(prodDisplay(state.selectedProd))}</strong> · 共 ${byM.length} 个合约月 · ${rows.length} 条约束记录`;
-  $("legBuf").textContent = String(state.bufferSessions);
-}
-
-// Tooltip helpers
 function showTip(evt, html) {
   const tip = $("svgTip");
   tip.innerHTML = html;
   tip.style.display = "block";
-  const x = Math.min(window.innerWidth - 360, evt.clientX + 14);
-  const y = Math.min(window.innerHeight - 140, evt.clientY + 14);
+  const x = Math.min(window.innerWidth - 405, evt.clientX + 14);
+  const y = Math.min(window.innerHeight - 175, evt.clientY + 14);
   tip.style.left = Math.max(8, x) + "px";
   tip.style.top = Math.max(8, y) + "px";
 }
 function hideTip() { $("svgTip").style.display = "none"; }
 
-// Chart 1: Interactive Contract Lifecycle & Multi-Constraint Timeline (SVG)
-function renderTimeline() {
-  const wrap = $("timelineWrap");
-  const rows = (state.productData && state.productData.deadlines) || [];
-  $("timelineTitle").textContent = `${prodDisplay(state.selectedProd)}（${state.selectedEx}）合约多空截止与策略退出时间轴`;
-  if (!rows.length) {
-    wrap.innerHTML = `<div class="empty-msg">当前品种在筛选条件下暂无期限数据</div>`;
-    $("timelineMeta").textContent = "0 合约";
-    return;
+function evMeta(reason) {
+  if (reason === "score" || reason === "roll_market") {
+    return { col: "#1d4ed8", badge: "b-blue", stepCls: "st-score", short: "Score", label: "三指标自然换月" };
   }
-
-  const allMonths = groupByMonth(rows);
-  // Prioritize active/upcoming months (2026+) plus recent historical, up to 9 contracts
-  let activeMonths = allMonths.filter(([cm, rs]) => cm >= "2026-01" || rs.some((r) => r.active));
-  if (activeMonths.length < 6) activeMonths = allMonths.slice(-9);
-  else activeMonths = activeMonths.slice(0, 9);
-
-  $("timelineMeta").textContent = `展示 ${activeMonths.length} / ${allMonths.length} 个合约月（相对交割月第 1 日偏移天数）`;
-
-  // Compute day offset relative to YYYY-MM-01 for every marker so all months align cleanly on one comparable X axis!
-  const items = activeMonths.map(([cm, rs]) => {
-    const mStart = cm + "-01";
-    const exL = rs.find((r) => r.direction === "long" && r.constraint_kind === "exchange_cutoff" && (state.sourceFilter === "all" || r.source === state.sourceFilter));
-    const exS = rs.find((r) => r.direction === "short" && r.constraint_kind === "exchange_cutoff" && (state.sourceFilter === "all" || r.source === state.sourceFilter));
-    const brkL = state.includeBroker ? rs.find((r) => r.direction === "long" && r.constraint_kind === "broker_liquidation" && (state.sourceFilter === "all" || r.source === state.sourceFilter)) : null;
-    const brkS = state.includeBroker ? rs.find((r) => r.direction === "short" && r.constraint_kind === "broker_liquidation" && (state.sourceFilter === "all" || r.source === state.sourceFilter)) : null;
-    const dlL = resolveLayer2(rs, "long");
-    const dlS = resolveLayer2(rs, "short");
-    const exitL = dlL ? subtractBusinessDays(dlL.deadline_local, state.bufferSessions) : null;
-    const exitS = dlS ? subtractBusinessDays(dlS.deadline_local, state.bufferSessions) : null;
-    const off = (dStr) => dStr ? diffDays(mStart, dStr) : null;
-    return {
-      cm,
-      active: rs.some((r) => r.active),
-      exL, exS, brkL, brkS, dlL, dlS, exitL, exitS,
-      oExL: off(exL && exL.deadline_local),
-      oExS: off(exS && exS.deadline_local),
-      oBrkL: off(brkL && brkL.deadline_local),
-      oBrkS: off(brkS && brkS.deadline_local),
-      oExitL: off(exitL),
-      oExitS: off(exitS),
-    };
-  });
-
-  const allOffs = [];
-  for (const it of items) {
-    for (const v of [it.oExL, it.oExS, it.oBrkL, it.oBrkS, it.oExitL, it.oExitS]) {
-      if (v != null) allOffs.push(v);
-    }
+  if (reason === "roll_deadline") {
+    return { col: "#b45309", badge: "b-amber", stepCls: "st-ddl", short: "红线", label: "红线触发换月" };
   }
-  const minX = Math.min(-10, ...(allOffs.length ? allOffs : [-10])) - 4;
-  const maxX = Math.max(5, ...(allOffs.length ? allOffs : [25])) + 4;
-
-  const W = 780, rowH = 32, padL = 88, padR = 26, padT = 22, padB = 30;
-  const H = padT + items.length * rowH + padB;
-  const plotW = W - padL - padR;
-  const xOf = (v) => padL + ((v - minX) / Math.max(1, maxX - minX)) * plotW;
-
-  // Grid ticks
-  const ticks = [];
-  const step = (maxX - minX) > 45 ? 10 : 5;
-  for (let t = Math.ceil(minX / step) * step; t <= maxX; t += step) ticks.push(t);
-  if (!ticks.includes(0) && 0 >= minX && 0 <= maxX) ticks.push(0);
-  ticks.sort((a, b) => a - b);
-
-  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">`;
-  // Background grid
-  for (const t of ticks) {
-    const x = xOf(t);
-    const isZero = t === 0;
-    svg += `<line x1="${x}" y1="${padT - 4}" x2="${x}" y2="${H - padB}" stroke="${isZero ? "#1f2937" : "#eceff3"}" stroke-width="${isZero ? 1.3 : 1}" ${isZero ? 'stroke-dasharray="4 3"' : ""}/>`;
-    svg += `<text x="${x}" y="${H - 10}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" fill="${isZero ? "#111827" : "#6b7280"}" font-weight="${isZero ? "700" : "400"}">${isZero ? "交割月1日" : (t > 0 ? "+" + t + "d" : t + "d")}</text>`;
+  if (reason === "flatten") {
+    return { col: "#b91c1c", badge: "b-red", stepCls: "st-flat", short: "Flatten", label: "红线强制平仓" };
   }
-
-  // Rows
-  items.forEach((it, idx) => {
-    const y = padT + idx * rowH + rowH / 2;
-    if (idx % 2 === 1) {
-      svg += `<rect x="${padL}" y="${padT + idx * rowH}" width="${plotW}" height="${rowH}" fill="#fafaf8"/>`;
-    }
-    svg += `<text x="${padL - 10}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="11.5" font-weight="${it.active ? "700" : "500"}" fill="${it.active ? "#111827" : "#6b7280"}">${it.cm}${it.active ? " ●" : ""}</text>`;
-
-    // Span between Long exit and Short cutoff
-    const pts = [];
-    if (state.dir !== "short") {
-      if (it.oExitL != null) pts.push(it.oExitL);
-      if (it.oExL != null) pts.push(it.oExL);
-    }
-    if (state.dir !== "long") {
-      if (it.oExitS != null) pts.push(it.oExitS);
-      if (it.oExS != null) pts.push(it.oExS);
-    }
-    if (pts.length >= 2) {
-      const x1 = xOf(Math.min(...pts)), x2 = xOf(Math.max(...pts));
-      svg += `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="#cbd5e1" stroke-width="4" stroke-linecap="round"/>`;
-    }
-
-    // Helper to add interactive point
-    const addCircle = (off, color, fill, r, tip) => {
-      if (off == null) return;
-      const cx = xOf(off);
-      svg += `<circle cx="${cx}" cy="${y}" r="${r}" fill="${fill}" stroke="${color}" stroke-width="2" class="tl-pt" data-tip="${esc(tip)}" style="cursor:pointer;"/>`;
-    };
-    const addDiamond = (off, color, tip) => {
-      if (off == null) return;
-      const cx = xOf(off);
-      svg += `<polygon points="${cx},${y - 5.5} ${cx + 5.5},${y} ${cx},${y + 5.5} ${cx - 5.5},${y}" fill="${color}" stroke="#fff" stroke-width="1" class="tl-pt" data-tip="${esc(tip)}" style="cursor:pointer;"/>`;
-    };
-
-    if (state.dir !== "short") {
-      if (it.exL) addCircle(it.oExL, "#1d4ed8", "#1d4ed8", 4.5, `${state.selectedProd} ${it.cm} · 交易所多头截止<br>当地: ${it.exL.deadline_local} ${it.exL.timezone}<br>UTC: ${it.exL.deadline_utc || "date_only"}<br>来源: ${it.exL.source}`);
-      if (it.brkL) addCircle(it.oBrkL, "#b91c1c", "#b91c1c", 4.5, `${state.selectedProd} ${it.cm} · IBKR 多头强平<br>当地: ${it.brkL.deadline_local} ${it.brkL.timezone}<br>UTC: ${it.brkL.deadline_utc}<br>规则: liquidTimeLimit=${it.brkL.liquid_time_limit}`);
-      if (it.exitL) addDiamond(it.oExitL, "#d97706", `${state.selectedProd} ${it.cm} · 层 3 多头策略退出日<br>退出日: ${it.exitL} (缓冲 ${state.bufferSessions} 交易日)<br>锚定截止: ${it.dlL.deadline_local} (${it.dlL.constraint_kind})`);
-    }
-    if (state.dir !== "long") {
-      if (it.exS) addCircle(it.oExS, "#15803d", "#15803d", 4.5, `${state.selectedProd} ${it.cm} · 交易所空头截止<br>当地: ${it.exS.deadline_local} ${it.exS.timezone}<br>UTC: ${it.exS.deadline_utc || "date_only"}<br>来源: ${it.exS.source}`);
-      if (it.brkS) addCircle(it.oBrkS, "#b91c1c", "#ffffff", 4.5, `${state.selectedProd} ${it.cm} · IBKR 空头强平<br>当地: ${it.brkS.deadline_local} ${it.brkS.timezone}<br>UTC: ${it.brkS.deadline_utc}<br>规则: liquidTimeLimit=${it.brkS.liquid_time_limit}`);
-      if (it.exitS && (state.dir === "short" || it.exitS !== it.exitL)) {
-        addDiamond(it.oExitS, "#f59e0b", `${state.selectedProd} ${it.cm} · 层 3 空头策略退出日<br>退出日: ${it.exitS} (缓冲 ${state.bufferSessions} 交易日)<br>锚定截止: ${it.dlS.deadline_local} (${it.dlS.constraint_kind})`);
-      }
-    }
-  });
-
-  svg += `</svg>`;
-  wrap.innerHTML = svg;
-  wrap.querySelectorAll(".tl-pt").forEach((el) => {
-    el.addEventListener("mousemove", (e) => showTip(e, el.dataset.tip));
-    el.addEventListener("mouseleave", hideTip);
-  });
+  if (reason === "reenter") {
+    return { col: "#15803d", badge: "b-green", stepCls: "st-reenter", short: "重入", label: "空仓后重入" };
+  }
+  return { col: "#4b5563", badge: "b-gray", stepCls: "", short: reason || "事件", label: reason || "事件" };
 }
 
-// Chart 2: Exchange Coverage Stacked Horizontal Bar Chart (SVG)
-function renderCoverageChart() {
-  const wrap = $("coverageWrap");
-  const rows = (state.overview.exchange_coverage || []).slice().sort((a, b) => b.total - a.total);
-  $("covMeta").textContent = `${rows.length} 家交易所 · ${state.overview.totals.lseg_covered} 品种已入库`;
-
-  const W = 540, rowH = 22, padL = 104, padR = 44, padT = 8, padB = 12;
-  const H = padT + rows.length * rowH + padB;
-  const plotW = W - padL - padR;
-  const maxVal = Math.max(1, ...rows.map((r) => r.total));
-
-  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">`;
-  rows.forEach((r, idx) => {
-    const y = padT + idx * rowH;
-    const isSel = state.filterEx === r.exchange;
-    const tip = `${r.exchange}: 共 ${r.total} 品种<br>IBKR实时+历史公式双覆盖: ${r.dual_phys}<br>现金交割 HRD: ${r.cash_hrd}<br>仅 IBKR 实时在市: ${r.ibkr_live_only}`;
-    svg += `<g class="cov-row" data-ex="${esc(r.exchange)}" data-tip="${esc(tip)}" style="cursor:pointer;">`;
-    if (isSel) svg += `<rect x="0" y="${y}" width="${W}" height="${rowH}" fill="#eff6ff" rx="3"/>`;
-    svg += `<text x="${padL - 8}" y="${y + 15}" text-anchor="end" font-family="var(--mono)" font-size="11" font-weight="${isSel ? "700" : "500"}" fill="${isSel ? "#1d4ed8" : "#374151"}">${esc(r.exchange)}</text>`;
-
-    let x = padL;
-    const segs = [
-      [r.dual_phys, "#15803d"],
-      [r.cash_hrd, "#1d4ed8"],
-      [r.ibkr_live_only, "#0284c7"],
-      [r.other, "#9ca3af"],
-    ];
-    for (const [val, col] of segs) {
-      if (val <= 0) continue;
-      const bw = Math.max(2, (val / maxVal) * plotW);
-      svg += `<rect x="${x}" y="${y + 4}" width="${bw}" height="14" fill="${col}" rx="2"/>`;
-      x += bw + 1;
-    }
-    svg += `<text x="${x + 5}" y="${y + 15}" font-family="var(--mono)" font-size="10.8" fill="#4b5563" font-weight="600">${r.total}</text>`;
-    svg += `</g>`;
-  });
-  svg += `</svg>`;
-  wrap.innerHTML = svg;
-
-  wrap.querySelectorAll(".cov-row").forEach((el) => {
-    el.addEventListener("mousemove", (e) => showTip(e, el.dataset.tip));
-    el.addEventListener("mouseleave", hideTip);
-    el.addEventListener("click", () => {
-      const ex = el.dataset.ex;
-      state.filterEx = state.filterEx === ex ? "" : ex;
-      populateSelectors();
-      loadSelectedProduct();
-    });
-  });
-}
-
-// Three-Layer Decision Flowchart SVG (highlights active branch live!)
-function renderFlowchart() {
-  const sim = updateScoreSim();
-  const sc = state.scenario;
-
-  let verdict = "";
-  let activeNode = "";
-  if (sc === "missing") {
-    verdict = "BlockedMissingDeadline（缺失期限数据，拒绝放行）";
-    activeNode = "n_blocked";
-  } else if (sc === "exit_not_ready") {
-    verdict = `Flatten（已到退出日且层 1 未切出 → 强制平仓空仓）`;
-    activeNode = "n_flatten";
-  } else if (sc === "exit_ready") {
-    verdict = `Roll [deadline_exit]（已到退出日且新主力安全 → 切换远月）`;
-    activeNode = "n_roll_exit";
-  } else if (sim.triggered) {
-    verdict = `Roll [market_dominant]（Score > ${state.threshold.toFixed(2)} 且远月安全 → 自然换月）`;
-    activeNode = "n_roll_mkt";
-  } else {
-    verdict = `Hold（未到退出日且 Score ≤ ${state.threshold.toFixed(2)} → 继续持有）`;
-    activeNode = "n_hold";
-  }
-  $("flowVerdictPill").innerHTML = `当前推演结果：<strong>${esc(verdict)}</strong>`;
-
-  const box = (id, x, y, w, h, title, sub, stroke, fill, active) => `
-    <g>
-      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"
-            fill="${active ? fill : "#ffffff"}"
-            stroke="${active ? stroke : "#cbd5e1"}"
-            stroke-width="${active ? 2.4 : 1.2}"/>
-      <text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-family="var(--sans)" font-size="12" font-weight="700" fill="${active ? stroke : "#1f2937"}">${title}</text>
-      <text x="${x + w / 2}" y="${y + 40}" text-anchor="middle" font-family="var(--mono)" font-size="10.5" fill="#4b5563">${sub}</text>
-    </g>`;
-
-  const arrow = (x1, y1, x2, y2, label, active, color) => {
-    const c = active ? color : "#cbd5e1";
-    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 5;
-    return `
-      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="${active ? 2.2 : 1.2}" marker-end="url(#arr${active ? "On" : "Off"})"/>
-      ${label ? `<text x="${mx}" y="${my}" text-anchor="middle" font-family="var(--sans)" font-size="10.5" font-weight="${active ? "700" : "500"}" fill="${active ? color : "#6b7280"}">${label}</text>` : ""}`;
-  };
-
-  const W = 1360, H = 225;
-  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
-    <defs>
-      <marker id="arrOff" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#cbd5e1"/></marker>
-      <marker id="arrOn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1f2937"/></marker>
-    </defs>
-
-    <!-- Inputs -->
-    ${box("in1", 12, 22, 220, 56, "16:55 CT 市场观测", "OI(D*) · Vol(T-1) · L2(T-1)", "#1d4ed8", "#eff6ff", true)}
-    ${box("in2", 12, 134, 220, 56, "contract_deadlines", "IBKR 实时 + 规则回补 + HRD", "#15803d", "#f0fdf4", true)}
-
-    <!-- Layer 1 & Layer 2 -->
-    ${arrow(232, 50, 290, 50, "", true, "#1d4ed8")}
-    ${arrow(232, 162, 290, 162, "", true, "#15803d")}
-    ${box("l1", 290, 22, 270, 56, "层 1 · 市场主力判定 (market_v2)", `几何均值 > ${state.threshold.toFixed(2)}× · 仅远月 · 零期限耦合`, "#1d4ed8", "#eff6ff", true)}
-    ${box("l2", 290, 134, 270, 56, "层 2 · 账户持仓截止时间", `${state.dir === "both" ? "多/空分算" : state.dir} · ${state.includeBroker ? "含IBKR强平" : "仅交易所"} · 取最早UTC`, "#15803d", "#f0fdf4", sc !== "missing")}
-
-    <!-- Layer 3 Gate -->
-    ${arrow(560, 50, 645, 96, "market_dominant", true, "#1d4ed8")}
-    ${arrow(560, 162, 645, 118, "account_deadline", sc !== "missing", "#15803d")}
-    ${box("l3", 645, 76, 265, 62, "层 3 · 策略安全退出网关", `ExitDay = Deadline - ${state.bufferSessions} 交易时段`, "#a16207", "#fefce8", true)}
-
-    <!-- Terminal Actions -->
-    ${arrow(910, 90, 1020, 26, "缺期限", activeNode === "n_blocked", "#b91c1c")}
-    ${arrow(910, 98, 1020, 74, "未到退出 & Score≤阈值", activeNode === "n_hold", "#4b5563")}
-    ${arrow(910, 107, 1020, 122, "未到退出 & Score>阈值", activeNode === "n_roll_mkt", "#1d4ed8")}
-    ${arrow(910, 116, 1020, 170, "到退出日 & 新主力安全", activeNode === "n_roll_exit", "#15803d")}
-    ${arrow(910, 126, 1020, 210, "到退出日 & 主力未切出", activeNode === "n_flatten", "#b91c1c")}
-
-    ${box("n_blocked", 1020, 4, 325, 40, "BlockedMissingDeadline", "显式拦截 · 绝不猜测放行", "#b91c1c", "#fef2f2", activeNode === "n_blocked")}
-    ${box("n_hold", 1020, 50, 325, 40, "Hold（保持持仓）", "安全期内继续持有当前合约", "#374151", "#f3f4f6", activeNode === "n_hold")}
-    ${box("n_roll_mkt", 1020, 96, 325, 40, "Roll [market_dominant]", "跟随层 1 自然换月到安全远月", "#1d4ed8", "#eff6ff", activeNode === "n_roll_mkt")}
-    ${box("n_roll_exit", 1020, 142, 325, 40, "Roll [deadline_exit]", "硬红线触发，切往安全新主力", "#15803d", "#f0fdf4", activeNode === "n_roll_exit")}
-    ${box("n_flatten", 1020, 188, 325, 40, "Flatten（强制平仓 / 空仓）", "旧合约必须离场 · 宁空仓不接货", "#b91c1c", "#fef2f2", activeNode === "n_flatten")}
-  </svg>`;
-  $("flowWrap").innerHTML = svg;
-}
-
-// Bottom Multi-Tab Ledger Renderer
-function renderLedger() {
-  const body = $("ledgerBody");
-  const q = state.searchText.trim().toLowerCase();
-
-  if (state.activeTab === "events") {
-    const allEvs = (state.historyData && state.historyData.events) || [];
-    const trackEvs = allEvs.filter((e) => e.track === state.histTrack);
-    const filtered = trackEvs.filter((e) =>
-      !q || `${e.day} ${e.from_ric} ${e.to_ric || "FLAT"} ${e.reason} ${e.summary}`.toLowerCase().includes(q)
-    ).slice().reverse();
-    $("cntEvents").textContent = `(${filtered.length})`;
-    if (!filtered.length) {
-      body.innerHTML = `<div class="empty-msg">当前品种（${esc(prodDisplay(state.histProd))}）暂无换月归因事件</div>`;
-      return;
-    }
-    const reasonBadge = (r) => {
-      if (r === "score" || r === "roll_market") return `<span class="badge b-blue">三指标自然换月</span>`;
-      if (r === "roll_deadline") return `<span class="badge b-amber">红线触发换月</span>`;
-      if (r === "flatten") return `<span class="badge b-rose">红线强制平仓</span>`;
-      if (r === "reenter") return `<span class="badge b-green">空仓后重入</span>`;
-      return `<span class="badge b-gray">${esc(r)}</span>`;
-    };
-    const fmtR = (v) => v == null ? "—" : v.toFixed(2) + "×";
-    const trs = filtered.map((ev) => {
-      const idxInTrack = trackEvs.indexOf(ev);
-      const sel = state.histZoom === "roll20" && idxInTrack === state.histFocusEventIdx;
-      return `<tr class="clickable ${sel ? "selected" : ""}" data-evidx="${idxInTrack}">
-        <td class="mono" style="font-weight:700;">${esc(ev.day)}</td>
-        <td class="mono">${esc(ev.from_ric)} → <strong>${esc(ev.to_ric || "空仓 FLAT")}</strong></td>
-        <td>${reasonBadge(ev.reason)}</td>
-        <td class="num" style="font-weight:700; color:${ev.score != null && ev.score > state.threshold ? "var(--accent)" : "var(--ink-2)"};">${ev.score != null ? ev.score.toFixed(3) : "—"}</td>
-        <td class="num">${fmtR(ev.r_oi)}</td>
-        <td class="num">${fmtR(ev.r_vol)}</td>
-        <td class="num">${fmtR(ev.r_dep)}</td>
-        <td class="mono">${esc(ev.deadline || "—")}</td>
-        <td class="num">${ev.days_before != null ? ev.days_before + " 日" : "—"}</td>
-        <td class="wrap">${esc(ev.summary)}</td>
-      </tr>`;
-    }).join("");
-    body.innerHTML = `<table><thead><tr>
-      <th>生效交易日</th><th>合约切换</th><th>触发依据</th>
-      <th class="num">综合分</th><th class="num">持仓比</th><th class="num">成交量比</th><th class="num">L2比</th>
-      <th>账户红线日</th><th class="num">距红线</th><th>归因说明（点击行聚焦折线图 ±20 日）</th>
-    </tr></thead><tbody>${trs}</tbody></table>`;
-    body.querySelectorAll("tr.clickable").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        state.histFocusEventIdx = parseInt(tr.dataset.evidx, 10);
-        state.histZoom = "roll20";
-        syncHistZoomButtons();
-        syncRollSelect();
-        renderHistoryCharts();
-        renderLedger();
-        $("histSection").scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    });
-    return;
-  }
-
-  if (state.activeTab === "deadlines") {
-    let rows = ((state.productData && state.productData.deadlines) || []).filter((r) => {
-      if (state.dir !== "both" && r.direction !== state.dir) return false;
-      if (!state.includeBroker && r.constraint_kind === "broker_liquidation") return false;
-      if (r.cash_accounts_only && state.acct !== "cash") return false;
-      if (state.sourceFilter !== "all" && r.source !== state.sourceFilter) return false;
-      if (q && !`${r.contract_month} ${r.product} ${r.ibkr_trading_class} ${r.source} ${r.constraint_kind} ${r.deadline_local} ${r.description}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-    // Newest/active first
-    rows = rows.slice().sort((a, b) => (b.active - a.active) || b.contract_month.localeCompare(a.contract_month) || a.direction.localeCompare(b.direction));
-    $("cntDeadlines").textContent = `(${rows.length})`;
-    if (!rows.length) {
-      body.innerHTML = `<div class="empty-msg">当前筛选条件下无期限记录</div>`;
-      return;
-    }
-    const trs = rows.slice(0, 400).map((r) => {
-      const exitDay = subtractBusinessDays(r.deadline_local, state.bufferSessions);
-      const dirB = r.direction === "long" ? `<span class="badge b-blue">多头 Long</span>` : `<span class="badge b-green">空头 Short</span>`;
-      const kindB = r.constraint_kind === "broker_liquidation" ? `<span class="badge b-rose">IBKR 强平</span>` : `<span class="badge b-gray">交易所截止</span>`;
-      const srcB = r.source === "ibkr_physicaldelivery" ? `<span class="badge b-green">IBKR 实时</span>` :
-                   r.source === "exchange_rule" ? `<span class="badge b-blue">规则回补</span>` : `<span class="badge b-sky">HRD 现金</span>`;
-      const precB = r.time_precision === "minute" ? `<span class="badge b-green">分钟级</span>` : `<span class="badge b-amber">仅日期</span>`;
-      const prodCn = nameCnOf(r.product);
-      return `<tr>
-        <td class="mono" style="font-weight:700;">${esc(r.contract_month)} ${r.active ? '<span class="badge b-green">在市</span>' : ''}</td>
-        <td class="mono">${esc(r.exchange_dir)} / <strong>${esc(r.product)}</strong>${prodCn ? ` <span class="muted" style="font-family:var(--sans);">${esc(prodCn)}</span>` : ""}</td>
-        <td class="mono">${esc(r.ibkr_exchange)}:${esc(r.ibkr_trading_class)}</td>
-        <td>${dirB}</td>
-        <td>${kindB}</td>
-        <td class="mono" style="font-weight:600;">${esc(r.deadline_local)}</td>
-        <td class="mono muted">${esc(r.timezone || "—")}</td>
-        <td class="mono">${esc(r.deadline_utc || "—")}</td>
-        <td class="mono" style="font-weight:700; color:var(--warn);">${esc(exitDay)}</td>
-        <td>${precB}</td>
-        <td>${srcB}</td>
-        <td class="mono muted">${esc(r.liquid_time_limit || "—")}</td>
-      </tr>`;
-    }).join("");
-    body.innerHTML = `<table><thead><tr>
-      <th>合约月</th><th>LSEG 品种</th><th>IBKR 代码</th><th>方向</th><th>约束类型</th>
-      <th>当地截止时刻</th><th>时区</th><th>UTC 时刻</th><th>层 3 退出日 (-${state.bufferSessions}日)</th>
-      <th>精度</th><th>数据来源</th><th>IBKR 提前规则</th>
-    </tr></thead><tbody>${trs}</tbody></table>`;
-    return;
-  }
-
-  if (state.activeTab === "families") {
-    const fams = (state.overview.rule_families || []).filter((f) =>
-      !q || `${f.group} ${f.products.join(" ")} ${f.calendar} ${f.long_formula} ${f.short_formula} ${f.timezone}`.toLowerCase().includes(q)
-    );
-    const trs = fams.map((f) => `<tr>
-      <td style="font-weight:700;">${esc(f.group)}</td>
-      <td class="wrap mono" style="font-size:11.3px;">${esc(f.products.join(", "))}</td>
-      <td><span class="badge ${f.settlement === "实物交割" ? "b-amber" : "b-sky"}">${esc(f.settlement)}</span></td>
-      <td class="wrap">${esc(f.calendar)}</td>
-      <td class="wrap">${esc(f.long_formula)} <strong class="mono">${esc(f.long_time)}</strong></td>
-      <td class="wrap">${esc(f.short_formula)} <strong class="mono">${esc(f.short_time)}</strong></td>
-      <td class="mono">${esc(f.timezone)}</td>
-      <td><span class="badge b-green">${esc(f.verified)}</span></td>
-    </tr>`).join("");
-    body.innerHTML = `<table><thead><tr>
-      <th>规则组</th><th>覆盖品种</th><th>交割方式</th><th>营业日历</th>
-      <th>多头截止公式与时刻</th><th>空头截止公式与时刻</th><th>时区</th><th>校验门禁</th>
-    </tr></thead><tbody>${trs}</tbody></table>`;
-    return;
-  }
-
-  if (state.activeTab === "products") {
-    const prods = (state.overview.products || []).filter((p) => {
-      if (state.filterEx && p.exchange_dir !== state.filterEx) return false;
-      if (q && !`${p.exchange_dir} ${p.product} ${p.name_cn || ""} ${p.category || ""} ${p.ibkr_exchange} ${p.ibkr_trading_class} ${p.description} ${p.timezone}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-    $("cntProducts").textContent = `(${prods.length})`;
-    const trs = prods.map((p) => {
-      const sel = p.exchange_dir === state.selectedEx && p.product === state.selectedProd;
-      return `<tr class="clickable ${sel ? "selected" : ""}" data-ex="${esc(p.exchange_dir)}" data-prod="${esc(p.product)}">
-        <td class="mono">${esc(p.exchange_dir)}</td>
-        <td class="mono" style="font-weight:700;">${esc(p.product)} ${p.is_lseg ? "" : '<span class="badge b-gray">IBKR扩展</span>'}</td>
-        <td style="font-weight:600;">${p.name_cn ? esc(p.name_cn) : '<span class="muted">—</span>'}${p.category ? ` <span class="badge b-gray">${esc(p.category)}</span>` : ""}</td>
-        <td class="mono">${esc(p.ibkr_exchange)}:${esc(p.ibkr_trading_class)}</td>
-        <td class="wrap muted" style="font-size:11.5px;">${esc(p.description)}</td>
-        <td>
-          ${p.has_ibkr ? '<span class="badge b-green">IBKR实时</span> ' : ''}
-          ${p.has_rule ? '<span class="badge b-blue">规则回补</span> ' : ''}
-          ${p.has_hrd ? '<span class="badge b-sky">HRD现金</span>' : ''}
-        </td>
-        <td>${p.has_minute ? '<span class="badge b-green">分钟级</span>' : '<span class="badge b-amber">仅日期</span>'}</td>
-        <td class="num">${p.ibkr_active_contracts}</td>
-        <td class="num">${p.total_months}</td>
-        <td class="mono">${esc(p.min_month)} ~ ${esc(p.max_month)}</td>
-        <td class="mono muted">${esc(p.timezone || "—")}</td>
-      </tr>`;
-    }).join("");
-    body.innerHTML = `<table><thead><tr>
-      <th>交易所</th><th>品种</th><th>中文名 / 类别</th><th>IBKR 映射</th><th>英文描述</th><th>数据源覆盖</th>
-      <th>最高精度</th><th class="num">在市IBKR</th><th class="num">覆盖月数</th><th>时间范围</th><th>时区</th>
-    </tr></thead><tbody>${trs}</tbody></table>`;
-    body.querySelectorAll("tr.clickable").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        state.selectedEx = tr.dataset.ex;
-        state.selectedProd = tr.dataset.prod;
-        state.activeTab = "deadlines";
-        syncTabButtons();
-        populateSelectors();
-        loadSelectedProduct();
-      });
-    });
-    return;
-  }
-
-  if (state.activeTab === "sync") {
-    const runs = state.overview.sync_runs || [];
-    $("cntSync").textContent = `(${runs.length})`;
-    const trs = runs.map((r) => `<tr>
-      <td class="mono">#${r.run_id}</td>
-      <td class="mono">${fmtBeijing(r.fetched_utc)}</td>
-      <td class="mono">${esc(r.source_date_utc || "—")}</td>
-      <td class="num">${r.row_count}</td>
-      <td class="num">${r.exchange_count}</td>
-      <td class="num">${r.product_count}</td>
-      <td class="num">${r.inserted_or_changed}</td>
-      <td class="num">${r.unchanged}</td>
-      <td class="num">${r.deactivated}</td>
-      <td class="mono">${r.cross_check_checked} 核对 / <strong style="color:${r.cross_check_mismatches ? "var(--neg)" : "var(--pos)"}">${r.cross_check_mismatches} 差异</strong></td>
-      <td><span class="badge ${r.status === "ok" || r.status === "unchanged" ? "b-green" : "b-rose"}">${esc(r.status)}</span></td>
-      <td class="muted">${esc(r.notes || "—")}</td>
-    </tr>`).join("");
-    body.innerHTML = `<table><thead><tr>
-      <th>Run</th><th>拉取时间（北京）</th><th>IBKR 数据日期 (UTC)</th>
-      <th class="num">合约数</th><th class="num">交易所</th><th class="num">交易类</th>
-      <th class="num">新增/修订</th><th class="num">无变更</th><th class="num">下线</th>
-      <th>risk_days 对账</th><th>状态</th><th>备注</th>
-    </tr></thead><tbody>${trs}</tbody></table>`;
-  }
-}
-
-function syncTabButtons() {
-  document.querySelectorAll("#ledgerTabs .tab-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === state.activeTab);
-  });
+function trackEvents() {
+  const evs = (state.history && state.history.events) || [];
+  return evs.filter((e) => e.track === state.track);
 }
 
 // =========================================================================
-// Interactive CME Historical Roll Attribution Line Charts (Chart A + Chart B)
+// Sidebar (53 CME Products with Chinese names & 3-indicator badges)
 // =========================================================================
-function histTrackEvents() {
-  const all = (state.historyData && state.historyData.events) || [];
-  return all.filter((e) => e.track === state.histTrack);
-}
-
-function populateHistProdButtons() {
-  const avail = (state.historyData && state.historyData.available_products) || [];
-  const q = state.histProdQuery.trim().toLowerCase();
-  const filtered = avail.filter((p) => {
-    if (state.histExFilter !== "all" && exchangeOfProduct(p) !== state.histExFilter) return false;
+function renderSidebar() {
+  const list = state.metaList || [];
+  const q = state.sbQuery.trim().toLowerCase();
+  const v2Total = list.filter((m) => m.has_vol_l2).length;
+  const filtered = list.filter((m) => {
+    if (state.sbEx !== "all" && m.exchange !== state.sbEx) return false;
+    if (state.sbOnlyV2 && !m.has_vol_l2) return false;
     if (q) {
-      const hay = `${p} ${nameCnOf(p)} ${categoryOf(p)} ${exchangeOfProduct(p)}`.toLowerCase();
+      const hay = `${m.product} ${m.name_cn} ${m.category} ${m.exchange}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
-  const lbl = $("histProdLabel");
-  if (lbl) lbl.textContent = `已生成品种 (${filtered.length}/${avail.length})`;
-  const wrap = $("histProdGroup");
-  wrap.innerHTML = filtered.length
-    ? filtered.map((p) => {
-        const cn = shortNameCn(p);
-        const full = nameCnOf(p);
-        const cat = categoryOf(p);
-        const tip = full ? `${p} · ${full}${cat ? " [" + cat + "]" : ""}` : p;
-        return `<button data-p="${esc(p)}" title="${esc(tip)}" class="${p === state.histProd ? "active" : ""}">` +
-          `<span class="mono" style="font-weight:700;">${esc(p)}</span>` +
-          (cn ? `<span class="prod-cn">${esc(cn)}</span>` : "") +
-          `</button>`;
-      }).join("")
-    : `<span class="muted" style="padding:4px 8px; font-size:11.5px;">无匹配品种</span>`;
-  wrap.querySelectorAll("button").forEach((btn) => {
+
+  $("sbCount").textContent = `显示 ${filtered.length}/${list.length} · 三指标 ${v2Total}`;
+  const el = $("sbList");
+  if (!filtered.length) {
+    el.innerHTML = `<div class="empty-msg">无匹配品种</div>`;
+    return;
+  }
+  el.innerHTML = filtered.map((m) => {
+    const active = m.product === state.product;
+    const cn = m.name_cn || m.product;
+    return `<button class="sb-item ${active ? "active" : ""}" data-p="${esc(m.product)}" title="${esc(m.product)} · ${esc(cn)} (${esc(m.exchange.toUpperCase())})">
+      <span class="sb-item-l">
+        <span class="sb-code-row">
+          <span class="sb-code">${esc(m.product)}</span>
+          <span class="sb-ex">${esc(m.exchange)}</span>
+        </span>
+        <span class="sb-cn">${esc(shortCn(cn))}</span>
+      </span>
+      <span class="sb-tag ${m.has_vol_l2 ? "v2" : "oi"}">${m.has_vol_l2 ? "三指标" : "OI"}</span>
+    </button>`;
+  }).join("");
+
+  el.querySelectorAll(".sb-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const p = btn.dataset.p;
-      state.histProd = p;
-      state.histFocusEventIdx = -1;
-      const ex = exchangeOfProduct(p);
-      if (ex) {
-        state.filterEx = "";
-        state.selectedEx = ex;
-        state.selectedProd = p;
-        populateSelectors();
-        loadSelectedProduct();
-      } else {
-        loadHistory(p);
-      }
+      if (btn.dataset.p === state.product) return;
+      state.product = btn.dataset.p;
+      state.showAllRows = false;
+      loadProductHistory(state.product);
     });
   });
 }
 
-function syncHistZoomButtons() {
-  document.querySelectorAll("#histZoomGroup button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.z === state.histZoom)
-  );
-}
-
-function syncRollSelect() {
-  const evs = histTrackEvents();
-  const sel = $("selRollEvent");
-  if (!evs.length) {
-    sel.innerHTML = `<option value="-1">无换月事件</option>`;
-    state.histFocusEventIdx = -1;
+// =========================================================================
+// Dominant Contract Roll Sequence Chain (Newest First)
+// =========================================================================
+function renderSequenceChain() {
+  const wrap = $("chainWrap");
+  const evs = trackEvents();
+  const daily = (state.history && state.history.daily) || [];
+  if (!daily.length) {
+    wrap.innerHTML = `<span class="muted">暂无换月数据</span>`;
     return;
   }
-  if (state.histFocusEventIdx < 0 || state.histFocusEventIdx >= evs.length) {
-    // Default focus on the latest roll/flatten event (prefer non-reenter)
-    let idx = evs.length - 1;
-    while (idx > 0 && evs[idx].reason === "reenter") idx -= 1;
-    state.histFocusEventIdx = idx;
+  const latest = daily[daily.length - 1];
+  const curRic = state.track === "strategy_long" ? latest.l_ric
+               : state.track === "strategy_short" ? latest.s_ric
+               : latest.mkt_ric;
+
+  const recent = evs.slice(-10).reverse(); // newest first
+  let html = `<span class="cg-lbl" style="margin-right:4px;">最近换月顺序（新→旧）：</span>`;
+  html += `<span class="chain-contract latest">${esc(curRic || "空仓 FLAT")}</span>`;
+  for (const ev of recent) {
+    const em = evMeta(ev.reason);
+    const segKey = segmentKeyOf(ev.day);
+    const sc = ev.score != null ? ` ${ev.score.toFixed(2)}×` : "";
+    const lbl = `${ev.day.slice(2)} ${em.short}${ev.reason === "score" || ev.reason === "roll_market" ? sc : ""}`;
+    html += `<span class="muted">←</span>`;
+    html += `<button class="chain-step ${em.stepCls}" data-seg="${esc(segKey)}" title="${esc(ev.summary)}">${esc(lbl)}</button>`;
+    html += `<span class="muted">←</span>`;
+    html += `<span class="chain-contract">${esc(ev.from_ric || "FLAT")}</span>`;
   }
-  sel.innerHTML = evs.map((ev, i) => {
-    const tag = ev.reason === "flatten" ? "平仓" : ev.reason === "roll_deadline" ? "红线" : ev.reason === "reenter" ? "重入" : "Score";
-    return `<option value="${i}">${ev.day} · ${ev.from_ric}→${ev.to_ric || "FLAT"} [${tag}]</option>`;
-  }).join("");
-  sel.value = String(state.histFocusEventIdx);
-}
-
-function sliceHistoryWindow() {
-  const daily = (state.historyData && state.historyData.daily) || [];
-  if (!daily.length) return { slice: [], evsInSlice: [], focusEv: null };
-  const trackEvs = histTrackEvents();
-  let focusEv = (state.histFocusEventIdx >= 0 && state.histFocusEventIdx < trackEvs.length)
-    ? trackEvs[state.histFocusEventIdx] : null;
-
-  let startIdx = 0, endIdx = daily.length - 1;
-  if (state.histZoom === "roll20" && focusEv) {
-    const center = daily.findIndex((d) => d.day >= focusEv.day);
-    const c = center >= 0 ? center : daily.length - 1;
-    startIdx = Math.max(0, c - 20);
-    endIdx = Math.min(daily.length - 1, c + 20);
-  } else if (/^\d{4}$/.test(state.histZoom)) {
-    const yr = state.histZoom;
-    const i0 = daily.findIndex((d) => d.day.startsWith(yr));
-    let i1 = -1;
-    for (let i = daily.length - 1; i >= 0; i--) {
-      if (daily[i].day.startsWith(yr)) { i1 = i; break; }
-    }
-    if (i0 >= 0 && i1 >= i0) { startIdx = i0; endIdx = i1; }
+  if (evs.length > recent.length) {
+    html += `<span class="muted" style="font-size:11px; margin-left:4px;">… 共 ${evs.length} 次事件</span>`;
   }
-  const slice = daily.slice(startIdx, endIdx + 1);
-  const d0 = slice[0].day, d1 = slice[slice.length - 1].day;
-  const evsInSlice = trackEvs.filter((e) => e.day >= d0 && e.day <= d1);
-  return { slice, evsInSlice, focusEv };
+  wrap.innerHTML = html;
+
+  wrap.querySelectorAll(".chain-step").forEach((btn) => {
+    btn.addEventListener("click", () => scrollToSegment(btn.dataset.seg));
+  });
 }
 
-function fmtCompact(v) {
-  if (v == null) return "—";
-  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + "M";
-  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + "k";
-  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+function segmentKeyOf(day) {
+  const y = day.slice(0, 4);
+  if (state.wrapBy === "year") return y;
+  const m = parseInt(day.slice(5, 7), 10);
+  return m >= 7 ? `${y}-H2` : `${y}-H1`;
 }
 
-function renderHistoryCharts() {
-  const ratioWrap = $("histRatioWrap");
-  const absWrap = $("histAbsWrap");
-  const banner = $("histFocusBanner");
+function segmentTitleOf(key) {
+  if (key.endsWith("-H2")) return `${key.slice(0, 4)} 下半年`;
+  if (key.endsWith("-H1")) return `${key.slice(0, 4)} 上半年`;
+  return `${key} 年`;
+}
 
-  const pLabel = prodDisplay(state.histProd);
-  if (!state.historyData || !state.historyData.daily || !state.historyData.daily.length) {
-    $("histTitle").textContent = `${pLabel} 暂无历史逐日换月折线数据（当前已生成 CME 集团 53 品种）`;
-    $("histMetaPill").textContent = "请从上方 53 个 CME 品种选择";
-    banner.style.display = "none";
-    ratioWrap.innerHTML = `<div class="empty-msg">当前品种 ${esc(pLabel)} 尚未生成逐日历史，请点击上方 <strong>CME 集团 53 品种</strong>（如 TY / ES / GC / CL / C / S / NG）查看完整折线图。</div>`;
-    absWrap.innerHTML = "";
+function scrollToSegment(segKey) {
+  let el = document.getElementById("seg-" + segKey);
+  if (!el && !state.showAllRows) {
+    state.showAllRows = true;
+    renderWrappedCharts();
+    el = document.getElementById("seg-" + segKey);
+  }
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1400);
+}
+
+// =========================================================================
+// Wrapped Multi-Row Line Charts (Newest Segment at Top -> Oldest at Bottom)
+// =========================================================================
+function buildSegments(daily) {
+  const map = new Map();
+  for (const d of daily) {
+    const k = segmentKeyOf(d.day);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(d);
+  }
+  // Sort keys descending so most recent segment is Row 1!
+  return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+}
+
+function renderWrappedCharts() {
+  const stack = $("rowsStack");
+  const h = state.history;
+  const daily = (h && h.daily) || [];
+  if (!daily.length) {
+    stack.innerHTML = `<div class="empty-msg">当前品种暂无逐日历史数据</div>`;
     return;
   }
 
-  const { slice, evsInSlice, focusEv } = sliceHistoryWindow();
-  const trackLabel = state.histTrack === "strategy_long" ? "多头策略" : state.histTrack === "strategy_short" ? "空头策略" : "纯层1市场主力";
-  $("histTitle").textContent = `${pLabel} 历史换月驱动折线图（${slice[0].day} ~ ${slice[slice.length - 1].day} · ${trackLabel}）`;
-  $("histMetaPill").innerHTML = `<strong>${slice.length}</strong> 交易日 · 窗口内 <strong>${evsInSlice.length}</strong> 次事件 · 门槛 <strong>${state.threshold.toFixed(2)}×</strong>`;
+  const allEvs = trackEvents();
+  const segs = buildSegments(daily);
+  const initialLimit = state.wrapBy === "half" ? 4 : 3;
+  const visible = state.showAllRows ? segs : segs.slice(0, initialLimit);
 
-  if (state.histZoom === "roll20" && focusEv) {
-    banner.style.display = "block";
-    const col = focusEv.reason === "flatten" ? "var(--neg)" : focusEv.reason === "roll_deadline" ? "var(--warn)" : "var(--accent)";
-    banner.style.borderLeftColor = col;
-    banner.innerHTML = `<strong>聚焦事件：${esc(focusEv.day)}</strong> · <span class="mono">${esc(focusEv.from_ric)} → ${esc(focusEv.to_ric || "空仓 FLAT")}</span> · ${esc(focusEv.summary)}`;
-  } else {
-    banner.style.display = "none";
-  }
+  const trackName = state.track === "strategy_long" ? "多头策略"
+                  : state.track === "strategy_short" ? "空头策略" : "纯层1市场主力";
+  const modeName = state.mode === "ratio" ? "四线比值 (Score + OI/Vol/L2)"
+                 : state.mode === "oi" ? "旧 vs 候选合约持仓量 OI"
+                 : state.mode === "vol" ? "旧 vs 候选合约日成交量 Vol"
+                 : "旧 vs 候选合约 L2 前五档深度";
 
-  const W = 1380, padL = 62, padR = 24, padT = 26, padB = 28;
-  const H1 = 275, H2 = 205;
-  const plotW = W - padL - padR;
-  const n = slice.length;
-  const xOf = (i) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
-  const dayToIdx = new Map();
-  slice.forEach((d, i) => dayToIdx.set(d.day, i));
+  $("chartsCardTitle").textContent = `${h.product} · ${h.name_cn || ""} — ${modeName}（从最近分段换行）`;
+  $("chartsCardMeta").textContent = `${trackName} · 共 ${segs.length} 段 (${daily[0].day} ~ ${daily[daily.length - 1].day}) · ${allEvs.length} 次事件`;
 
-  // --- Chart A: Ratios & Combined Score (capped cleanly at 2.6x so crossover zone 0.2x..2.2x is crystal clear) ---
-  const yCap = 2.6;
-  const y1Of = (v) => {
-    const c = Math.max(0, Math.min(yCap, v));
-    return padT + (1 - c / yCap) * (H1 - padT - padB);
-  };
-
-  const buildPath = (getter) => {
-    let d = "", pen = false;
-    for (let i = 0; i < n; i++) {
-      const v = getter(slice[i]);
-      if (v == null || !Number.isFinite(v)) { pen = false; continue; }
-      const x = xOf(i).toFixed(1), y = y1Of(v).toFixed(1);
-      d += (pen ? "L" : "M") + x + "," + y + " ";
-      pen = true;
-    }
-    return d;
-  };
+  $("ratioCheckboxes").style.display = state.mode === "ratio" ? "inline-flex" : "none";
+  $("absLegend").style.display = state.mode === "ratio" ? "none" : "inline-flex";
 
   const showScore = $("chkScore").checked;
   const showOi = $("chkOi").checked;
   const showVol = $("chkVol").checked;
   const showDep = $("chkDep").checked;
 
-  let svg1 = `<svg id="svgRatio" viewBox="0 0 ${W} ${H1}" style="width:100%;height:auto;display:block;user-select:none;">`;
-  // Shaded flat intervals for strategy tracks
-  if (state.histTrack !== "market_v2") {
-    const ricKey = state.histTrack === "strategy_long" ? "l_ric" : "s_ric";
-    for (let i = 0; i < n; i++) {
-      if (!slice[i][ricKey]) {
-        const x0 = xOf(Math.max(0, i - 0.5));
-        const x1 = xOf(Math.min(n - 1, i + 0.5));
-        svg1 += `<rect x="${x0}" y="${padT}" width="${Math.max(3, x1 - x0)}" height="${H1 - padT - padB}" fill="rgba(185,28,28,0.10)"/>`;
+  let html = "";
+  visible.forEach(([segKey, rows], segIdx) => {
+    const d0 = rows[0].day, d1 = rows[rows.length - 1].day;
+    const evsInSeg = allEvs.filter((e) => e.day >= d0 && e.day <= d1);
+
+    const pills = evsInSeg.map((ev) => {
+      const em = evMeta(ev.reason);
+      return `<span class="badge ${em.badge}" title="${esc(ev.summary)}">${esc(ev.day.slice(5))} ${esc(em.short)}→${esc(ev.to_ric || "FLAT")}</span>`;
+    }).join("");
+
+    html += `<div class="chart-row" id="seg-${esc(segKey)}">
+      <div class="row-hdr">
+        <div class="row-period">
+          <span>${esc(segmentTitleOf(segKey))}</span>
+          <span class="sub-range">${esc(d0)} ~ ${esc(d1)} · ${rows.length} 交易日</span>
+        </div>
+        <div class="row-evs">${pills || '<span class="muted" style="font-size:11px;">本段无换月事件</span>'}</div>
+      </div>
+      <div class="row-svg-wrap" id="svgwrap-${segIdx}">
+        ${buildRowSvg(segIdx, rows, evsInSeg, { showScore, showOi, showVol, showDep })}
+      </div>
+    </div>`;
+  });
+
+  if (segs.length > visible.length) {
+    const rest = segs.length - visible.length;
+    html += `<div class="more-btn-wrap">
+      <button class="more-btn" id="btnShowMore" type="button">展开更早历史（还有 ${rest} 段，至 ${esc(daily[0].day.slice(0, 4))} 年）</button>
+    </div>`;
+  } else if (segs.length > initialLimit && state.showAllRows) {
+    html += `<div class="more-btn-wrap">
+      <button class="more-btn" id="btnCollapse" type="button">收起至最近 ${initialLimit} 段</button>
+    </div>`;
+  }
+
+  stack.innerHTML = html;
+
+  // Bind hover crosshairs for every visible row
+  visible.forEach(([, rows], segIdx) => {
+    const d0 = rows[0].day, d1 = rows[rows.length - 1].day;
+    const evsInSeg = allEvs.filter((e) => e.day >= d0 && e.day <= d1);
+    bindRowHover(segIdx, rows, evsInSeg);
+  });
+
+  const btnMore = $("btnShowMore");
+  if (btnMore) btnMore.addEventListener("click", () => { state.showAllRows = true; renderWrappedCharts(); });
+  const btnCol = $("btnCollapse");
+  if (btnCol) btnCol.addEventListener("click", () => { state.showAllRows = false; renderWrappedCharts(); });
+}
+
+function buildRowSvg(segIdx, rows, evsInSeg, vis) {
+  const W = 1220, H = 228;
+  const padL = 56, padR = 20, ribY = 8, ribH = 18, padT = 44, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = rows.length;
+  const xOf = (i) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const dayToIdx = new Map();
+  rows.forEach((d, i) => dayToIdx.set(d.day, i));
+
+  const ricKey = state.track === "strategy_long" ? "l_ric"
+               : state.track === "strategy_short" ? "s_ric" : "mkt_ric";
+  const dlKey = state.track === "strategy_short" ? "s_dl" : "l_dl";
+
+  let svg = `<svg id="rsvg-${segIdx}" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;user-select:none;">`;
+  svg += `<defs>
+    <pattern id="flatHatch-${segIdx}" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#dc2626" stroke-width="1.5" stroke-opacity="0.35"/>
+    </pattern>
+  </defs>`;
+
+  // 1. Dominant Contract Ribbon at top of row (shows exact holding sequence + FLAT gaps!)
+  const palette = ["#e0e7ff", "#dcfce7", "#fef3c7", "#f3e8ff", "#e0f2fe", "#fce7f3"];
+  const textPal = ["#1e40af", "#166534", "#92400e", "#5b21b6", "#075985", "#9d174d"];
+  let spans = [];
+  let cIdx = 0;
+  for (let i = 0; i < n; i++) {
+    const ric = rows[i][ricKey] || "";
+    if (!spans.length || spans[spans.length - 1].ric !== ric) {
+      spans.push({ ric, i0: i, i1: i, colorIdx: ric ? (cIdx++ % palette.length) : -1 });
+    } else {
+      spans[spans.length - 1].i1 = i;
+    }
+  }
+  svg += `<text x="${padL - 8}" y="${ribY + 12}" text-anchor="end" font-family="var(--sans)" font-size="10" fill="#6b7280" font-weight="600">持有主力</text>`;
+  for (const sp of spans) {
+    const x0 = sp.i0 === 0 ? padL : (xOf(sp.i0 - 1) + xOf(sp.i0)) / 2;
+    const x1 = sp.i1 === n - 1 ? W - padR : (xOf(sp.i1) + xOf(sp.i1 + 1)) / 2;
+    const bw = Math.max(2, x1 - x0);
+    if (!sp.ric) {
+      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="url(#flatHatch-${segIdx})" stroke="#fca5a5" stroke-width="0.8" rx="2"/>`;
+      svg += `<rect x="${x0}" y="${padT}" width="${bw}" height="${plotH}" fill="rgba(185,28,28,0.08)"/>`;
+      if (bw >= 34) {
+        svg += `<text x="${(x0 + x1) / 2}" y="${ribY + 12.5}" text-anchor="middle" font-family="var(--mono)" font-size="9.5" font-weight="700" fill="#b91c1c">FLAT</text>`;
+      }
+    } else {
+      svg += `<rect x="${x0}" y="${ribY}" width="${bw}" height="${ribH}" fill="${palette[sp.colorIdx]}" stroke="#cbd5e1" stroke-width="0.6" rx="2"/>`;
+      if (bw >= 44) {
+        svg += `<text x="${(x0 + x1) / 2}" y="${ribY + 12.5}" text-anchor="middle" font-family="var(--mono)" font-size="10" font-weight="700" fill="${textPal[sp.colorIdx]}">${esc(sp.ric)}</text>`;
       }
     }
   }
-  // Horizontal Y grid
-  for (const yt of [0, 0.5, 1.0, 1.5, 2.0, 2.5]) {
-    const y = y1Of(yt);
-    svg1 += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${yt === 1.0 ? "#cbd5e1" : "#eceff3"}" stroke-width="1" ${yt === 1.0 ? 'stroke-dasharray="3 3"' : ""}/>`;
-    svg1 += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="10.5" fill="#6b7280">${yt.toFixed(1)}×</text>`;
-  }
-  // 1.10x fixed threshold line
-  const yThr = y1Of(state.threshold);
-  svg1 += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#b91c1c" stroke-width="1.4" stroke-dasharray="5 3"/>`;
-  svg1 += `<text x="${W - padR - 4}" y="${yThr - 5}" text-anchor="end" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="#b91c1c">换月门槛 ${state.threshold.toFixed(2)}×</text>`;
 
-  // X ticks
-  const xStep = Math.max(1, Math.floor(n / 10));
-  for (let i = 0; i < n; i += xStep) {
-    const x = xOf(i);
-    svg1 += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H1 - padB}" stroke="#f3f4f6" stroke-width="1"/>`;
-    svg1 += `<text x="${x}" y="${H1 - 9}" text-anchor="middle" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${slice[i].day}</text>`;
-  }
-
-  // Event vertical lines + badges
-  const evColor = (r) => r === "flatten" ? "#b91c1c" : r === "roll_deadline" ? "#d97706" : r === "reenter" ? "#15803d" : "#1d4ed8";
-  const evTag = (r) => r === "flatten" ? "Flatten" : r === "roll_deadline" ? "红线" : r === "reenter" ? "重入" : "Score";
-  for (const ev of evsInSlice) {
-    const idx = dayToIdx.get(ev.day);
-    if (idx == null) continue;
-    const x = xOf(idx), col = evColor(ev.reason);
-    svg1 += `<line x1="${x}" y1="${padT - 2}" x2="${x}" y2="${H1 - padB}" stroke="${col}" stroke-width="${evsInSlice.length > 25 ? 1.1 : 1.7}" stroke-dasharray="${ev.reason === "reenter" ? "2 2" : "4 2"}" opacity="0.85"/>`;
-    if (evsInSlice.length <= 24) {
-      const lbl = `${evTag(ev.reason)}${ev.to_ric ? "→" + ev.to_ric : ""}`;
-      svg1 += `<text x="${x}" y="${padT - 7}" text-anchor="middle" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="${col}">${esc(lbl)}</text>`;
+  // 2. Y-axis scaling & grid
+  let yOf;
+  if (state.mode === "ratio") {
+    const yCap = 2.6;
+    yOf = (v) => padT + (1 - Math.max(0, Math.min(yCap, v)) / yCap) * plotH;
+    for (const yt of [0, 0.5, 1.0, 1.5, 2.0, 2.5]) {
+      const y = yOf(yt);
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${yt === 1.0 ? "#cbd5e1" : "#eceff3"}" stroke-width="1" ${yt === 1.0 ? 'stroke-dasharray="3 3"' : ""}/>`;
+      svg += `<text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#6b7280">${yt.toFixed(1)}×</text>`;
+    }
+    // 1.10x fixed threshold line
+    const yThr = yOf(1.10);
+    svg += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#b91c1c" stroke-width="1.25" stroke-dasharray="5 3"/>`;
+    svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#b91c1c">门槛 1.10×</text>`;
+  } else {
+    const fg = state.mode === "oi" ? (d) => d.from_oi : state.mode === "vol" ? (d) => d.from_vol : (d) => d.from_dep;
+    const cg = state.mode === "oi" ? (d) => d.cand_oi : state.mode === "vol" ? (d) => d.cand_vol : (d) => d.cand_dep;
+    let maxV = 0;
+    for (const d of rows) {
+      const a = fg(d), b = cg(d);
+      if (a != null && a > maxV) maxV = a;
+      if (b != null && b > maxV) maxV = b;
+    }
+    if (maxV <= 0) maxV = 1;
+    yOf = (v) => padT + (1 - Math.max(0, v) / (maxV * 1.08)) * plotH;
+    for (let k = 0; k <= 4; k++) {
+      const val = maxV * 1.08 * (k / 4);
+      const y = yOf(val);
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#eceff3" stroke-width="1"/>`;
+      svg += `<text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--mono)" font-size="10" fill="#6b7280">${fmtCompact(val)}</text>`;
     }
   }
 
-  // Polylines (Depth, Vol, OI, then Score on top!)
-  if (showDep) svg1 += `<path d="${buildPath((d) => d.r_dep)}" fill="none" stroke="#7c3aed" stroke-width="1.4" stroke-dasharray="4 2.5" opacity="0.9"/>`;
-  if (showVol) svg1 += `<path d="${buildPath((d) => d.r_vol)}" fill="none" stroke="#ea580c" stroke-width="1.5" opacity="0.9"/>`;
-  if (showOi) svg1 += `<path d="${buildPath((d) => d.r_oi)}" fill="none" stroke="#15803d" stroke-width="1.6" opacity="0.92"/>`;
-  if (showScore) svg1 += `<path d="${buildPath((d) => d.score)}" fill="none" stroke="#1d4ed8" stroke-width="2.2"/>`;
-
-  // Hover crosshair placeholder + transparent overlay
-  svg1 += `<line id="xhair1" x1="0" y1="${padT}" x2="0" y2="${H1 - padB}" stroke="#111827" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>`;
-  svg1 += `<rect id="ov1" x="${padL}" y="${padT}" width="${plotW}" height="${H1 - padT - padB}" fill="transparent" style="cursor:crosshair;"/>`;
-  svg1 += `</svg>`;
-  ratioWrap.innerHTML = svg1;
-
-  // --- Chart B: Old vs Candidate Contract Absolute Value Crossover ---
-  const mKey = state.histAbsMetric;
-  const absMeta = mKey === "oi"
-    ? { label: "持仓量 OI（手）", f: (d) => d.from_oi, c: (d) => d.cand_oi }
-    : mKey === "vol"
-    ? { label: "日成交量 Volume（手）", f: (d) => d.from_vol, c: (d) => d.cand_vol }
-    : { label: "L2 前五档深度 Depth（时间加权）", f: (d) => d.from_dep, c: (d) => d.cand_dep };
-  $("histAbsTitle").textContent = `${pLabel} · 旧合约 vs 候选新合约 · ${absMeta.label}`;
-
-  let maxAbs = 0;
-  for (const d of slice) {
-    const a = absMeta.f(d), b = absMeta.c(d);
-    if (a != null && a > maxAbs) maxAbs = a;
-    if (b != null && b > maxAbs) maxAbs = b;
+  // 3. X-axis monthly ticks
+  let lastMonth = "";
+  for (let i = 0; i < n; i++) {
+    const ym = rows[i].day.slice(0, 7);
+    if (ym !== lastMonth) {
+      lastMonth = ym;
+      const x = xOf(i);
+      svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="#f3f4f6" stroke-width="1"/>`;
+      svg += `<text x="${x}" y="${H - 8}" text-anchor="${i === 0 ? "start" : "middle"}" font-family="var(--mono)" font-size="10" fill="#6b7280">${ym}</text>`;
+    }
   }
-  if (maxAbs <= 0) maxAbs = 1;
-  const y2Of = (v) => padT + (1 - Math.max(0, v) / (maxAbs * 1.08)) * (H2 - padT - padB);
-  const buildPath2 = (getter) => {
+
+  // 4. Account Deadline Markers along bottom axis (shows exact deadline timing relative to roll/flatten!)
+  if (state.track !== "market_v2") {
+    const seenDl = new Set();
+    for (const d of rows) {
+      const dl = d[dlKey];
+      if (!dl || seenDl.has(dl)) continue;
+      if (dl >= rows[0].day && dl <= rows[n - 1].day) {
+        seenDl.add(dl);
+        let idx = rows.findIndex((r) => r.day >= dl);
+        if (idx >= 0) {
+          const x = xOf(idx);
+          const yBase = H - padB;
+          svg += `<line x1="${x}" y1="${yBase - 12}" x2="${x}" y2="${yBase}" stroke="#b91c1c" stroke-width="1.3" opacity="0.75"/>`;
+          svg += `<polygon points="${x},${yBase - 5} ${x - 3.8},${yBase + 1} ${x + 3.8},${yBase + 1}" fill="#b91c1c"/>`;
+        }
+      }
+    }
+  }
+
+  // 5. Rule Event Vertical Lines & Staggered Labels
+  let lastLblX = -999, stagger = 0;
+  for (const ev of evsInSeg) {
+    const idx = dayToIdx.get(ev.day);
+    if (idx == null) continue;
+    const x = xOf(idx);
+    const em = evMeta(ev.reason);
+    const dash = ev.reason === "flatten" ? "" : ev.reason === "reenter" ? 'stroke-dasharray="2 2"' : 'stroke-dasharray="4 2"';
+    svg += `<line x1="${x}" y1="${padT - 2}" x2="${x}" y2="${H - padB}" stroke="${em.col}" stroke-width="1.5" ${dash} opacity="0.88"/>`;
+    if (x - lastLblX < 88) stagger = (stagger + 1) % 2;
+    else stagger = 0;
+    lastLblX = x;
+    const ly = padT - (stagger === 0 ? 6 : 16);
+    const lbl = `${ev.day.slice(5)} ${em.short}${ev.to_ric ? "→" + ev.to_ric : ""}`;
+    const anchor = x > W - padR - 60 ? "end" : x < padL + 60 ? "start" : "middle";
+    svg += `<text x="${x}" y="${ly}" text-anchor="${anchor}" font-family="var(--mono)" font-size="9.5" font-weight="700" fill="${em.col}">${esc(lbl)}</text>`;
+  }
+
+  // 6. Data Polylines
+  const buildPath = (getter) => {
     let d = "", pen = false;
     for (let i = 0; i < n; i++) {
-      const v = getter(slice[i]);
+      const v = getter(rows[i]);
       if (v == null || !Number.isFinite(v)) { pen = false; continue; }
-      const x = xOf(i).toFixed(1), y = y2Of(v).toFixed(1);
-      d += (pen ? "L" : "M") + x + "," + y + " ";
+      d += (pen ? "L" : "M") + xOf(i).toFixed(1) + "," + yOf(v).toFixed(1) + " ";
       pen = true;
     }
     return d;
   };
 
-  let svg2 = `<svg id="svgAbs" viewBox="0 0 ${W} ${H2}" style="width:100%;height:auto;display:block;user-select:none;">`;
-  for (let k = 0; k <= 4; k++) {
-    const val = (maxAbs * 1.08) * (k / 4);
-    const y = y2Of(val);
-    svg2 += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#eceff3" stroke-width="1"/>`;
-    svg2 += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${fmtCompact(val)}</text>`;
+  if (state.mode === "ratio") {
+    if (vis.showDep) svg += `<path d="${buildPath((d) => d.r_dep)}" fill="none" stroke="#7c3aed" stroke-width="1.35" stroke-dasharray="4 2.5" opacity="0.9"/>`;
+    if (vis.showVol) svg += `<path d="${buildPath((d) => d.r_vol)}" fill="none" stroke="#ea580c" stroke-width="1.45" opacity="0.9"/>`;
+    if (vis.showOi) svg += `<path d="${buildPath((d) => d.r_oi)}" fill="none" stroke="#15803d" stroke-width="1.55" opacity="0.92"/>`;
+    if (vis.showScore) svg += `<path d="${buildPath((d) => d.score)}" fill="none" stroke="#1d4ed8" stroke-width="2.1"/>`;
+  } else {
+    const fg = state.mode === "oi" ? (d) => d.from_oi : state.mode === "vol" ? (d) => d.from_vol : (d) => d.from_dep;
+    const cg = state.mode === "oi" ? (d) => d.cand_oi : state.mode === "vol" ? (d) => d.cand_vol : (d) => d.cand_dep;
+    svg += `<path d="${buildPath(fg)}" fill="none" stroke="#1d4ed8" stroke-width="2"/>`;
+    svg += `<path d="${buildPath(cg)}" fill="none" stroke="#15803d" stroke-width="2"/>`;
   }
-  for (let i = 0; i < n; i += xStep) {
-    const x = xOf(i);
-    svg2 += `<text x="${x}" y="${H2 - 8}" text-anchor="middle" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${slice[i].day}</text>`;
-  }
-  for (const ev of evsInSlice) {
-    const idx = dayToIdx.get(ev.day);
-    if (idx == null) continue;
-    const x = xOf(idx), col = evColor(ev.reason);
-    svg2 += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H2 - padB}" stroke="${col}" stroke-width="1.3" stroke-dasharray="4 2" opacity="0.7"/>`;
-  }
-  svg2 += `<path d="${buildPath2(absMeta.f)}" fill="none" stroke="#1d4ed8" stroke-width="2"/>`;
-  svg2 += `<path d="${buildPath2(absMeta.c)}" fill="none" stroke="#15803d" stroke-width="2"/>`;
-  svg2 += `<line id="xhair2" x1="0" y1="${padT}" x2="0" y2="${H2 - padB}" stroke="#111827" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>`;
-  svg2 += `<rect id="ov2" x="${padL}" y="${padT}" width="${plotW}" height="${H2 - padT - padB}" fill="transparent" style="cursor:crosshair;"/>`;
-  svg2 += `</svg>`;
-  absWrap.innerHTML = svg2;
 
-  // Synchronized crosshair + rich tooltip across Chart A & Chart B
-  const onMove = (evt, svgEl) => {
+  // 7. Interactive Crosshair & Overlay
+  svg += `<line id="xh-${segIdx}" x1="0" y1="${ribY}" x2="0" y2="${H - padB}" stroke="#111827" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>`;
+  svg += `<rect id="ov-${segIdx}" x="${padL}" y="${ribY}" width="${plotW}" height="${H - ribY - padB}" fill="transparent" style="cursor:crosshair;"/>`;
+  svg += `</svg>`;
+  return svg;
+}
+
+function bindRowHover(segIdx, rows, evsInSeg) {
+  const svgEl = $("rsvg-" + segIdx);
+  const ov = $("ov-" + segIdx);
+  const xh = $("xh-" + segIdx);
+  if (!svgEl || !ov || !xh) return;
+  const W = 1220, padL = 56, padR = 20, plotW = W - padL - padR;
+  const n = rows.length;
+  const xOf = (i) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const h = state.history;
+  const title = `${h.product}${h.name_cn ? " · " + h.name_cn : ""}`;
+
+  ov.addEventListener("mousemove", (evt) => {
     const rect = svgEl.getBoundingClientRect();
     const svgX = ((evt.clientX - rect.left) / rect.width) * W;
     const ratio = Math.max(0, Math.min(1, (svgX - padL) / plotW));
     const idx = Math.round(ratio * (n - 1));
-    const d = slice[idx];
+    const d = rows[idx];
     if (!d) return;
     const x = xOf(idx);
-    const xh1 = $("xhair1"), xh2 = $("xhair2");
-    if (xh1) { xh1.setAttribute("x1", x); xh1.setAttribute("x2", x); xh1.style.display = "block"; }
-    if (xh2) { xh2.setAttribute("x1", x); xh2.setAttribute("x2", x); xh2.style.display = "block"; }
+    xh.setAttribute("x1", x);
+    xh.setAttribute("x2", x);
+    xh.style.display = "block";
 
-    const evHit = evsInSlice.find((e) => e.day === d.day);
-    const evLine = evHit ? `<br><strong style="color:#fbbf24;">★ 事件: ${esc(evHit.summary)}</strong>` : "";
-    const html =
-      `<strong>${d.day}</strong> · ${esc(pLabel)} (${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")})<br>` +
-      `层1主力: ${esc(d.mkt_ric || "—")} [${esc(d.mkt_reason)}] · Score=${d.score != null ? d.score.toFixed(3) : "—"}<br>` +
-      `OI比: ${d.r_oi != null ? d.r_oi.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
-      `量比: ${d.r_vol != null ? d.r_vol.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
-      `L2比: ${d.r_dep != null ? d.r_dep.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_dep)} → ${fmtCompact(d.cand_dep)})<br>` +
-      `多头: ${esc(d.l_ric || "FLAT")} [${esc(d.l_act)}] 红线 ${esc(d.l_dl || "—")}<br>` +
-      `空头: ${esc(d.s_ric || "FLAT")} [${esc(d.s_act)}] 红线 ${esc(d.s_dl || "—")}` +
+    const evHit = evsInSeg.find((e) => e.day === d.day);
+    const evLine = evHit ? `<br><strong style="color:#fbbf24;">★ ${esc(evMeta(evHit.reason).label)}: ${esc(evHit.summary)}</strong>` : "";
+    const tipHtml =
+      `<strong>${d.day}</strong> · ${esc(title)}<br>` +
+      `旧/候合约: ${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")} · 综合分 <strong>${d.score != null ? d.score.toFixed(3) : "—"}</strong><br>` +
+      `OI:  ${fmtR(d.r_oi)} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
+      `Vol: ${fmtR(d.r_vol)} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
+      `L2:  ${fmtR(d.r_dep)} (${fmtCompact(d.from_dep)} → ${fmtCompact(d.cand_dep)})<br>` +
+      `多头: ${esc(d.l_ric || "空仓 FLAT")} [${esc(d.l_act)}] 红线 ${esc(d.l_dl || "—")} / 退出 ${esc(d.l_exit || "—")}<br>` +
+      `空头: ${esc(d.s_ric || "空仓 FLAT")} [${esc(d.s_act)}] 红线 ${esc(d.s_dl || "—")} / 退出 ${esc(d.s_exit || "—")}` +
       evLine;
-    showTip(evt, html);
-  };
-  const onLeave = () => {
+    showTip(evt, tipHtml);
+  });
+
+  ov.addEventListener("mouseleave", () => {
     hideTip();
-    const xh1 = $("xhair1"), xh2 = $("xhair2");
-    if (xh1) xh1.style.display = "none";
-    if (xh2) xh2.style.display = "none";
-  };
-  const ov1 = $("ov1"), ov2 = $("ov2"), s1 = $("svgRatio"), s2 = $("svgAbs");
-  if (ov1 && s1) { ov1.addEventListener("mousemove", (e) => onMove(e, s1)); ov1.addEventListener("mouseleave", onLeave); }
-  if (ov2 && s2) { ov2.addEventListener("mousemove", (e) => onMove(e, s2)); ov2.addEventListener("mouseleave", onLeave); }
+    xh.style.display = "none";
+  });
 }
 
-async function loadHistory(product) {
-  try {
-    state.historyData = await fetchJson(`api/dashboard/roll-rules/history?product=${encodeURIComponent(product)}`);
-    populateHistProdButtons();
-    syncRollSelect();
-    renderHistoryCharts();
-    if (state.activeTab === "events") renderLedger();
-  } catch (e) {
-    $("histRatioWrap").innerHTML = `<div class="empty-msg" style="color:var(--neg)">历史折线加载失败：${esc(e.message)}</div>`;
+// =========================================================================
+// Chronological Roll Events Table (Newest First)
+// =========================================================================
+function renderEventsTable() {
+  const wrap = $("eventsTableWrap");
+  const evs = trackEvents();
+  const h = state.history || {};
+  $("eventsTableTitle").textContent =
+    `${h.product || ""} ${h.name_cn ? "· " + h.name_cn : ""} 主力换月顺序与触发依据（共 ${evs.length} 次，从最近倒序）`;
+
+  if (!evs.length) {
+    wrap.innerHTML = `<div class="empty-msg">当前轨道下暂无换月事件</div>`;
+    return;
   }
+
+  const rev = evs.map((ev, i) => ({ ev, seq: i + 1 })).reverse();
+  const trs = rev.map(({ ev, seq }) => {
+    const em = evMeta(ev.reason);
+    const segKey = segmentKeyOf(ev.day);
+    return `<tr class="clickable" data-seg="${esc(segKey)}">
+      <td class="num muted">#${seq}</td>
+      <td class="mono" style="font-weight:700;">${esc(ev.day)}</td>
+      <td class="mono">${esc(ev.from_ric || "FLAT")} → <strong>${esc(ev.to_ric || "空仓 FLAT")}</strong></td>
+      <td><span class="badge ${em.badge}">${esc(em.label)}</span></td>
+      <td class="num" style="font-weight:700; color:${ev.score != null && ev.score > 1.10 ? "var(--blue)" : "var(--ink-2)"};">${ev.score != null ? ev.score.toFixed(3) : "—"}</td>
+      <td class="num">${fmtR(ev.r_oi)} <span class="muted">(${fmtCompact(ev.from_oi)}→${fmtCompact(ev.to_oi)})</span></td>
+      <td class="num">${fmtR(ev.r_vol)} <span class="muted">(${fmtCompact(ev.from_vol)}→${fmtCompact(ev.to_vol)})</span></td>
+      <td class="num">${fmtR(ev.r_dep)} <span class="muted">(${fmtCompact(ev.from_dep)}→${fmtCompact(ev.to_dep)})</span></td>
+      <td class="mono">${esc(ev.deadline || "—")}${ev.days_before != null ? ` <span class="muted">(-${ev.days_before}d)</span>` : ""}</td>
+      <td class="wrap">${esc(ev.summary)}</td>
+    </tr>`;
+  }).join("");
+
+  wrap.innerHTML = `<table><thead><tr>
+    <th class="num">序号</th><th>生效日</th><th>合约切换</th><th>触发类型</th>
+    <th class="num">综合分</th><th class="num">持仓比 OI</th><th class="num">成交量比 Vol</th><th class="num">深度比 L2</th>
+    <th>红线日 (提前)</th><th>完整依据说明</th>
+  </tr></thead><tbody>${trs}</tbody></table>`;
+
+  wrap.querySelectorAll("tr.clickable").forEach((tr) => {
+    tr.addEventListener("click", () => scrollToSegment(tr.dataset.seg));
+  });
 }
 
-function renderAll() {
-  if (!state.overview) return;
-  renderKpis();
-  renderHistoryCharts();
-  renderTimeline();
-  renderCoverageChart();
-  renderFlowchart();
-  renderLedger();
+// =========================================================================
+// Render Product View
+// =========================================================================
+function renderProductView() {
+  const h = state.history;
+  if (!h) return;
+  $("prodCodeChip").textContent = h.product;
+  $("prodNameCn").textContent = h.name_cn || h.product;
+
+  const evs = trackEvents();
+  const flatCnt = evs.filter((e) => e.reason === "flatten").length;
+  const latestDay = h.daily && h.daily.length ? h.daily[h.daily.length - 1].day : "—";
+  $("prodBadges").innerHTML = [
+    h.exchange ? `<span class="badge b-gray">${esc(h.exchange.toUpperCase())}</span>` : "",
+    h.category ? `<span class="badge b-gray">${esc(h.category)}</span>` : "",
+    h.has_vol_l2 ? `<span class="badge b-green">完整三指标 OI×Vol×L2</span>` : `<span class="badge b-amber">当前 OI 口径（三指标回补中）</span>`,
+    `<span class="badge b-blue">${h.days} 交易日 · 最新 ${esc(latestDay)}</span>`,
+    flatCnt > 0 ? `<span class="badge b-red">触发平仓 ${flatCnt} 次</span>` : `<span class="badge b-green">0 次强制平仓</span>`,
+  ].join("");
+
+  renderSidebar();
+  renderSequenceChain();
+  renderWrappedCharts();
+  renderEventsTable();
 }
 
-async function loadSelectedProduct() {
-  const t0 = performance.now();
+async function loadProductHistory(product) {
   try {
-    const qs = `exchange=${encodeURIComponent(state.selectedEx)}&product=${encodeURIComponent(state.selectedProd)}`;
-    state.productData = await fetchJson(`api/dashboard/roll-rules/product?${qs}`);
-    const avail = (state.historyData && state.historyData.available_products) || [];
-    if (!state.historyData || avail.includes(state.selectedProd)) {
-      state.histProd = state.selectedProd;
-      state.histFocusEventIdx = -1;
-      await loadHistory(state.histProd);
+    const data = await fetchJson(`api/dashboard/roll-rules/history?product=${encodeURIComponent(product)}`);
+    state.history = data;
+    if (data.available_meta && data.available_meta.length) {
+      state.metaList = data.available_meta;
     }
-    $("loadTimeTag").textContent = `查询 ${(performance.now() - t0).toFixed(0)} ms`;
-    renderAll();
+    renderProductView();
   } catch (e) {
-    $("timelineWrap").innerHTML = `<div class="empty-msg" style="color:var(--neg)">加载失败：${esc(e.message)}</div>`;
+    $("rowsStack").innerHTML = `<div class="empty-msg" style="color:var(--red);">数据加载失败：${esc(e.message)}</div>`;
   }
 }
 
-async function loadOverview() {
-  const t0 = performance.now();
+// =========================================================================
+// View B: Dedicated Formula & Rules Documentation
+// =========================================================================
+async function loadOverviewForDocs() {
+  if (state.overview) return;
   try {
     state.overview = await fetchJson("api/dashboard/roll-rules/overview");
-    $("cntProducts").textContent = `(${state.overview.products.length})`;
-    $("cntSync").textContent = `(${state.overview.sync_runs.length})`;
-    populateSelectors();
-    await loadSelectedProduct();
-    $("loadTimeTag").textContent = `总览+明细 ${(performance.now() - t0).toFixed(0)} ms`;
+    renderRulesDoc();
   } catch (e) {
-    $("ledgerBody").innerHTML = `<div class="empty-msg" style="color:var(--neg)">无法连接后端 API：${esc(e.message)}</div>`;
+    $("docFamiliesWrap").innerHTML = `<div class="empty-msg" style="color:var(--red);">加载规则数据失败：${esc(e.message)}</div>`;
   }
 }
 
-// Wire controls
-function bindBtnGroup(id, onPick) {
+function renderRulesDoc() {
+  const ov = state.overview;
+  if (!ov) return;
+  const t = ov.totals;
+  const totalRows = (ov.source_summary || []).reduce((a, b) => a + b.rows, 0);
+  const ib = ov.ibkr_state || {};
+
+  $("docCovBadge").textContent = `${t.lseg_covered}/${t.lseg_universe} LSEG 品种 · ${fmtN(totalRows)} 条期限`;
+  $("docKpis").innerHTML = `
+    <div class="doc-kpi"><div class="k">LSEG 期限覆盖</div><div class="v">${t.lseg_covered} / ${t.lseg_universe}</div><div class="s">另含 +${t.ibkr_extra_products} 个 IBKR 扩展类</div></div>
+    <div class="doc-kpi"><div class="k">硬门禁实物品种公式</div><div class="v">${t.physical_rules_approved} / ${t.physical_rules_total}</div><div class="s">${t.ibkr_verified_contracts} IBKR + ${t.risk_days_verified_rows} 历史 0 差异</div></div>
+    <div class="doc-kpi"><div class="k">IBKR 每日实时同步</div><div class="v">${ib.row_count || 771} 合约</div><div class="s">${ib.exchange_count || 19} 家交易所 (${esc((ib.source_date_utc || "").slice(0, 10))})</div></div>
+    <div class="doc-kpi"><div class="k">统一期限表总记录</div><div class="v">${fmtN(totalRows)}</div><div class="s">market_metadata.cme_roll.contract_deadlines</div></div>
+  `;
+
+  const fams = ov.rule_families || [];
+  $("docFamiliesWrap").innerHTML = `<table><thead><tr>
+    <th>规则组</th><th>覆盖品种</th><th>交割</th><th>营业日历</th>
+    <th>多头截止公式与时刻</th><th>空头截止公式与时刻</th><th>时区</th><th>校验门禁</th>
+  </tr></thead><tbody>${fams.map((f) => `<tr>
+    <td style="font-weight:700;">${esc(f.group)}</td>
+    <td class="wrap mono" style="font-size:11.2px;">${esc(f.products.join(", "))}</td>
+    <td><span class="badge ${f.settlement === "实物交割" ? "b-amber" : "b-blue"}">${esc(f.settlement)}</span></td>
+    <td class="wrap">${esc(f.calendar)}</td>
+    <td class="wrap">${esc(f.long_formula)} <strong class="mono">${esc(f.long_time)}</strong></td>
+    <td class="wrap">${esc(f.short_formula)} <strong class="mono">${esc(f.short_time)}</strong></td>
+    <td class="mono">${esc(f.timezone)}</td>
+    <td><span class="badge b-green">${esc(f.verified)}</span></td>
+  </tr>`).join("")}</tbody></table>`;
+
+  const prods = (ov.products || []).filter((p) => p.is_lseg);
+  const sel = $("docProdSelect");
+  sel.innerHTML = prods.map((p) =>
+    `<option value="${esc(p.exchange_dir)}|${esc(p.product)}">${esc(p.exchange_dir)} / ${esc(p.product)}${p.name_cn ? " · " + esc(p.name_cn) : ""}</option>`
+  ).join("");
+  const curOpt = Array.from(sel.options).find((o) => o.value.endsWith("|" + state.product));
+  if (curOpt) sel.value = curOpt.value;
+  loadDocDeadlines();
+
+  const runs = ov.sync_runs || [];
+  $("docSyncWrap").innerHTML = `<table><thead><tr>
+    <th>Run</th><th>拉取时间 (UTC)</th><th>IBKR 数据日期</th><th class="num">合约数</th>
+    <th class="num">新增/修订</th><th class="num">无变更</th><th>对账校验</th><th>状态</th>
+  </tr></thead><tbody>${runs.map((r) => `<tr>
+    <td class="mono">#${r.run_id}</td>
+    <td class="mono">${esc(r.fetched_utc)}</td>
+    <td class="mono">${esc(r.source_date_utc || "—")}</td>
+    <td class="num">${r.row_count}</td>
+    <td class="num">${r.inserted_or_changed}</td>
+    <td class="num">${r.unchanged}</td>
+    <td class="mono">${r.cross_check_checked} 核对 / <strong style="color:${r.cross_check_mismatches ? "var(--red)" : "var(--green)"}">${r.cross_check_mismatches} 差异</strong></td>
+    <td><span class="badge ${r.status === "ok" || r.status === "unchanged" ? "b-green" : "b-red"}">${esc(r.status)}</span></td>
+  </tr>`).join("")}</tbody></table>`;
+}
+
+async function loadDocDeadlines() {
+  const val = $("docProdSelect").value;
+  if (!val) return;
+  const [ex, prod] = val.split("|");
+  try {
+    const j = await fetchJson(`api/dashboard/roll-rules/product?exchange=${encodeURIComponent(ex)}&product=${encodeURIComponent(prod)}`);
+    const rows = (j.deadlines || []).slice().sort((a, b) => (b.active - a.active) || b.contract_month.localeCompare(a.contract_month) || a.direction.localeCompare(b.direction));
+    if (!rows.length) {
+      $("docDeadlinesWrap").innerHTML = `<div class="empty-msg">该品种暂无期限记录</div>`;
+      return;
+    }
+    $("docDeadlinesWrap").innerHTML = `<table><thead><tr>
+      <th>合约月</th><th>方向</th><th>约束类型</th><th>当地截止时刻</th><th>时区</th>
+      <th>UTC 时刻</th><th>精度</th><th>来源</th><th>IBKR 提前规则</th>
+    </tr></thead><tbody>${rows.slice(0, 120).map((r) => `<tr>
+      <td class="mono" style="font-weight:700;">${esc(r.contract_month)} ${r.active ? '<span class="badge b-green">在市</span>' : ""}</td>
+      <td>${r.direction === "long" ? '<span class="badge b-blue">多头</span>' : '<span class="badge b-green">空头</span>'}</td>
+      <td>${r.constraint_kind === "broker_liquidation" ? '<span class="badge b-red">IBKR 强平</span>' : '<span class="badge b-gray">交易所截止</span>'}</td>
+      <td class="mono" style="font-weight:600;">${esc(r.deadline_local)}</td>
+      <td class="mono muted">${esc(r.timezone || "—")}</td>
+      <td class="mono">${esc(r.deadline_utc || "—")}</td>
+      <td><span class="badge ${r.time_precision === "minute" ? "b-green" : "b-amber"}">${r.time_precision === "minute" ? "分钟级" : "仅日期"}</span></td>
+      <td><span class="badge ${r.source === "ibkr_physicaldelivery" ? "b-green" : r.source === "exchange_rule" ? "b-blue" : "b-gray"}">${esc(r.source)}</span></td>
+      <td class="mono muted">${esc(r.liquid_time_limit || "—")}</td>
+    </tr>`).join("")}</tbody></table>`;
+  } catch (e) {
+    $("docDeadlinesWrap").innerHTML = `<div class="empty-msg" style="color:var(--red);">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+// =========================================================================
+// Event Wiring
+// =========================================================================
+function bindSeg(id, onPick) {
   const el = $(id);
   el.querySelectorAll("button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1831,114 +1262,46 @@ function bindBtnGroup(id, onPick) {
   });
 }
 
-$("selExchange").addEventListener("change", (e) => {
-  state.filterEx = e.target.value;
-  populateSelectors();
-  loadSelectedProduct();
+bindSeg("mainTabs", (btn) => {
+  state.view = btn.dataset.view;
+  $("viewCharts").style.display = state.view === "charts" ? "grid" : "none";
+  $("viewRules").style.display = state.view === "rules" ? "flex" : "none";
+  if (state.view === "rules") loadOverviewForDocs();
 });
 
-$("selProduct").addEventListener("change", (e) => {
-  const [ex, prod] = e.target.value.split("|");
-  state.selectedEx = ex;
-  state.selectedProd = prod;
-  document.querySelectorAll("#presetGroup button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.ex === ex && b.dataset.prod === prod)
-  );
-  loadSelectedProduct();
-});
+bindSeg("sbExPills", (btn) => { state.sbEx = btn.dataset.ex; renderSidebar(); });
+$("sbSearch").addEventListener("input", (e) => { state.sbQuery = e.target.value; renderSidebar(); });
+$("sbOnlyV2").addEventListener("change", (e) => { state.sbOnlyV2 = e.target.checked; renderSidebar(); });
 
-bindBtnGroup("presetGroup", (btn) => {
-  state.filterEx = "";
-  state.selectedEx = btn.dataset.ex;
-  state.selectedProd = btn.dataset.prod;
-  populateSelectors();
-  loadSelectedProduct();
+bindSeg("trackSeg", (btn) => {
+  state.track = btn.dataset.t;
+  renderProductView();
 });
-
-bindBtnGroup("l1ThreshGroup", (btn) => {
-  state.threshold = parseFloat(btn.dataset.v);
-  renderHistoryCharts();
-  renderFlowchart();
+bindSeg("wrapSeg", (btn) => {
+  state.wrapBy = btn.dataset.w;
+  state.showAllRows = false;
+  renderSequenceChain();
+  renderWrappedCharts();
+  renderEventsTable();
 });
-["simOi", "simVol", "simDepth"].forEach((id) => $(id).addEventListener("input", renderFlowchart));
-
-bindBtnGroup("histExGroup", (btn) => {
-  state.histExFilter = btn.dataset.ex;
-  populateHistProdButtons();
-});
-$("histProdSearch").addEventListener("input", (e) => {
-  state.histProdQuery = e.target.value;
-  populateHistProdButtons();
-});
-bindBtnGroup("histZoomGroup", (btn) => {
-  state.histZoom = btn.dataset.z;
-  renderHistoryCharts();
-});
-bindBtnGroup("histTrackGroup", (btn) => {
-  state.histTrack = btn.dataset.t;
-  state.histFocusEventIdx = -1;
-  syncRollSelect();
-  renderHistoryCharts();
-  if (state.activeTab === "events") renderLedger();
-});
-bindBtnGroup("histAbsGroup", (btn) => {
-  state.histAbsMetric = btn.dataset.m;
-  renderHistoryCharts();
+bindSeg("modeSeg", (btn) => {
+  state.mode = btn.dataset.m;
+  renderWrappedCharts();
 });
 ["chkScore", "chkOi", "chkVol", "chkDep"].forEach((id) =>
-  $(id).addEventListener("change", renderHistoryCharts)
+  $(id).addEventListener("change", renderWrappedCharts)
 );
-$("selRollEvent").addEventListener("change", (e) => {
-  state.histFocusEventIdx = parseInt(e.target.value, 10);
-  state.histZoom = "roll20";
-  syncHistZoomButtons();
-  renderHistoryCharts();
-  if (state.activeTab === "events") renderLedger();
-});
-$("btnPrevRoll").addEventListener("click", () => {
-  const evs = histTrackEvents();
-  if (!evs.length) return;
-  state.histFocusEventIdx = Math.max(0, state.histFocusEventIdx - 1);
-  state.histZoom = "roll20";
-  syncHistZoomButtons();
-  syncRollSelect();
-  renderHistoryCharts();
-  if (state.activeTab === "events") renderLedger();
-});
-$("btnNextRoll").addEventListener("click", () => {
-  const evs = histTrackEvents();
-  if (!evs.length) return;
-  state.histFocusEventIdx = Math.min(evs.length - 1, state.histFocusEventIdx + 1);
-  state.histZoom = "roll20";
-  syncHistZoomButtons();
-  syncRollSelect();
-  renderHistoryCharts();
-  if (state.activeTab === "events") renderLedger();
+$("docProdSelect").addEventListener("change", loadDocDeadlines);
+$("btnReload").addEventListener("click", () => {
+  loadProductHistory(state.product);
+  if (state.view === "rules") {
+    state.overview = null;
+    loadOverviewForDocs();
+  }
 });
 
-bindBtnGroup("l2DirGroup", (btn) => { state.dir = btn.dataset.v; renderAll(); });
-bindBtnGroup("l2BrokerGroup", (btn) => { state.includeBroker = btn.dataset.v === "1"; renderAll(); });
-bindBtnGroup("l2AcctGroup", (btn) => { state.acct = btn.dataset.v; renderAll(); });
-bindBtnGroup("l2SrcGroup", (btn) => { state.sourceFilter = btn.dataset.v; renderAll(); });
-bindBtnGroup("l3BufGroup", (btn) => { state.bufferSessions = parseInt(btn.dataset.v, 10); renderAll(); });
-bindBtnGroup("l3ScenarioGroup", (btn) => { state.scenario = btn.dataset.v; renderFlowchart(); });
-
-document.querySelectorAll("#ledgerTabs .tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.activeTab = btn.dataset.tab;
-    syncTabButtons();
-    renderLedger();
-  });
-});
-
-$("tableFilter").addEventListener("input", (e) => {
-  state.searchText = e.target.value;
-  renderLedger();
-});
-
-$("btnReload").addEventListener("click", loadOverview);
-
-loadOverview();
+// Boot directly on the clean wrapped chart view!
+loadProductHistory(state.product);
 </script>
 </body>
 </html>
