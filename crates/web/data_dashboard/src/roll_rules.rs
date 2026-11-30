@@ -3,10 +3,10 @@
 //!
 //! Strictly read-only: queries `market_metadata.cme_roll` via `sources::psql`
 //! (`default_transaction_read_only=on`) and reads IBKR `state.json`.
-use crate::{sources, AppState};
+use crate::{search::Market, sources, AppState};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Validates an identifier used in read-only SQL filters (ASCII letters, digits, `_`, `.`, `-`).
 fn valid_ident(s: &str) -> bool {
@@ -19,6 +19,39 @@ fn valid_ident(s: &str) -> bool {
 /// Parses PostgreSQL boolean text representations (`t`/`f` or `true`/`false`).
 fn pg_bool(s: &str) -> bool {
     matches!(s.trim(), "t" | "true" | "TRUE" | "1")
+}
+
+/// Looks up `(name_cn, category)` maps for LSEG and IB products from the in-memory dashboard index.
+/// Returns `(lseg_map, ib_map, index_ready)`.
+async fn product_name_maps(
+    st: &AppState,
+) -> (
+    HashMap<String, (String, String)>,
+    HashMap<String, (String, String)>,
+    bool,
+) {
+    let guard = st.index.read().await;
+    let Some(ix) = guard.as_ref() else {
+        return (HashMap::new(), HashMap::new(), false);
+    };
+    let mut lseg = HashMap::new();
+    let mut ib = HashMap::new();
+    for p in &ix.products {
+        let Some(cn) = p.name_cn.as_ref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let cat = p.category.clone().unwrap_or_default();
+        match p.market {
+            Market::Lseg => {
+                lseg.insert(p.code.clone(), (cn.clone(), cat));
+            }
+            Market::Ib => {
+                ib.insert(p.code.clone(), (cn.clone(), cat));
+            }
+            Market::Cn => {}
+        }
+    }
+    (lseg, ib, true)
 }
 
 /// Overview payload for `/roll-rules`:
@@ -97,6 +130,8 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
     .await
     .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
 
+    let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
+
     let mut by_exchange: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
     let mut products = Vec::with_capacity(prod_rows.len());
     let mut lseg_covered = 0usize;
@@ -111,6 +146,20 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
         let has_rule = pg_bool(&r[8]);
         let has_hrd = pg_bool(&r[9]);
         let has_minute = pg_bool(&r[10]);
+        let (name_cn, category) = if is_lseg {
+            lseg_names
+                .get(&r[1])
+                .or_else(|| ib_names.get(&r[4]))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            ib_names
+                .get(&r[4])
+                .or_else(|| ib_names.get(&r[1]))
+                .or_else(|| lseg_names.get(&r[1]))
+                .cloned()
+                .unwrap_or_default()
+        };
         if is_lseg {
             lseg_covered += 1;
             let e = by_exchange.entry(r[0].clone()).or_default();
@@ -130,6 +179,8 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
         products.push(json!({
             "exchange_dir": r[0],
             "product": r[1],
+            "name_cn": name_cn,
+            "category": category,
             "is_lseg": is_lseg,
             "ibkr_exchange": r[3],
             "ibkr_trading_class": r[4],
@@ -214,10 +265,12 @@ pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
         "rule_families": rule_families_json(),
     });
 
-    st.drill_cache
-        .lock()
-        .unwrap()
-        .put(cache_key, payload.clone());
+    if names_ready {
+        st.drill_cache
+            .lock()
+            .unwrap()
+            .put(cache_key, payload.clone());
+    }
     Ok(payload)
 }
 
@@ -298,17 +351,28 @@ pub async fn product_detail(
         })
         .collect();
 
+    let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
+    let (name_cn, category) = lseg_names
+        .get(prod)
+        .or_else(|| ib_names.get(prod))
+        .cloned()
+        .unwrap_or_default();
+
     let payload = json!({
         "exchange": ex_clean,
         "product": prod,
+        "name_cn": name_cn,
+        "category": category,
         "count": deadlines.len(),
         "deadlines": deadlines,
     });
 
-    st.drill_cache
-        .lock()
-        .unwrap()
-        .put(cache_key, payload.clone());
+    if names_ready {
+        st.drill_cache
+            .lock()
+            .unwrap()
+            .put(cache_key, payload.clone());
+    }
     Ok(payload)
 }
 
@@ -452,17 +516,40 @@ pub async fn roll_history(st: &AppState, product: &str) -> Result<Value, (Status
         })
         .collect();
 
+    let (lseg_names, ib_names, names_ready) = product_name_maps(st).await;
+    let (name_cn, category) = lseg_names
+        .get(&prod)
+        .or_else(|| ib_names.get(&prod))
+        .cloned()
+        .unwrap_or_default();
+    let product_names: BTreeMap<String, Value> = available_products
+        .iter()
+        .map(|p| {
+            let (cn, cat) = lseg_names
+                .get(p)
+                .or_else(|| ib_names.get(p))
+                .cloned()
+                .unwrap_or_default();
+            (p.clone(), json!({ "name_cn": cn, "category": cat }))
+        })
+        .collect();
+
     let payload = json!({
         "product": prod,
+        "name_cn": name_cn,
+        "category": category,
         "available_products": available_products,
+        "product_names": product_names,
         "days": daily.len(),
         "daily": daily,
         "events": events,
     });
-    st.drill_cache
-        .lock()
-        .unwrap()
-        .put(cache_key, payload.clone());
+    if names_ready {
+        st.drill_cache
+            .lock()
+            .unwrap()
+            .put(cache_key, payload.clone());
+    }
     Ok(payload)
 }
 

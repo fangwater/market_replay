@@ -179,6 +179,16 @@ select:focus, input:focus { border-color: var(--accent); }
   background: var(--surface); border-color: var(--border-strong); color: var(--ink);
   box-shadow: 0 1px 1px rgba(0,0,0,0.04);
 }
+#histProdGroup button {
+  padding: 3px 7px; font-size: 11.4px;
+  display: inline-flex; align-items: baseline; gap: 4px;
+}
+#histProdGroup .prod-cn {
+  font-weight: 500; color: var(--ink-3); font-size: 11px;
+}
+#histProdGroup button.active .prod-cn {
+  color: var(--accent); font-weight: 600;
+}
 .action-btn {
   height: 28px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 4px;
   background: var(--surface); color: var(--ink-2); font-size: 11.8px; font-weight: 600;
@@ -552,10 +562,14 @@ tbody tr.selected { background: var(--accent-soft); }
             <button data-ex="nymex">NYMEX</button>
           </div>
         </div>
-        <div class="ctrl-group" style="flex:1; min-width:260px;">
-          <label class="cg-label" id="histProdLabel">已生成品种</label>
-          <div class="btn-group" id="histProdGroup" style="max-width:100%;"></div>
+        <div class="ctrl-group">
+          <label class="cg-label">筛选品种</label>
+          <input type="text" id="histProdSearch" placeholder="代码或中文名，如 黄金 / 原油 / 玉米 / 美债…" style="width:240px; height:26px;" />
         </div>
+        <span class="cg-label" id="histProdLabel">已生成品种</span>
+      </div>
+      <div class="ctrl-row">
+        <div class="btn-group" id="histProdGroup" style="max-width:100%;"></div>
       </div>
       <div class="ctrl-row">
         <div class="ctrl-group">
@@ -676,7 +690,7 @@ tbody tr.selected { background: var(--accent-soft); }
         <button class="tab-btn" data-tab="sync">IBKR 每日同步审计日志 <span id="cntSync" class="mono"></span></button>
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
-        <input type="text" id="tableFilter" placeholder="搜索合约月 / 品种 / 交易所 / 公式…" style="width:230px;" />
+        <input type="text" id="tableFilter" placeholder="搜索中文名 / 品种代码 / 合约月 / 交易所…" style="width:250px;" />
       </div>
     </div>
     <div class="table-wrap" id="ledgerBody">
@@ -699,6 +713,7 @@ const state = {
   productData: null,
   historyData: null,
   histExFilter: "all",
+  histProdQuery: "",
   histProd: "TY",
   histZoom: "roll20",         // roll20 | 2026..2020 | all
   histTrack: "strategy_long", // strategy_long | strategy_short | market_v2
@@ -724,6 +739,47 @@ function exchangeOfProduct(prod) {
     if (hit) return hit.exchange_dir;
   }
   return "";
+}
+
+function nameCnOf(prod) {
+  if (!prod) return "";
+  const pm = state.historyData && state.historyData.product_names && state.historyData.product_names[prod];
+  if (pm && pm.name_cn) return pm.name_cn;
+  if (state.overview && state.overview.products) {
+    const hit = state.overview.products.find((p) => p.product === prod && p.name_cn);
+    if (hit) return hit.name_cn;
+  }
+  if (state.productData && state.productData.product === prod && state.productData.name_cn) {
+    return state.productData.name_cn;
+  }
+  return "";
+}
+
+function categoryOf(prod) {
+  if (!prod) return "";
+  const pm = state.historyData && state.historyData.product_names && state.historyData.product_names[prod];
+  if (pm && pm.category) return pm.category;
+  if (state.overview && state.overview.products) {
+    const hit = state.overview.products.find((p) => p.product === prod && p.category);
+    if (hit) return hit.category;
+  }
+  if (state.productData && state.productData.product === prod && state.productData.category) {
+    return state.productData.category;
+  }
+  return "";
+}
+
+function shortNameCn(prod) {
+  let s = nameCnOf(prod);
+  if (!s) return "";
+  s = s.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/期货$/, "").trim();
+  if (s.length > 10) s = s.slice(0, 10) + "…";
+  return s;
+}
+
+function prodDisplay(prod) {
+  const cn = nameCnOf(prod);
+  return cn ? `${prod} · ${cn}` : prod;
 }
 
 const API_BASE = (() => {
@@ -827,7 +883,8 @@ function populateSelectors() {
   selProd.innerHTML = filtered.map((p) => {
     const tag = p.has_ibkr && p.has_rule ? "★" : p.has_ibkr ? "●" : "○";
     const key = `${p.exchange_dir}|${p.product}`;
-    return `<option value="${esc(key)}">${tag} ${esc(p.exchange_dir)} / ${esc(p.product)} — ${esc(p.description.slice(0, 26))}</option>`;
+    const label = p.name_cn ? p.name_cn : p.description.slice(0, 26);
+    return `<option value="${esc(key)}">${tag} ${esc(p.exchange_dir)} / ${esc(p.product)} — ${esc(label)}</option>`;
   }).join("");
 
   const curKey = `${state.selectedEx}|${state.selectedProd}`;
@@ -868,7 +925,7 @@ function renderKpis() {
   const byM = groupByMonth(rows);
   // Pick earliest active IBKR month, else latest month
   let focus = byM.find(([, rs]) => rs.some((r) => r.active)) || byM[byM.length - 1];
-  $("kpiSelTitle").textContent = `${state.selectedProd} · 代表合约退出日 (缓冲 ${state.bufferSessions} 日)`;
+  $("kpiSelTitle").textContent = `${prodDisplay(state.selectedProd)} · 代表合约退出日 (缓冲 ${state.bufferSessions} 日)`;
   if (!focus) {
     $("kpiSelExit").textContent = "无数据";
     $("kpiSelExitSub").textContent = "BlockedMissingDeadline";
@@ -903,7 +960,7 @@ function renderKpis() {
     : (spread === 0 ? "多空同一截止日（交割月前终止/现金）" : "历史交易所规则口径");
 
   $("activeRulePill").innerHTML =
-    `<strong>${esc(state.selectedEx)} / ${esc(state.selectedProd)}</strong> · 共 ${byM.length} 个合约月 · ${rows.length} 条约束记录`;
+    `<strong>${esc(state.selectedEx)} / ${esc(prodDisplay(state.selectedProd))}</strong> · 共 ${byM.length} 个合约月 · ${rows.length} 条约束记录`;
   $("legBuf").textContent = String(state.bufferSessions);
 }
 
@@ -923,7 +980,7 @@ function hideTip() { $("svgTip").style.display = "none"; }
 function renderTimeline() {
   const wrap = $("timelineWrap");
   const rows = (state.productData && state.productData.deadlines) || [];
-  $("timelineTitle").textContent = `${state.selectedProd}（${state.selectedEx}）合约多空截止与策略退出时间轴`;
+  $("timelineTitle").textContent = `${prodDisplay(state.selectedProd)}（${state.selectedEx}）合约多空截止与策略退出时间轴`;
   if (!rows.length) {
     wrap.innerHTML = `<div class="empty-msg">当前品种在筛选条件下暂无期限数据</div>`;
     $("timelineMeta").textContent = "0 合约";
@@ -1195,7 +1252,7 @@ function renderLedger() {
     ).slice().reverse();
     $("cntEvents").textContent = `(${filtered.length})`;
     if (!filtered.length) {
-      body.innerHTML = `<div class="empty-msg">当前品种（${esc(state.histProd)}）暂无换月归因事件</div>`;
+      body.innerHTML = `<div class="empty-msg">当前品种（${esc(prodDisplay(state.histProd))}）暂无换月归因事件</div>`;
       return;
     }
     const reasonBadge = (r) => {
@@ -1264,9 +1321,10 @@ function renderLedger() {
       const srcB = r.source === "ibkr_physicaldelivery" ? `<span class="badge b-green">IBKR 实时</span>` :
                    r.source === "exchange_rule" ? `<span class="badge b-blue">规则回补</span>` : `<span class="badge b-sky">HRD 现金</span>`;
       const precB = r.time_precision === "minute" ? `<span class="badge b-green">分钟级</span>` : `<span class="badge b-amber">仅日期</span>`;
+      const prodCn = nameCnOf(r.product);
       return `<tr>
         <td class="mono" style="font-weight:700;">${esc(r.contract_month)} ${r.active ? '<span class="badge b-green">在市</span>' : ''}</td>
-        <td class="mono">${esc(r.exchange_dir)} / ${esc(r.product)}</td>
+        <td class="mono">${esc(r.exchange_dir)} / <strong>${esc(r.product)}</strong>${prodCn ? ` <span class="muted" style="font-family:var(--sans);">${esc(prodCn)}</span>` : ""}</td>
         <td class="mono">${esc(r.ibkr_exchange)}:${esc(r.ibkr_trading_class)}</td>
         <td>${dirB}</td>
         <td>${kindB}</td>
@@ -1311,7 +1369,7 @@ function renderLedger() {
   if (state.activeTab === "products") {
     const prods = (state.overview.products || []).filter((p) => {
       if (state.filterEx && p.exchange_dir !== state.filterEx) return false;
-      if (q && !`${p.exchange_dir} ${p.product} ${p.ibkr_exchange} ${p.ibkr_trading_class} ${p.description} ${p.timezone}`.toLowerCase().includes(q)) return false;
+      if (q && !`${p.exchange_dir} ${p.product} ${p.name_cn || ""} ${p.category || ""} ${p.ibkr_exchange} ${p.ibkr_trading_class} ${p.description} ${p.timezone}`.toLowerCase().includes(q)) return false;
       return true;
     });
     $("cntProducts").textContent = `(${prods.length})`;
@@ -1320,8 +1378,9 @@ function renderLedger() {
       return `<tr class="clickable ${sel ? "selected" : ""}" data-ex="${esc(p.exchange_dir)}" data-prod="${esc(p.product)}">
         <td class="mono">${esc(p.exchange_dir)}</td>
         <td class="mono" style="font-weight:700;">${esc(p.product)} ${p.is_lseg ? "" : '<span class="badge b-gray">IBKR扩展</span>'}</td>
+        <td style="font-weight:600;">${p.name_cn ? esc(p.name_cn) : '<span class="muted">—</span>'}${p.category ? ` <span class="badge b-gray">${esc(p.category)}</span>` : ""}</td>
         <td class="mono">${esc(p.ibkr_exchange)}:${esc(p.ibkr_trading_class)}</td>
-        <td class="wrap">${esc(p.description)}</td>
+        <td class="wrap muted" style="font-size:11.5px;">${esc(p.description)}</td>
         <td>
           ${p.has_ibkr ? '<span class="badge b-green">IBKR实时</span> ' : ''}
           ${p.has_rule ? '<span class="badge b-blue">规则回补</span> ' : ''}
@@ -1335,7 +1394,7 @@ function renderLedger() {
       </tr>`;
     }).join("");
     body.innerHTML = `<table><thead><tr>
-      <th>交易所</th><th>品种</th><th>IBKR 映射</th><th>品种描述</th><th>数据源覆盖</th>
+      <th>交易所</th><th>品种</th><th>中文名 / 类别</th><th>IBKR 映射</th><th>英文描述</th><th>数据源覆盖</th>
       <th>最高精度</th><th class="num">在市IBKR</th><th class="num">覆盖月数</th><th>时间范围</th><th>时区</th>
     </tr></thead><tbody>${trs}</tbody></table>`;
     body.querySelectorAll("tr.clickable").forEach((tr) => {
@@ -1393,15 +1452,30 @@ function histTrackEvents() {
 
 function populateHistProdButtons() {
   const avail = (state.historyData && state.historyData.available_products) || [];
-  const filtered = state.histExFilter === "all"
-    ? avail
-    : avail.filter((p) => exchangeOfProduct(p) === state.histExFilter);
+  const q = state.histProdQuery.trim().toLowerCase();
+  const filtered = avail.filter((p) => {
+    if (state.histExFilter !== "all" && exchangeOfProduct(p) !== state.histExFilter) return false;
+    if (q) {
+      const hay = `${p} ${nameCnOf(p)} ${categoryOf(p)} ${exchangeOfProduct(p)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
   const lbl = $("histProdLabel");
   if (lbl) lbl.textContent = `已生成品种 (${filtered.length}/${avail.length})`;
   const wrap = $("histProdGroup");
-  wrap.innerHTML = filtered.map((p) =>
-    `<button data-p="${esc(p)}" class="${p === state.histProd ? "active" : ""}">${esc(p)}</button>`
-  ).join("");
+  wrap.innerHTML = filtered.length
+    ? filtered.map((p) => {
+        const cn = shortNameCn(p);
+        const full = nameCnOf(p);
+        const cat = categoryOf(p);
+        const tip = full ? `${p} · ${full}${cat ? " [" + cat + "]" : ""}` : p;
+        return `<button data-p="${esc(p)}" title="${esc(tip)}" class="${p === state.histProd ? "active" : ""}">` +
+          `<span class="mono" style="font-weight:700;">${esc(p)}</span>` +
+          (cn ? `<span class="prod-cn">${esc(cn)}</span>` : "") +
+          `</button>`;
+      }).join("")
+    : `<span class="muted" style="padding:4px 8px; font-size:11.5px;">无匹配品种</span>`;
   wrap.querySelectorAll("button").forEach((btn) => {
     btn.addEventListener("click", () => {
       const p = btn.dataset.p;
@@ -1488,18 +1562,19 @@ function renderHistoryCharts() {
   const absWrap = $("histAbsWrap");
   const banner = $("histFocusBanner");
 
+  const pLabel = prodDisplay(state.histProd);
   if (!state.historyData || !state.historyData.daily || !state.historyData.daily.length) {
-    $("histTitle").textContent = `${state.histProd} 暂无历史逐日换月折线数据（仅 CME 16 品种已生成）`;
-    $("histMetaPill").textContent = "请从上方 16 个 CME 品种选择";
+    $("histTitle").textContent = `${pLabel} 暂无历史逐日换月折线数据（当前已生成 CME 集团 53 品种）`;
+    $("histMetaPill").textContent = "请从上方 53 个 CME 品种选择";
     banner.style.display = "none";
-    ratioWrap.innerHTML = `<div class="empty-msg">当前品种 ${esc(state.histProd)} 尚未生成逐日三指标历史，请点击上方 <strong>CME 16 品种</strong>（如 TY / ES / GC / CL / URO）查看完整折线图。</div>`;
+    ratioWrap.innerHTML = `<div class="empty-msg">当前品种 ${esc(pLabel)} 尚未生成逐日历史，请点击上方 <strong>CME 集团 53 品种</strong>（如 TY / ES / GC / CL / C / S / NG）查看完整折线图。</div>`;
     absWrap.innerHTML = "";
     return;
   }
 
   const { slice, evsInSlice, focusEv } = sliceHistoryWindow();
   const trackLabel = state.histTrack === "strategy_long" ? "多头策略" : state.histTrack === "strategy_short" ? "空头策略" : "纯层1市场主力";
-  $("histTitle").textContent = `${state.histProd} 历史换月驱动折线图（${slice[0].day} ~ ${slice[slice.length - 1].day} · ${trackLabel}）`;
+  $("histTitle").textContent = `${pLabel} 历史换月驱动折线图（${slice[0].day} ~ ${slice[slice.length - 1].day} · ${trackLabel}）`;
   $("histMetaPill").innerHTML = `<strong>${slice.length}</strong> 交易日 · 窗口内 <strong>${evsInSlice.length}</strong> 次事件 · 门槛 <strong>${state.threshold.toFixed(2)}×</strong>`;
 
   if (state.histZoom === "roll20" && focusEv) {
@@ -1607,7 +1682,7 @@ function renderHistoryCharts() {
     : mKey === "vol"
     ? { label: "日成交量 Volume（手）", f: (d) => d.from_vol, c: (d) => d.cand_vol }
     : { label: "L2 前五档深度 Depth（时间加权）", f: (d) => d.from_dep, c: (d) => d.cand_dep };
-  $("histAbsTitle").textContent = `${state.histProd} · 旧合约 vs 候选新合约 · ${absMeta.label}`;
+  $("histAbsTitle").textContent = `${pLabel} · 旧合约 vs 候选新合约 · ${absMeta.label}`;
 
   let maxAbs = 0;
   for (const d of slice) {
@@ -1669,7 +1744,7 @@ function renderHistoryCharts() {
     const evHit = evsInSlice.find((e) => e.day === d.day);
     const evLine = evHit ? `<br><strong style="color:#fbbf24;">★ 事件: ${esc(evHit.summary)}</strong>` : "";
     const html =
-      `<strong>${d.day}</strong> · ${esc(state.histProd)} (${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")})<br>` +
+      `<strong>${d.day}</strong> · ${esc(pLabel)} (${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")})<br>` +
       `层1主力: ${esc(d.mkt_ric || "—")} [${esc(d.mkt_reason)}] · Score=${d.score != null ? d.score.toFixed(3) : "—"}<br>` +
       `OI比: ${d.r_oi != null ? d.r_oi.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
       `量比: ${d.r_vol != null ? d.r_vol.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
@@ -1789,6 +1864,10 @@ bindBtnGroup("l1ThreshGroup", (btn) => {
 
 bindBtnGroup("histExGroup", (btn) => {
   state.histExFilter = btn.dataset.ex;
+  populateHistProdButtons();
+});
+$("histProdSearch").addEventListener("input", (e) => {
+  state.histProdQuery = e.target.value;
   populateHistProdButtons();
 });
 bindBtnGroup("histZoomGroup", (btn) => {
