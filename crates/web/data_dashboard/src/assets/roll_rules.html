@@ -526,6 +526,88 @@ tbody tr.selected { background: var(--accent-soft); }
     </div>
   </section>
 
+  <!-- HERO SECTION: CME Historical Roll Attribution Line Charts (2020-2026) -->
+  <section class="card ctrl-card" id="histSection">
+    <div class="card-hdr">
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <h2 id="histTitle">CME 历史换月归因折线图（2020–2026 · 逐日三指标与事件标注）</h2>
+        <span class="formula-pill" id="histMetaPill">载入中…</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <button class="action-btn" id="btnPrevRoll" type="button">◀ 上一次换月</button>
+        <select id="selRollEvent" style="min-width:240px; font-family:var(--mono); font-size:11.5px;"></select>
+        <button class="action-btn" id="btnNextRoll" type="button">下一次换月 ▶</button>
+      </div>
+    </div>
+
+    <div class="controls" style="border-bottom:1px solid var(--border); background:#fbfbfa;">
+      <div class="ctrl-row">
+        <div class="ctrl-group">
+          <label class="cg-label">CME 16 品种</label>
+          <div class="btn-group" id="histProdGroup"></div>
+        </div>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-group">
+          <label class="cg-label">时间窗口</label>
+          <div class="btn-group" id="histZoomGroup">
+            <button data-z="roll20" class="active">聚焦单次换月 (±20日)</button>
+            <button data-z="2026">2026</button>
+            <button data-z="2025">2025</button>
+            <button data-z="2024">2024</button>
+            <button data-z="2023">2023</button>
+            <button data-z="2022">2022</button>
+            <button data-z="2021">2021</button>
+            <button data-z="2020">2020</button>
+            <button data-z="all">全历史 (2020–2026)</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <label class="cg-label">事件轨道</label>
+          <div class="btn-group" id="histTrackGroup">
+            <button data-t="strategy_long" class="active">多头策略 (含红线/Flatten)</button>
+            <button data-t="strategy_short">空头策略 (Short)</button>
+            <button data-t="market_v2">纯层1市场主力 (v2)</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <label class="cg-label">下方绝对量</label>
+          <div class="btn-group" id="histAbsGroup">
+            <button data-m="oi" class="active">持仓量 OI</button>
+            <button data-m="vol">日成交量 Vol</button>
+            <button data-m="dep">L2 深度 Depth</button>
+          </div>
+        </div>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-group" style="gap:12px; font-size:11.8px;">
+          <label style="cursor:pointer;"><input type="checkbox" id="chkScore" checked /> <strong style="color:#1d4ed8;">━ 综合分 Score</strong></label>
+          <label style="cursor:pointer;"><input type="checkbox" id="chkOi" checked /> <strong style="color:#15803d;">━ 持仓比 r_OI</strong></label>
+          <label style="cursor:pointer;"><input type="checkbox" id="chkVol" checked /> <strong style="color:#ea580c;">━ 成交量比 r_Vol</strong></label>
+          <label style="cursor:pointer;"><input type="checkbox" id="chkDep" checked /> <strong style="color:#7c3aed;">┄ L2深度比 r_Depth</strong></label>
+          <span class="muted">|</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;border-radius:2px;"></span>Score/自然换月</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#d97706;border-radius:2px;"></span>红线换月</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#b91c1c;border-radius:2px;"></span>强制平仓 Flatten</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#15803d;border-radius:2px;"></span>空仓后重入 Reenter</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="chart-body" style="padding-bottom:6px;">
+      <div id="histFocusBanner" style="margin-bottom:8px; padding:7px 11px; border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:4px; background:var(--surface-paper); font-size:12px; display:none;"></div>
+      <div id="histRatioWrap"></div>
+      <div style="margin-top:8px; border-top:1px dashed var(--border); padding-top:8px;">
+        <div class="legend-bar" style="margin-bottom:4px;">
+          <strong style="color:var(--ink); font-size:12px;" id="histAbsTitle">旧合约 vs 候选新合约 · 持仓量 OI 绝对值交叉折线</strong>
+          <span class="leg-item"><span class="leg-dot" style="background:#1d4ed8;"></span>当前旧合约</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#15803d;"></span>候选新合约（远月）</span>
+        </div>
+        <div id="histAbsWrap"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- Two-Column Interactive SVG Charts -->
   <section class="chart-row-2">
     <div class="card" style="margin-bottom:0;">
@@ -577,7 +659,8 @@ tbody tr.selected { background: var(--accent-soft); }
   <section class="card">
     <div class="card-hdr">
       <div class="ledger-tabs" id="ledgerTabs">
-        <button class="tab-btn active" data-tab="deadlines">当前品种合约期限台账 <span id="cntDeadlines" class="mono"></span></button>
+        <button class="tab-btn active" data-tab="events">历史换月归因事件 <span id="cntEvents" class="mono"></span></button>
+        <button class="tab-btn" data-tab="deadlines">当前品种合约期限台账 <span id="cntDeadlines" class="mono"></span></button>
         <button class="tab-btn" data-tab="families">12 组交易所规则公式百科</button>
         <button class="tab-btn" data-tab="products">全市场覆盖品种清单 <span id="cntProducts" class="mono"></span></button>
         <button class="tab-btn" data-tab="sync">IBKR 每日同步审计日志 <span id="cntSync" class="mono"></span></button>
@@ -601,9 +684,22 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtN = (n) => n == null ? "–" : Number(n).toLocaleString("zh-CN");
 
+const CME16_EX = {
+  ES: "cme", NQ: "cme", RTY: "cme", YM: "cbot",
+  URO: "cme", JY: "cme",
+  GC: "comex", SI: "comex", HG: "comex", CL: "nymex",
+  TU: "cbot", FV: "cbot", TY: "cbot", TN: "cbot", US: "cbot", AUL: "cbot",
+};
+
 const state = {
   overview: null,
   productData: null,
+  historyData: null,
+  histProd: "TY",
+  histZoom: "roll20",         // roll20 | 2026..2020 | all
+  histTrack: "strategy_long", // strategy_long | strategy_short | market_v2
+  histAbsMetric: "oi",        // oi | vol | dep
+  histFocusEventIdx: -1,
   selectedEx: "cbot",
   selectedProd: "TY",
   filterEx: "",
@@ -614,7 +710,7 @@ const state = {
   sourceFilter: "all",
   bufferSessions: 1,
   scenario: "before_exit",
-  activeTab: "deadlines",
+  activeTab: "events",
   searchText: "",
 };
 
@@ -1079,6 +1175,60 @@ function renderLedger() {
   const body = $("ledgerBody");
   const q = state.searchText.trim().toLowerCase();
 
+  if (state.activeTab === "events") {
+    const allEvs = (state.historyData && state.historyData.events) || [];
+    const trackEvs = allEvs.filter((e) => e.track === state.histTrack);
+    const filtered = trackEvs.filter((e) =>
+      !q || `${e.day} ${e.from_ric} ${e.to_ric || "FLAT"} ${e.reason} ${e.summary}`.toLowerCase().includes(q)
+    ).slice().reverse();
+    $("cntEvents").textContent = `(${filtered.length})`;
+    if (!filtered.length) {
+      body.innerHTML = `<div class="empty-msg">当前品种（${esc(state.histProd)}）暂无换月归因事件</div>`;
+      return;
+    }
+    const reasonBadge = (r) => {
+      if (r === "score" || r === "roll_market") return `<span class="badge b-blue">三指标自然换月</span>`;
+      if (r === "roll_deadline") return `<span class="badge b-amber">红线触发换月</span>`;
+      if (r === "flatten") return `<span class="badge b-rose">红线强制平仓</span>`;
+      if (r === "reenter") return `<span class="badge b-green">空仓后重入</span>`;
+      return `<span class="badge b-gray">${esc(r)}</span>`;
+    };
+    const fmtR = (v) => v == null ? "—" : v.toFixed(2) + "×";
+    const trs = filtered.map((ev) => {
+      const idxInTrack = trackEvs.indexOf(ev);
+      const sel = state.histZoom === "roll20" && idxInTrack === state.histFocusEventIdx;
+      return `<tr class="clickable ${sel ? "selected" : ""}" data-evidx="${idxInTrack}">
+        <td class="mono" style="font-weight:700;">${esc(ev.day)}</td>
+        <td class="mono">${esc(ev.from_ric)} → <strong>${esc(ev.to_ric || "空仓 FLAT")}</strong></td>
+        <td>${reasonBadge(ev.reason)}</td>
+        <td class="num" style="font-weight:700; color:${ev.score != null && ev.score > state.threshold ? "var(--accent)" : "var(--ink-2)"};">${ev.score != null ? ev.score.toFixed(3) : "—"}</td>
+        <td class="num">${fmtR(ev.r_oi)}</td>
+        <td class="num">${fmtR(ev.r_vol)}</td>
+        <td class="num">${fmtR(ev.r_dep)}</td>
+        <td class="mono">${esc(ev.deadline || "—")}</td>
+        <td class="num">${ev.days_before != null ? ev.days_before + " 日" : "—"}</td>
+        <td class="wrap">${esc(ev.summary)}</td>
+      </tr>`;
+    }).join("");
+    body.innerHTML = `<table><thead><tr>
+      <th>生效交易日</th><th>合约切换</th><th>触发依据</th>
+      <th class="num">综合分</th><th class="num">持仓比</th><th class="num">成交量比</th><th class="num">L2比</th>
+      <th>账户红线日</th><th class="num">距红线</th><th>归因说明（点击行聚焦折线图 ±20 日）</th>
+    </tr></thead><tbody>${trs}</tbody></table>`;
+    body.querySelectorAll("tr.clickable").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        state.histFocusEventIdx = parseInt(tr.dataset.evidx, 10);
+        state.histZoom = "roll20";
+        syncHistZoomButtons();
+        syncRollSelect();
+        renderHistoryCharts();
+        renderLedger();
+        $("histSection").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    return;
+  }
+
   if (state.activeTab === "deadlines") {
     let rows = ((state.productData && state.productData.deadlines) || []).filter((r) => {
       if (state.dir !== "both" && r.direction !== state.dir) return false;
@@ -1221,9 +1371,323 @@ function syncTabButtons() {
   });
 }
 
+// =========================================================================
+// Interactive CME Historical Roll Attribution Line Charts (Chart A + Chart B)
+// =========================================================================
+function histTrackEvents() {
+  const all = (state.historyData && state.historyData.events) || [];
+  return all.filter((e) => e.track === state.histTrack);
+}
+
+function populateHistProdButtons() {
+  const avail = (state.historyData && state.historyData.available_products) || Object.keys(CME16_EX);
+  const wrap = $("histProdGroup");
+  wrap.innerHTML = avail.map((p) =>
+    `<button data-p="${esc(p)}" class="${p === state.histProd ? "active" : ""}">${esc(p)}</button>`
+  ).join("");
+  wrap.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.p;
+      state.histProd = p;
+      state.histFocusEventIdx = -1;
+      if (CME16_EX[p]) {
+        state.filterEx = "";
+        state.selectedEx = CME16_EX[p];
+        state.selectedProd = p;
+        populateSelectors();
+        loadSelectedProduct();
+      } else {
+        loadHistory(p);
+      }
+    });
+  });
+}
+
+function syncHistZoomButtons() {
+  document.querySelectorAll("#histZoomGroup button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.z === state.histZoom)
+  );
+}
+
+function syncRollSelect() {
+  const evs = histTrackEvents();
+  const sel = $("selRollEvent");
+  if (!evs.length) {
+    sel.innerHTML = `<option value="-1">无换月事件</option>`;
+    state.histFocusEventIdx = -1;
+    return;
+  }
+  if (state.histFocusEventIdx < 0 || state.histFocusEventIdx >= evs.length) {
+    // Default focus on the latest roll/flatten event (prefer non-reenter)
+    let idx = evs.length - 1;
+    while (idx > 0 && evs[idx].reason === "reenter") idx -= 1;
+    state.histFocusEventIdx = idx;
+  }
+  sel.innerHTML = evs.map((ev, i) => {
+    const tag = ev.reason === "flatten" ? "平仓" : ev.reason === "roll_deadline" ? "红线" : ev.reason === "reenter" ? "重入" : "Score";
+    return `<option value="${i}">${ev.day} · ${ev.from_ric}→${ev.to_ric || "FLAT"} [${tag}]</option>`;
+  }).join("");
+  sel.value = String(state.histFocusEventIdx);
+}
+
+function sliceHistoryWindow() {
+  const daily = (state.historyData && state.historyData.daily) || [];
+  if (!daily.length) return { slice: [], evsInSlice: [], focusEv: null };
+  const trackEvs = histTrackEvents();
+  let focusEv = (state.histFocusEventIdx >= 0 && state.histFocusEventIdx < trackEvs.length)
+    ? trackEvs[state.histFocusEventIdx] : null;
+
+  let startIdx = 0, endIdx = daily.length - 1;
+  if (state.histZoom === "roll20" && focusEv) {
+    const center = daily.findIndex((d) => d.day >= focusEv.day);
+    const c = center >= 0 ? center : daily.length - 1;
+    startIdx = Math.max(0, c - 20);
+    endIdx = Math.min(daily.length - 1, c + 20);
+  } else if (/^\d{4}$/.test(state.histZoom)) {
+    const yr = state.histZoom;
+    const i0 = daily.findIndex((d) => d.day.startsWith(yr));
+    let i1 = -1;
+    for (let i = daily.length - 1; i >= 0; i--) {
+      if (daily[i].day.startsWith(yr)) { i1 = i; break; }
+    }
+    if (i0 >= 0 && i1 >= i0) { startIdx = i0; endIdx = i1; }
+  }
+  const slice = daily.slice(startIdx, endIdx + 1);
+  const d0 = slice[0].day, d1 = slice[slice.length - 1].day;
+  const evsInSlice = trackEvs.filter((e) => e.day >= d0 && e.day <= d1);
+  return { slice, evsInSlice, focusEv };
+}
+
+function fmtCompact(v) {
+  if (v == null) return "—";
+  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + "k";
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function renderHistoryCharts() {
+  const ratioWrap = $("histRatioWrap");
+  const absWrap = $("histAbsWrap");
+  const banner = $("histFocusBanner");
+
+  if (!state.historyData || !state.historyData.daily || !state.historyData.daily.length) {
+    $("histTitle").textContent = `${state.histProd} 暂无历史逐日换月折线数据（仅 CME 16 品种已生成）`;
+    $("histMetaPill").textContent = "请从上方 16 个 CME 品种选择";
+    banner.style.display = "none";
+    ratioWrap.innerHTML = `<div class="empty-msg">当前品种 ${esc(state.histProd)} 尚未生成逐日三指标历史，请点击上方 <strong>CME 16 品种</strong>（如 TY / ES / GC / CL / URO）查看完整折线图。</div>`;
+    absWrap.innerHTML = "";
+    return;
+  }
+
+  const { slice, evsInSlice, focusEv } = sliceHistoryWindow();
+  const trackLabel = state.histTrack === "strategy_long" ? "多头策略" : state.histTrack === "strategy_short" ? "空头策略" : "纯层1市场主力";
+  $("histTitle").textContent = `${state.histProd} 历史换月驱动折线图（${slice[0].day} ~ ${slice[slice.length - 1].day} · ${trackLabel}）`;
+  $("histMetaPill").innerHTML = `<strong>${slice.length}</strong> 交易日 · 窗口内 <strong>${evsInSlice.length}</strong> 次事件 · 门槛 <strong>${state.threshold.toFixed(2)}×</strong>`;
+
+  if (state.histZoom === "roll20" && focusEv) {
+    banner.style.display = "block";
+    const col = focusEv.reason === "flatten" ? "var(--neg)" : focusEv.reason === "roll_deadline" ? "var(--warn)" : "var(--accent)";
+    banner.style.borderLeftColor = col;
+    banner.innerHTML = `<strong>聚焦事件：${esc(focusEv.day)}</strong> · <span class="mono">${esc(focusEv.from_ric)} → ${esc(focusEv.to_ric || "空仓 FLAT")}</span> · ${esc(focusEv.summary)}`;
+  } else {
+    banner.style.display = "none";
+  }
+
+  const W = 1380, padL = 62, padR = 24, padT = 26, padB = 28;
+  const H1 = 275, H2 = 205;
+  const plotW = W - padL - padR;
+  const n = slice.length;
+  const xOf = (i) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const dayToIdx = new Map();
+  slice.forEach((d, i) => dayToIdx.set(d.day, i));
+
+  // --- Chart A: Ratios & Combined Score (capped cleanly at 2.6x so crossover zone 0.2x..2.2x is crystal clear) ---
+  const yCap = 2.6;
+  const y1Of = (v) => {
+    const c = Math.max(0, Math.min(yCap, v));
+    return padT + (1 - c / yCap) * (H1 - padT - padB);
+  };
+
+  const buildPath = (getter) => {
+    let d = "", pen = false;
+    for (let i = 0; i < n; i++) {
+      const v = getter(slice[i]);
+      if (v == null || !Number.isFinite(v)) { pen = false; continue; }
+      const x = xOf(i).toFixed(1), y = y1Of(v).toFixed(1);
+      d += (pen ? "L" : "M") + x + "," + y + " ";
+      pen = true;
+    }
+    return d;
+  };
+
+  const showScore = $("chkScore").checked;
+  const showOi = $("chkOi").checked;
+  const showVol = $("chkVol").checked;
+  const showDep = $("chkDep").checked;
+
+  let svg1 = `<svg id="svgRatio" viewBox="0 0 ${W} ${H1}" style="width:100%;height:auto;display:block;user-select:none;">`;
+  // Shaded flat intervals for strategy tracks
+  if (state.histTrack !== "market_v2") {
+    const ricKey = state.histTrack === "strategy_long" ? "l_ric" : "s_ric";
+    for (let i = 0; i < n; i++) {
+      if (!slice[i][ricKey]) {
+        const x0 = xOf(Math.max(0, i - 0.5));
+        const x1 = xOf(Math.min(n - 1, i + 0.5));
+        svg1 += `<rect x="${x0}" y="${padT}" width="${Math.max(3, x1 - x0)}" height="${H1 - padT - padB}" fill="rgba(185,28,28,0.10)"/>`;
+      }
+    }
+  }
+  // Horizontal Y grid
+  for (const yt of [0, 0.5, 1.0, 1.5, 2.0, 2.5]) {
+    const y = y1Of(yt);
+    svg1 += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${yt === 1.0 ? "#cbd5e1" : "#eceff3"}" stroke-width="1" ${yt === 1.0 ? 'stroke-dasharray="3 3"' : ""}/>`;
+    svg1 += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="10.5" fill="#6b7280">${yt.toFixed(1)}×</text>`;
+  }
+  // 1.10x fixed threshold line
+  const yThr = y1Of(state.threshold);
+  svg1 += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#b91c1c" stroke-width="1.4" stroke-dasharray="5 3"/>`;
+  svg1 += `<text x="${W - padR - 4}" y="${yThr - 5}" text-anchor="end" font-family="var(--mono)" font-size="10.5" font-weight="700" fill="#b91c1c">换月门槛 ${state.threshold.toFixed(2)}×</text>`;
+
+  // X ticks
+  const xStep = Math.max(1, Math.floor(n / 10));
+  for (let i = 0; i < n; i += xStep) {
+    const x = xOf(i);
+    svg1 += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H1 - padB}" stroke="#f3f4f6" stroke-width="1"/>`;
+    svg1 += `<text x="${x}" y="${H1 - 9}" text-anchor="middle" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${slice[i].day}</text>`;
+  }
+
+  // Event vertical lines + badges
+  const evColor = (r) => r === "flatten" ? "#b91c1c" : r === "roll_deadline" ? "#d97706" : r === "reenter" ? "#15803d" : "#1d4ed8";
+  const evTag = (r) => r === "flatten" ? "Flatten" : r === "roll_deadline" ? "红线" : r === "reenter" ? "重入" : "Score";
+  for (const ev of evsInSlice) {
+    const idx = dayToIdx.get(ev.day);
+    if (idx == null) continue;
+    const x = xOf(idx), col = evColor(ev.reason);
+    svg1 += `<line x1="${x}" y1="${padT - 2}" x2="${x}" y2="${H1 - padB}" stroke="${col}" stroke-width="${evsInSlice.length > 25 ? 1.1 : 1.7}" stroke-dasharray="${ev.reason === "reenter" ? "2 2" : "4 2"}" opacity="0.85"/>`;
+    if (evsInSlice.length <= 24) {
+      const lbl = `${evTag(ev.reason)}${ev.to_ric ? "→" + ev.to_ric : ""}`;
+      svg1 += `<text x="${x}" y="${padT - 7}" text-anchor="middle" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="${col}">${esc(lbl)}</text>`;
+    }
+  }
+
+  // Polylines (Depth, Vol, OI, then Score on top!)
+  if (showDep) svg1 += `<path d="${buildPath((d) => d.r_dep)}" fill="none" stroke="#7c3aed" stroke-width="1.4" stroke-dasharray="4 2.5" opacity="0.9"/>`;
+  if (showVol) svg1 += `<path d="${buildPath((d) => d.r_vol)}" fill="none" stroke="#ea580c" stroke-width="1.5" opacity="0.9"/>`;
+  if (showOi) svg1 += `<path d="${buildPath((d) => d.r_oi)}" fill="none" stroke="#15803d" stroke-width="1.6" opacity="0.92"/>`;
+  if (showScore) svg1 += `<path d="${buildPath((d) => d.score)}" fill="none" stroke="#1d4ed8" stroke-width="2.2"/>`;
+
+  // Hover crosshair placeholder + transparent overlay
+  svg1 += `<line id="xhair1" x1="0" y1="${padT}" x2="0" y2="${H1 - padB}" stroke="#111827" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>`;
+  svg1 += `<rect id="ov1" x="${padL}" y="${padT}" width="${plotW}" height="${H1 - padT - padB}" fill="transparent" style="cursor:crosshair;"/>`;
+  svg1 += `</svg>`;
+  ratioWrap.innerHTML = svg1;
+
+  // --- Chart B: Old vs Candidate Contract Absolute Value Crossover ---
+  const mKey = state.histAbsMetric;
+  const absMeta = mKey === "oi"
+    ? { label: "持仓量 OI（手）", f: (d) => d.from_oi, c: (d) => d.cand_oi }
+    : mKey === "vol"
+    ? { label: "日成交量 Volume（手）", f: (d) => d.from_vol, c: (d) => d.cand_vol }
+    : { label: "L2 前五档深度 Depth（时间加权）", f: (d) => d.from_dep, c: (d) => d.cand_dep };
+  $("histAbsTitle").textContent = `${state.histProd} · 旧合约 vs 候选新合约 · ${absMeta.label}`;
+
+  let maxAbs = 0;
+  for (const d of slice) {
+    const a = absMeta.f(d), b = absMeta.c(d);
+    if (a != null && a > maxAbs) maxAbs = a;
+    if (b != null && b > maxAbs) maxAbs = b;
+  }
+  if (maxAbs <= 0) maxAbs = 1;
+  const y2Of = (v) => padT + (1 - Math.max(0, v) / (maxAbs * 1.08)) * (H2 - padT - padB);
+  const buildPath2 = (getter) => {
+    let d = "", pen = false;
+    for (let i = 0; i < n; i++) {
+      const v = getter(slice[i]);
+      if (v == null || !Number.isFinite(v)) { pen = false; continue; }
+      const x = xOf(i).toFixed(1), y = y2Of(v).toFixed(1);
+      d += (pen ? "L" : "M") + x + "," + y + " ";
+      pen = true;
+    }
+    return d;
+  };
+
+  let svg2 = `<svg id="svgAbs" viewBox="0 0 ${W} ${H2}" style="width:100%;height:auto;display:block;user-select:none;">`;
+  for (let k = 0; k <= 4; k++) {
+    const val = (maxAbs * 1.08) * (k / 4);
+    const y = y2Of(val);
+    svg2 += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#eceff3" stroke-width="1"/>`;
+    svg2 += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${fmtCompact(val)}</text>`;
+  }
+  for (let i = 0; i < n; i += xStep) {
+    const x = xOf(i);
+    svg2 += `<text x="${x}" y="${H2 - 8}" text-anchor="middle" font-family="var(--mono)" font-size="10.2" fill="#6b7280">${slice[i].day}</text>`;
+  }
+  for (const ev of evsInSlice) {
+    const idx = dayToIdx.get(ev.day);
+    if (idx == null) continue;
+    const x = xOf(idx), col = evColor(ev.reason);
+    svg2 += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H2 - padB}" stroke="${col}" stroke-width="1.3" stroke-dasharray="4 2" opacity="0.7"/>`;
+  }
+  svg2 += `<path d="${buildPath2(absMeta.f)}" fill="none" stroke="#1d4ed8" stroke-width="2"/>`;
+  svg2 += `<path d="${buildPath2(absMeta.c)}" fill="none" stroke="#15803d" stroke-width="2"/>`;
+  svg2 += `<line id="xhair2" x1="0" y1="${padT}" x2="0" y2="${H2 - padB}" stroke="#111827" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>`;
+  svg2 += `<rect id="ov2" x="${padL}" y="${padT}" width="${plotW}" height="${H2 - padT - padB}" fill="transparent" style="cursor:crosshair;"/>`;
+  svg2 += `</svg>`;
+  absWrap.innerHTML = svg2;
+
+  // Synchronized crosshair + rich tooltip across Chart A & Chart B
+  const onMove = (evt, svgEl) => {
+    const rect = svgEl.getBoundingClientRect();
+    const svgX = ((evt.clientX - rect.left) / rect.width) * W;
+    const ratio = Math.max(0, Math.min(1, (svgX - padL) / plotW));
+    const idx = Math.round(ratio * (n - 1));
+    const d = slice[idx];
+    if (!d) return;
+    const x = xOf(idx);
+    const xh1 = $("xhair1"), xh2 = $("xhair2");
+    if (xh1) { xh1.setAttribute("x1", x); xh1.setAttribute("x2", x); xh1.style.display = "block"; }
+    if (xh2) { xh2.setAttribute("x1", x); xh2.setAttribute("x2", x); xh2.style.display = "block"; }
+
+    const evHit = evsInSlice.find((e) => e.day === d.day);
+    const evLine = evHit ? `<br><strong style="color:#fbbf24;">★ 事件: ${esc(evHit.summary)}</strong>` : "";
+    const html =
+      `<strong>${d.day}</strong> · ${esc(state.histProd)} (${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")})<br>` +
+      `层1主力: ${esc(d.mkt_ric || "—")} [${esc(d.mkt_reason)}] · Score=${d.score != null ? d.score.toFixed(3) : "—"}<br>` +
+      `OI比: ${d.r_oi != null ? d.r_oi.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
+      `量比: ${d.r_vol != null ? d.r_vol.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
+      `L2比: ${d.r_dep != null ? d.r_dep.toFixed(2) + "×" : "—"} (${fmtCompact(d.from_dep)} → ${fmtCompact(d.cand_dep)})<br>` +
+      `多头: ${esc(d.l_ric || "FLAT")} [${esc(d.l_act)}] 红线 ${esc(d.l_dl || "—")}<br>` +
+      `空头: ${esc(d.s_ric || "FLAT")} [${esc(d.s_act)}] 红线 ${esc(d.s_dl || "—")}` +
+      evLine;
+    showTip(evt, html);
+  };
+  const onLeave = () => {
+    hideTip();
+    const xh1 = $("xhair1"), xh2 = $("xhair2");
+    if (xh1) xh1.style.display = "none";
+    if (xh2) xh2.style.display = "none";
+  };
+  const ov1 = $("ov1"), ov2 = $("ov2"), s1 = $("svgRatio"), s2 = $("svgAbs");
+  if (ov1 && s1) { ov1.addEventListener("mousemove", (e) => onMove(e, s1)); ov1.addEventListener("mouseleave", onLeave); }
+  if (ov2 && s2) { ov2.addEventListener("mousemove", (e) => onMove(e, s2)); ov2.addEventListener("mouseleave", onLeave); }
+}
+
+async function loadHistory(product) {
+  try {
+    state.historyData = await fetchJson(`api/dashboard/roll-rules/history?product=${encodeURIComponent(product)}`);
+    populateHistProdButtons();
+    syncRollSelect();
+    renderHistoryCharts();
+    if (state.activeTab === "events") renderLedger();
+  } catch (e) {
+    $("histRatioWrap").innerHTML = `<div class="empty-msg" style="color:var(--neg)">历史折线加载失败：${esc(e.message)}</div>`;
+  }
+}
+
 function renderAll() {
   if (!state.overview) return;
   renderKpis();
+  renderHistoryCharts();
   renderTimeline();
   renderCoverageChart();
   renderFlowchart();
@@ -1235,6 +1699,13 @@ async function loadSelectedProduct() {
   try {
     const qs = `exchange=${encodeURIComponent(state.selectedEx)}&product=${encodeURIComponent(state.selectedProd)}`;
     state.productData = await fetchJson(`api/dashboard/roll-rules/product?${qs}`);
+    if (CME16_EX[state.selectedProd]) {
+      state.histProd = state.selectedProd;
+      state.histFocusEventIdx = -1;
+      await loadHistory(state.histProd);
+    } else if (!state.historyData) {
+      await loadHistory(state.histProd);
+    }
     $("loadTimeTag").textContent = `查询 ${(performance.now() - t0).toFixed(0)} ms`;
     renderAll();
   } catch (e) {
@@ -1294,9 +1765,56 @@ bindBtnGroup("presetGroup", (btn) => {
 
 bindBtnGroup("l1ThreshGroup", (btn) => {
   state.threshold = parseFloat(btn.dataset.v);
+  renderHistoryCharts();
   renderFlowchart();
 });
 ["simOi", "simVol", "simDepth"].forEach((id) => $(id).addEventListener("input", renderFlowchart));
+
+bindBtnGroup("histZoomGroup", (btn) => {
+  state.histZoom = btn.dataset.z;
+  renderHistoryCharts();
+});
+bindBtnGroup("histTrackGroup", (btn) => {
+  state.histTrack = btn.dataset.t;
+  state.histFocusEventIdx = -1;
+  syncRollSelect();
+  renderHistoryCharts();
+  if (state.activeTab === "events") renderLedger();
+});
+bindBtnGroup("histAbsGroup", (btn) => {
+  state.histAbsMetric = btn.dataset.m;
+  renderHistoryCharts();
+});
+["chkScore", "chkOi", "chkVol", "chkDep"].forEach((id) =>
+  $(id).addEventListener("change", renderHistoryCharts)
+);
+$("selRollEvent").addEventListener("change", (e) => {
+  state.histFocusEventIdx = parseInt(e.target.value, 10);
+  state.histZoom = "roll20";
+  syncHistZoomButtons();
+  renderHistoryCharts();
+  if (state.activeTab === "events") renderLedger();
+});
+$("btnPrevRoll").addEventListener("click", () => {
+  const evs = histTrackEvents();
+  if (!evs.length) return;
+  state.histFocusEventIdx = Math.max(0, state.histFocusEventIdx - 1);
+  state.histZoom = "roll20";
+  syncHistZoomButtons();
+  syncRollSelect();
+  renderHistoryCharts();
+  if (state.activeTab === "events") renderLedger();
+});
+$("btnNextRoll").addEventListener("click", () => {
+  const evs = histTrackEvents();
+  if (!evs.length) return;
+  state.histFocusEventIdx = Math.min(evs.length - 1, state.histFocusEventIdx + 1);
+  state.histZoom = "roll20";
+  syncHistZoomButtons();
+  syncRollSelect();
+  renderHistoryCharts();
+  if (state.activeTab === "events") renderLedger();
+});
 
 bindBtnGroup("l2DirGroup", (btn) => { state.dir = btn.dataset.v; renderAll(); });
 bindBtnGroup("l2BrokerGroup", (btn) => { state.includeBroker = btn.dataset.v === "1"; renderAll(); });

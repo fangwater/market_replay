@@ -312,6 +312,160 @@ pub async fn product_detail(
     Ok(payload)
 }
 
+/// Historical CME roll time series & event attribution for interactive line charts.
+/// Reads `cme_roll.roll_daily` and `cme_roll.roll_events` strictly read-only.
+pub async fn roll_history(st: &AppState, product: &str) -> Result<Value, (StatusCode, String)> {
+    let prod = product.trim().to_uppercase();
+    if !valid_ident(&prod) {
+        return Err((StatusCode::BAD_REQUEST, "无效品种代码".into()));
+    }
+    let cache_key = format!("roll_rules:history:{prod}");
+    if let Some(hit) = st.drill_cache.lock().unwrap().get(&cache_key) {
+        return Ok(hit);
+    }
+
+    let avail_rows = sources::psql(
+        st,
+        "SELECT DISTINCT product FROM cme_roll.roll_daily ORDER BY 1",
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let available_products: Vec<String> = avail_rows
+        .into_iter()
+        .filter_map(|r| r.into_iter().next())
+        .collect();
+
+    let daily_sql = format!(
+        "SELECT trading_day::text, \
+                COALESCE(market_contract, ''), COALESCE(market_ric, ''), market_reason, \
+                COALESCE(from_contract, ''), COALESCE(from_ric, ''), \
+                COALESCE(cand_contract, ''), COALESCE(cand_ric, ''), \
+                COALESCE(from_oi::text, ''), COALESCE(cand_oi::text, ''), \
+                COALESCE(from_volume::text, ''), COALESCE(cand_volume::text, ''), \
+                COALESCE(round(from_depth::numeric, 2)::text, ''), \
+                COALESCE(round(cand_depth::numeric, 2)::text, ''), \
+                COALESCE(round(r_oi::numeric, 4)::text, ''), \
+                COALESCE(round(r_volume::numeric, 4)::text, ''), \
+                COALESCE(round(r_depth::numeric, 4)::text, ''), \
+                COALESCE(round(combined_score::numeric, 4)::text, ''), \
+                COALESCE(long_ric, ''), long_action, \
+                COALESCE(long_deadline_date::text, ''), COALESCE(long_exit_day::text, ''), \
+                COALESCE(short_ric, ''), short_action, \
+                COALESCE(short_deadline_date::text, ''), COALESCE(short_exit_day::text, ''), \
+                COALESCE(lag_days::text, '') \
+         FROM cme_roll.roll_daily \
+         WHERE product = '{prod}' \
+         ORDER BY trading_day"
+    );
+    let daily_rows = sources::psql(st, &daily_sql)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let opt_i64 = |s: &str| s.parse::<i64>().ok();
+    let opt_f64 = |s: &str| s.parse::<f64>().ok();
+    let opt_str = |s: &str| (!s.is_empty()).then(|| s.to_string());
+
+    let daily: Vec<Value> = daily_rows
+        .into_iter()
+        .filter(|r| r.len() >= 27)
+        .map(|r| {
+            json!({
+                "day": r[0],
+                "mkt_c": opt_str(&r[1]),
+                "mkt_ric": opt_str(&r[2]),
+                "mkt_reason": r[3],
+                "from_c": opt_str(&r[4]),
+                "from_ric": opt_str(&r[5]),
+                "cand_c": opt_str(&r[6]),
+                "cand_ric": opt_str(&r[7]),
+                "from_oi": opt_i64(&r[8]),
+                "cand_oi": opt_i64(&r[9]),
+                "from_vol": opt_i64(&r[10]),
+                "cand_vol": opt_i64(&r[11]),
+                "from_dep": opt_f64(&r[12]),
+                "cand_dep": opt_f64(&r[13]),
+                "r_oi": opt_f64(&r[14]),
+                "r_vol": opt_f64(&r[15]),
+                "r_dep": opt_f64(&r[16]),
+                "score": opt_f64(&r[17]),
+                "l_ric": opt_str(&r[18]),
+                "l_act": r[19],
+                "l_dl": opt_str(&r[20]),
+                "l_exit": opt_str(&r[21]),
+                "s_ric": opt_str(&r[22]),
+                "s_act": r[23],
+                "s_dl": opt_str(&r[24]),
+                "s_exit": opt_str(&r[25]),
+                "lag": opt_i64(&r[26]),
+            })
+        })
+        .collect();
+
+    let events_sql = format!(
+        "SELECT track, effective_day::text, from_contract, from_ric, \
+                COALESCE(to_contract, ''), COALESCE(to_ric, ''), trigger_reason, \
+                COALESCE(round(combined_score::numeric, 4)::text, ''), \
+                COALESCE(round(r_oi::numeric, 4)::text, ''), \
+                COALESCE(round(r_volume::numeric, 4)::text, ''), \
+                COALESCE(round(r_depth::numeric, 4)::text, ''), \
+                COALESCE(from_oi::text, ''), COALESCE(to_oi::text, ''), \
+                COALESCE(from_volume::text, ''), COALESCE(to_volume::text, ''), \
+                COALESCE(round(from_depth::numeric, 2)::text, ''), \
+                COALESCE(round(to_depth::numeric, 2)::text, ''), \
+                COALESCE(deadline_date::text, ''), \
+                COALESCE(days_before_deadline::text, ''), \
+                summary_zh \
+         FROM cme_roll.roll_events \
+         WHERE product = '{prod}' \
+         ORDER BY effective_day, track"
+    );
+    let event_rows = sources::psql(st, &events_sql)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let events: Vec<Value> = event_rows
+        .into_iter()
+        .filter(|r| r.len() >= 20)
+        .map(|r| {
+            json!({
+                "track": r[0],
+                "day": r[1],
+                "from_c": r[2],
+                "from_ric": r[3],
+                "to_c": opt_str(&r[4]),
+                "to_ric": opt_str(&r[5]),
+                "reason": r[6],
+                "score": opt_f64(&r[7]),
+                "r_oi": opt_f64(&r[8]),
+                "r_vol": opt_f64(&r[9]),
+                "r_dep": opt_f64(&r[10]),
+                "from_oi": opt_i64(&r[11]),
+                "to_oi": opt_i64(&r[12]),
+                "from_vol": opt_i64(&r[13]),
+                "to_vol": opt_i64(&r[14]),
+                "from_dep": opt_f64(&r[15]),
+                "to_dep": opt_f64(&r[16]),
+                "deadline": opt_str(&r[17]),
+                "days_before": opt_i64(&r[18]),
+                "summary": r[19],
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "product": prod,
+        "available_products": available_products,
+        "days": daily.len(),
+        "daily": daily,
+        "events": events,
+    });
+    st.drill_cache
+        .lock()
+        .unwrap()
+        .put(cache_key, payload.clone());
+    Ok(payload)
+}
+
 fn rule_families_json() -> Value {
     json!([
         {

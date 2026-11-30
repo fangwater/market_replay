@@ -208,6 +208,20 @@ impl Engine {
         self.current
     }
 
+    pub fn oi_at(&self, month: Month, oi_date: NaiveDate) -> Option<i64> {
+        self.known
+            .get(&month)
+            .and_then(|dates| dates.get(&oi_date))
+            .copied()
+    }
+
+    pub fn activity_at(&self, month: Month, trade_date: NaiveDate) -> Option<Activity> {
+        self.activity
+            .get(&month)
+            .and_then(|dates| dates.get(&trade_date))
+            .copied()
+    }
+
     /// One observation published at or before the next decision's cutoff. A later
     /// publication for the same (contract, date) replaces the earlier one (final after
     /// preliminary).

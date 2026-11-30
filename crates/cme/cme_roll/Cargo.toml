@@ -23,6 +23,10 @@ path = "src/bin/ibkr_delivery_sync.rs"
 name = "cme-deadlines-backfill"
 path = "src/bin/cme_deadlines_backfill.rs"
 
+[[bin]]
+name = "cme-roll-build"
+path = "src/bin/cme_roll_build.rs"
+
 [dependencies]
 arrow-array = "=54.3.1"
 parquet = { version = "=54.3.1", default-features = false, features = ["arrow", "zstd", "snap"] }

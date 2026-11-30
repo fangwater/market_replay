@@ -1,0 +1,739 @@
+//! `cme-roll-build`: runs the three-layer ("三分法") CME roll engine over historical
+//! `lseg_open_interest` + `cme_roll.daily_indicators` + `cme_roll.contract_deadlines`
+//! (2020–present) and writes `cme_roll.roll_daily` and `cme_roll.roll_events` into PostgreSQL.
+use anyhow::{Context, Result};
+use chrono::NaiveDate;
+use clap::Parser;
+use cme_roll::{
+    contract::{parse_ric, Month, PRODUCTS},
+    deadlines::{
+        load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action,
+        strategy_exit_day, AccountDeadline, AccountPolicy, Direction, RollTrigger, StrategyAction,
+    },
+    ibkr_delivery::{validate_schema_name, DEFAULT_DATABASE_URL, DEFAULT_SCHEMA},
+    rule::{cutoff_ns, Activity, Calendar, Engine, Reason, RuleConfig},
+};
+use futures_util::TryStreamExt;
+use sqlx::{postgres::PgPoolOptions, AssertSqlSafe, PgPool, Row};
+use std::collections::{BTreeMap, HashMap};
+
+const ROLL_HISTORY_SQL: &str = include_str!("../../sql/roll_history.sql");
+
+#[derive(Parser)]
+#[command(
+    about = "Build three-layer historical CME roll time series & event attribution into PostgreSQL cme_roll"
+)]
+struct Args {
+    /// Start trading date.
+    #[arg(long, default_value = "2020-01-02")]
+    start: NaiveDate,
+    /// Products to build (comma-separated; default: all 16 CME products).
+    #[arg(long, value_delimiter = ',')]
+    products: Vec<String>,
+    /// Layer-1 combined score threshold.
+    #[arg(long, default_value_t = 1.1)]
+    threshold: f64,
+    /// Layer-3 fixed safety exit buffer in full trading sessions before the account deadline.
+    #[arg(long, default_value_t = 1)]
+    buffer_sessions: usize,
+    /// PostgreSQL URL.
+    #[arg(long)]
+    database_url: Option<String>,
+    /// Target PostgreSQL schema (default: cme_roll).
+    #[arg(long, default_value = DEFAULT_SCHEMA)]
+    schema: String,
+}
+
+fn resolve_database_url(cli_url: Option<&str>) -> String {
+    if let Some(u) = cli_url {
+        return u.to_string();
+    }
+    for key in ["IBKR_DELIVERY_DATABASE_URL", "LSEG_OI_DATABASE_URL"] {
+        if let Ok(u) = std::env::var(key) {
+            if !u.trim().is_empty() {
+                return u;
+            }
+        }
+    }
+    DEFAULT_DATABASE_URL.to_string()
+}
+
+fn reason_str(r: Reason) -> &'static str {
+    match r {
+        Reason::Seed => "seed",
+        Reason::Hold => "hold",
+        Reason::Oi => "oi",
+        Reason::Score => "score",
+        Reason::Guard => "guard",
+        Reason::Expired => "expired",
+        Reason::Blocked => "blocked",
+    }
+}
+
+fn action_str(a: &StrategyAction) -> &'static str {
+    match a {
+        StrategyAction::Seed { .. } => "seed",
+        StrategyAction::Flat => "flat",
+        StrategyAction::Hold { .. } => "hold",
+        StrategyAction::Roll {
+            trigger: RollTrigger::MarketDominant,
+            ..
+        } => "roll_market",
+        StrategyAction::Roll {
+            trigger: RollTrigger::DeadlineExit,
+            ..
+        } => "roll_deadline",
+        StrategyAction::Flatten { .. } => "flatten",
+        StrategyAction::BlockedMissingDeadline { .. } => "blocked",
+    }
+}
+
+fn apply_action(cur: Option<Month>, a: &StrategyAction) -> Option<Month> {
+    match *a {
+        StrategyAction::Seed { contract } | StrategyAction::Hold { contract } => Some(contract),
+        StrategyAction::Roll { to, .. } => Some(to),
+        StrategyAction::Flatten { .. } | StrategyAction::Flat => None,
+        StrategyAction::BlockedMissingDeadline { .. } => cur,
+    }
+}
+
+/// Trading days observed in `lseg_open_interest` for `product`, with holiday copies removed
+/// (identical to `cme_roll_evidence::calendar`).
+async fn load_calendar(pool: &PgPool, product: &str, from: NaiveDate) -> Result<Calendar> {
+    let pattern = format!("^{product}[FGHJKMNQUVXZ][0-9]{{1,2}}$");
+    let rows: Vec<(NaiveDate,)> = sqlx::query_as(
+        "WITH v AS (
+             SELECT ric, oi_date, (array_agg(open_interest ORDER BY first_published_ns DESC))[1] AS oi
+             FROM lseg_open_interest.observations
+             WHERE ric ~ $1 AND oi_date >= $2 GROUP BY 1, 2),
+         t AS (SELECT oi_date, sum(oi) AS total FROM v GROUP BY 1),
+         l AS (SELECT oi_date, total, lag(total) OVER (ORDER BY oi_date) AS prev FROM t)
+         SELECT oi_date FROM l WHERE prev IS NULL OR total <> prev ORDER BY 1",
+    )
+    .bind(&pattern)
+    .bind(from)
+    .fetch_all(pool)
+    .await?;
+    Ok(Calendar(rows.into_iter().map(|(d,)| d).collect()))
+}
+
+struct DailyRec {
+    trading_day: NaiveDate,
+    market_contract: Option<String>,
+    market_ric: Option<String>,
+    market_reason: String,
+    oi_date: Option<NaiveDate>,
+    activity_date: Option<NaiveDate>,
+    lag_days: Option<i32>,
+    from_contract: Option<String>,
+    from_ric: Option<String>,
+    cand_contract: Option<String>,
+    cand_ric: Option<String>,
+    from_oi: Option<i64>,
+    cand_oi: Option<i64>,
+    from_volume: Option<i64>,
+    cand_volume: Option<i64>,
+    from_depth: Option<f64>,
+    cand_depth: Option<f64>,
+    r_oi: Option<f64>,
+    r_volume: Option<f64>,
+    r_depth: Option<f64>,
+    combined_score: Option<f64>,
+    long_contract: Option<String>,
+    long_ric: Option<String>,
+    long_action: String,
+    long_deadline_date: Option<NaiveDate>,
+    long_deadline_kind: Option<String>,
+    long_exit_day: Option<NaiveDate>,
+    short_contract: Option<String>,
+    short_ric: Option<String>,
+    short_action: String,
+    short_deadline_date: Option<NaiveDate>,
+    short_deadline_kind: Option<String>,
+    short_exit_day: Option<NaiveDate>,
+}
+
+struct EventRec {
+    track: &'static str,
+    effective_day: NaiveDate,
+    from_contract: String,
+    from_ric: String,
+    to_contract: Option<String>,
+    to_ric: Option<String>,
+    trigger_reason: String,
+    combined_score: Option<f64>,
+    r_oi: Option<f64>,
+    r_volume: Option<f64>,
+    r_depth: Option<f64>,
+    from_oi: Option<i64>,
+    to_oi: Option<i64>,
+    from_volume: Option<i64>,
+    to_volume: Option<i64>,
+    from_depth: Option<f64>,
+    to_depth: Option<f64>,
+    deadline_date: Option<NaiveDate>,
+    days_before_deadline: Option<i32>,
+    summary_zh: String,
+}
+
+fn fmt_opt_f(v: Option<f64>, suffix: &str) -> String {
+    match v {
+        Some(x) => format!("{x:.2}{suffix}"),
+        None => "—".to_string(),
+    }
+}
+
+fn trading_days_between(cal: &Calendar, from_idx: usize, target_date: NaiveDate) -> Option<i32> {
+    let target_idx = cal.0.partition_point(|d| *d < target_date);
+    Some(target_idx as i32 - from_idx as i32)
+}
+
+async fn build_product(
+    pool: &PgPool,
+    schema: &str,
+    product: &str,
+    start: NaiveDate,
+    threshold: f64,
+    buffer_sessions: usize,
+) -> Result<(usize, usize)> {
+    let warm = start - chrono::Duration::days(14);
+    let cal = load_calendar(pool, product, warm).await?;
+    if cal.0.is_empty() {
+        log::warn!("{product}: no OI calendar dates; skipping");
+        return Ok((0, 0));
+    }
+
+    // Load Layer-2 deadlines from PostgreSQL cme_roll.contract_deadlines.
+    let raw_deadlines = load_deadlines_for_product(pool, schema, product).await?;
+    let policy = AccountPolicy::default();
+    let mut long_dls: BTreeMap<Month, AccountDeadline> = BTreeMap::new();
+    let mut short_dls: BTreeMap<Month, AccountDeadline> = BTreeMap::new();
+    let months_seen: Vec<Month> = raw_deadlines.iter().map(|r| r.contract_month).collect();
+    for m in months_seen {
+        if let std::collections::btree_map::Entry::Vacant(ent) = long_dls.entry(m) {
+            if let Some(dl) = resolve_account_deadline(&raw_deadlines, m, Direction::Long, &policy)
+            {
+                ent.insert(dl);
+            }
+        }
+        if let std::collections::btree_map::Entry::Vacant(ent) = short_dls.entry(m) {
+            if let Some(dl) = resolve_account_deadline(&raw_deadlines, m, Direction::Short, &policy)
+            {
+                ent.insert(dl);
+            }
+        }
+    }
+
+    // Load daily_indicators if present for this product.
+    let mut activity: BTreeMap<NaiveDate, Vec<(Month, Activity)>> = BTreeMap::new();
+    let ind_rows: Vec<(String, NaiveDate, i64, Option<f64>)> = sqlx::query_as(
+        "SELECT contract_month, trade_date, volume, depth_twa FROM cme_roll.daily_indicators
+         WHERE product = $1 AND trade_date >= $2",
+    )
+    .bind(product)
+    .bind(warm)
+    .fetch_all(pool)
+    .await?;
+    let has_indicators = !ind_rows.is_empty();
+    for (m, d, v, dep) in ind_rows {
+        activity.entry(d).or_default().push((
+            Month::parse(&m)?,
+            Activity {
+                volume: v.max(0) as u64,
+                depth: dep,
+            },
+        ));
+    }
+
+    let mut cfg = RuleConfig::market_v2();
+    cfg.threshold = threshold;
+    cfg.indicators = true; // Geometric mean naturally falls back to OI alone when activity is empty!
+    cfg.next_only = product == "CL";
+    let mut engine = Engine::new(product, cfg.clone());
+
+    let pattern = format!("^{product}[FGHJKMNQUVXZ][0-9]{{1,2}}$");
+    let mut oi_stream = sqlx::query(
+        "SELECT ric, oi_date, open_interest, first_published_ns
+         FROM lseg_open_interest.observations
+         WHERE ric ~ $1 AND oi_date >= $2
+         ORDER BY first_published_ns",
+    )
+    .bind(&pattern)
+    .bind(warm)
+    .fetch(pool);
+
+    let mut fed_until: Option<NaiveDate> = None;
+    let mut pending: Option<(String, NaiveDate, i64, i64)> = None;
+    let mut held_long: Option<Month> = None;
+    let mut held_short: Option<Month> = None;
+    let mut daily_recs: Vec<DailyRec> = Vec::new();
+    let mut events: Vec<EventRec> = Vec::new();
+
+    let first = cal.0.partition_point(|d| *d < start);
+    for e_idx in first..cal.0.len() {
+        let e = cal.0[e_idx];
+        let cutoff = cutoff_ns(&cfg, e);
+
+        // Feed finished trade-date activity strictly before E.
+        let from_bound = fed_until.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+        for (d, list) in activity.range((from_bound, std::ops::Bound::Excluded(e))) {
+            for (m, a) in list {
+                engine.observe_activity(*m, *d, *a);
+            }
+            fed_until = Some(*d);
+        }
+
+        // Feed OI published on or before 16:55 CT cutoff.
+        loop {
+            if pending.is_none() {
+                pending = match oi_stream.try_next().await? {
+                    Some(r) => Some((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?, r.try_get(3)?)),
+                    None => break,
+                };
+            }
+            let (ric, oi_date, val, published) = pending.as_ref().unwrap();
+            if *published > cutoff {
+                break;
+            }
+            let is_copy = cal.index_of(*oi_date).is_none()
+                && *oi_date >= cal.0[0]
+                && oi_date <= cal.0.last().unwrap();
+            if !is_copy {
+                if let Some(m) = parse_ric(product, ric, Month::of(*oi_date)) {
+                    engine.observe(m, *oi_date, *val);
+                }
+            }
+            pending = None;
+        }
+
+        // Layer 1: pure market dominant decision.
+        let mkt_before = engine.current();
+        let dec = engine.decide_market(&cal, e_idx);
+
+        // Extract raw values for the compared pair (mkt_before vs best candidate).
+        let cand_month = dec
+            .score
+            .map(|s| s.month)
+            .or_else(|| dec.best.map(|(m, _)| m));
+        let from_oi = mkt_before.and_then(|m| dec.oi_date.and_then(|d| engine.oi_at(m, d)));
+        let cand_oi = cand_month.and_then(|m| dec.oi_date.and_then(|d| engine.oi_at(m, d)));
+        let from_act =
+            mkt_before.and_then(|m| dec.activity_date.and_then(|d| engine.activity_at(m, d)));
+        let cand_act =
+            cand_month.and_then(|m| dec.activity_date.and_then(|d| engine.activity_at(m, d)));
+
+        let r_oi = dec.score.and_then(|s| s.oi);
+        let r_volume = dec.score.and_then(|s| s.volume);
+        let r_depth = dec.score.and_then(|s| s.depth);
+        let combined_score = dec.score.map(|s| s.score);
+
+        // Record Layer-1 roll event if market dominant switched.
+        if let (Some(from_m), Some(to_m)) = (mkt_before, dec.contract) {
+            if from_m != to_m {
+                let dl_date = long_dls.get(&from_m).map(|d| d.deadline_local.date());
+                let days_before = dl_date.and_then(|dd| trading_days_between(&cal, e_idx, dd));
+                let summary_zh = match dec.reason {
+                    Reason::Score => format!(
+                        "层1综合分 {} > {:.2}×（OI {} · 成交量 {} · L2 {}）自然换月{}",
+                        fmt_opt_f(combined_score, ""),
+                        threshold,
+                        fmt_opt_f(r_oi, "×"),
+                        fmt_opt_f(r_volume, "×"),
+                        fmt_opt_f(r_depth, "×"),
+                        days_before
+                            .map(|n| format!("，距多头截止 {n} 交易日"))
+                            .unwrap_or_default()
+                    ),
+                    Reason::Expired => format!(
+                        "旧合约 {} 停止发布 OI（超过 {} 交易日），被动切往 {}",
+                        from_m.ric(product),
+                        cfg.stale_days,
+                        to_m.ric(product)
+                    ),
+                    _ => format!("层1换月 ({})", reason_str(dec.reason)),
+                };
+                events.push(EventRec {
+                    track: "market_v2",
+                    effective_day: e,
+                    from_contract: from_m.to_string(),
+                    from_ric: from_m.ric(product),
+                    to_contract: Some(to_m.to_string()),
+                    to_ric: Some(to_m.ric(product)),
+                    trigger_reason: reason_str(dec.reason).to_string(),
+                    combined_score,
+                    r_oi,
+                    r_volume,
+                    r_depth,
+                    from_oi,
+                    to_oi: cand_oi,
+                    from_volume: from_act.map(|a| a.volume as i64),
+                    to_volume: cand_act.map(|a| a.volume as i64),
+                    from_depth: from_act.and_then(|a| a.depth),
+                    to_depth: cand_act.and_then(|a| a.depth),
+                    deadline_date: dl_date,
+                    days_before_deadline: days_before,
+                    summary_zh,
+                });
+            }
+        }
+
+        // Layer 2 + Layer 3: Long & Short strategies.
+        let long_before = held_long;
+        let long_act =
+            resolve_strategy_action(e, &cal, held_long, dec.contract, &long_dls, buffer_sessions);
+        held_long = apply_action(held_long, &long_act);
+
+        let short_before = held_short;
+        let short_act = resolve_strategy_action(
+            e,
+            &cal,
+            held_short,
+            dec.contract,
+            &short_dls,
+            buffer_sessions,
+        );
+        held_short = apply_action(held_short, &short_act);
+
+        // Emit strategy_long & strategy_short roll/flatten events.
+        for (track, before_opt, act, dls, label) in [
+            ("strategy_long", long_before, &long_act, &long_dls, "多头"),
+            (
+                "strategy_short",
+                short_before,
+                &short_act,
+                &short_dls,
+                "空头",
+            ),
+        ] {
+            match act {
+                StrategyAction::Roll { from, to, trigger } => {
+                    let dl = dls.get(from);
+                    let dl_date = dl.map(|d| d.deadline_local.date());
+                    let days_before = dl_date.and_then(|dd| trading_days_between(&cal, e_idx, dd));
+                    let summary_zh = match trigger {
+                        RollTrigger::MarketDominant => format!(
+                            "{label}跟随层1自然换月：综合分 {}（OI {} · 量 {} · L2 {}）{}",
+                            fmt_opt_f(combined_score, ""),
+                            fmt_opt_f(r_oi, "×"),
+                            fmt_opt_f(r_volume, "×"),
+                            fmt_opt_f(r_depth, "×"),
+                            days_before
+                                .map(|n| format!("，距{label}红线 {n} 交易日"))
+                                .unwrap_or_default()
+                        ),
+                        RollTrigger::DeadlineExit => format!(
+                            "{label}到达层3安全退出日（红线前 {buffer_sessions} 交易时段），切往安全远月 {}（当日综合分 {}）",
+                            to.ric(product),
+                            fmt_opt_f(combined_score, "")
+                        ),
+                    };
+                    events.push(EventRec {
+                        track,
+                        effective_day: e,
+                        from_contract: from.to_string(),
+                        from_ric: from.ric(product),
+                        to_contract: Some(to.to_string()),
+                        to_ric: Some(to.ric(product)),
+                        trigger_reason: action_str(act).to_string(),
+                        combined_score,
+                        r_oi,
+                        r_volume,
+                        r_depth,
+                        from_oi,
+                        to_oi: cand_oi,
+                        from_volume: from_act.map(|a| a.volume as i64),
+                        to_volume: cand_act.map(|a| a.volume as i64),
+                        from_depth: from_act.and_then(|a| a.depth),
+                        to_depth: cand_act.and_then(|a| a.depth),
+                        deadline_date: dl_date,
+                        days_before_deadline: days_before,
+                        summary_zh,
+                    });
+                }
+                StrategyAction::Flatten {
+                    contract,
+                    exit_day,
+                    deadline,
+                } => {
+                    let dl_date = deadline.deadline_local.date();
+                    let days_before = trading_days_between(&cal, e_idx, dl_date);
+                    let summary_zh = format!(
+                        "{label}到达退出日 {exit_day}（红线 {dl_date} 前 {buffer_sessions} 交易时段），但层1尚未切出（综合分 {}）→ 强制平仓空仓",
+                        fmt_opt_f(combined_score, "")
+                    );
+                    events.push(EventRec {
+                        track,
+                        effective_day: e,
+                        from_contract: contract.to_string(),
+                        from_ric: contract.ric(product),
+                        to_contract: None,
+                        to_ric: None,
+                        trigger_reason: "flatten".to_string(),
+                        combined_score,
+                        r_oi,
+                        r_volume,
+                        r_depth,
+                        from_oi,
+                        to_oi: cand_oi,
+                        from_volume: from_act.map(|a| a.volume as i64),
+                        to_volume: cand_act.map(|a| a.volume as i64),
+                        from_depth: from_act.and_then(|a| a.depth),
+                        to_depth: cand_act.and_then(|a| a.depth),
+                        deadline_date: Some(dl_date),
+                        days_before_deadline: days_before,
+                        summary_zh,
+                    });
+                }
+                StrategyAction::Seed { contract } if before_opt.is_none() && e_idx > first => {
+                    // Re-entry after a Flatten period once Layer 1 has moved to a safe new contract.
+                    let dl_date = dls.get(contract).map(|d| d.deadline_local.date());
+                    let days_before = dl_date.and_then(|dd| trading_days_between(&cal, e_idx, dd));
+                    events.push(EventRec {
+                        track,
+                        effective_day: e,
+                        from_contract: "FLAT".into(),
+                        from_ric: "FLAT".into(),
+                        to_contract: Some(contract.to_string()),
+                        to_ric: Some(contract.ric(product)),
+                        trigger_reason: "reenter".into(),
+                        combined_score,
+                        r_oi,
+                        r_volume,
+                        r_depth,
+                        from_oi,
+                        to_oi: cand_oi,
+                        from_volume: from_act.map(|a| a.volume as i64),
+                        to_volume: cand_act.map(|a| a.volume as i64),
+                        from_depth: from_act.and_then(|a| a.depth),
+                        to_depth: cand_act.and_then(|a| a.depth),
+                        deadline_date: dl_date,
+                        days_before_deadline: days_before,
+                        summary_zh: format!(
+                            "{label}空仓后层1已切至安全新主力 {}，重新入场",
+                            contract.ric(product)
+                        ),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        let long_dl_cur = held_long.and_then(|m| long_dls.get(&m));
+        let short_dl_cur = held_short.and_then(|m| short_dls.get(&m));
+
+        daily_recs.push(DailyRec {
+            trading_day: e,
+            market_contract: dec.contract.map(|m| m.to_string()),
+            market_ric: dec.contract.map(|m| m.ric(product)),
+            market_reason: reason_str(dec.reason).to_string(),
+            oi_date: dec.oi_date,
+            activity_date: dec.activity_date,
+            lag_days: dec.lag.map(|l| l as i32),
+            from_contract: mkt_before.map(|m| m.to_string()),
+            from_ric: mkt_before.map(|m| m.ric(product)),
+            cand_contract: cand_month.map(|m| m.to_string()),
+            cand_ric: cand_month.map(|m| m.ric(product)),
+            from_oi,
+            cand_oi,
+            from_volume: from_act.map(|a| a.volume as i64),
+            cand_volume: cand_act.map(|a| a.volume as i64),
+            from_depth: from_act.and_then(|a| a.depth),
+            cand_depth: cand_act.and_then(|a| a.depth),
+            r_oi,
+            r_volume,
+            r_depth,
+            combined_score,
+            long_contract: held_long.map(|m| m.to_string()),
+            long_ric: held_long.map(|m| m.ric(product)),
+            long_action: action_str(&long_act).to_string(),
+            long_deadline_date: long_dl_cur.map(|d| d.deadline_local.date()),
+            long_deadline_kind: long_dl_cur.map(|d| d.constraint_kind.as_str().to_string()),
+            long_exit_day: long_dl_cur.and_then(|d| strategy_exit_day(&cal, d, buffer_sessions)),
+            short_contract: held_short.map(|m| m.to_string()),
+            short_ric: held_short.map(|m| m.ric(product)),
+            short_action: action_str(&short_act).to_string(),
+            short_deadline_date: short_dl_cur.map(|d| d.deadline_local.date()),
+            short_deadline_kind: short_dl_cur.map(|d| d.constraint_kind.as_str().to_string()),
+            short_exit_day: short_dl_cur.and_then(|d| strategy_exit_day(&cal, d, buffer_sessions)),
+        });
+    }
+
+    // Write atomically per product.
+    let mut tx = pool.begin().await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM {schema}.roll_daily WHERE product = $1"
+    )))
+    .bind(product)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "DELETE FROM {schema}.roll_events WHERE product = $1"
+    )))
+    .bind(product)
+    .execute(&mut *tx)
+    .await?;
+
+    let ins_daily = format!(
+        "INSERT INTO {schema}.roll_daily ( \
+            product, trading_day, market_contract, market_ric, market_reason, \
+            oi_date, activity_date, lag_days, \
+            from_contract, from_ric, cand_contract, cand_ric, \
+            from_oi, cand_oi, from_volume, cand_volume, from_depth, cand_depth, \
+            r_oi, r_volume, r_depth, combined_score, \
+            long_contract, long_ric, long_action, long_deadline_date, long_deadline_kind, long_exit_day, \
+            short_contract, short_ric, short_action, short_deadline_date, short_deadline_kind, short_exit_day, \
+            buffer_sessions \
+         ) VALUES ( \
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22, \
+            $23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35 \
+         )"
+    );
+    for r in &daily_recs {
+        sqlx::query(AssertSqlSafe(ins_daily.clone()))
+            .bind(product)
+            .bind(r.trading_day)
+            .bind(&r.market_contract)
+            .bind(&r.market_ric)
+            .bind(&r.market_reason)
+            .bind(r.oi_date)
+            .bind(r.activity_date)
+            .bind(r.lag_days)
+            .bind(&r.from_contract)
+            .bind(&r.from_ric)
+            .bind(&r.cand_contract)
+            .bind(&r.cand_ric)
+            .bind(r.from_oi)
+            .bind(r.cand_oi)
+            .bind(r.from_volume)
+            .bind(r.cand_volume)
+            .bind(r.from_depth)
+            .bind(r.cand_depth)
+            .bind(r.r_oi)
+            .bind(r.r_volume)
+            .bind(r.r_depth)
+            .bind(r.combined_score)
+            .bind(&r.long_contract)
+            .bind(&r.long_ric)
+            .bind(&r.long_action)
+            .bind(r.long_deadline_date)
+            .bind(&r.long_deadline_kind)
+            .bind(r.long_exit_day)
+            .bind(&r.short_contract)
+            .bind(&r.short_ric)
+            .bind(&r.short_action)
+            .bind(r.short_deadline_date)
+            .bind(&r.short_deadline_kind)
+            .bind(r.short_exit_day)
+            .bind(buffer_sessions as i32)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let ins_event = format!(
+        "INSERT INTO {schema}.roll_events ( \
+            product, track, effective_day, from_contract, from_ric, to_contract, to_ric, \
+            trigger_reason, combined_score, r_oi, r_volume, r_depth, \
+            from_oi, to_oi, from_volume, to_volume, from_depth, to_depth, \
+            deadline_date, days_before_deadline, summary_zh \
+         ) VALUES ( \
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21 \
+         )"
+    );
+    for ev in &events {
+        sqlx::query(AssertSqlSafe(ins_event.clone()))
+            .bind(product)
+            .bind(ev.track)
+            .bind(ev.effective_day)
+            .bind(&ev.from_contract)
+            .bind(&ev.from_ric)
+            .bind(&ev.to_contract)
+            .bind(&ev.to_ric)
+            .bind(&ev.trigger_reason)
+            .bind(ev.combined_score)
+            .bind(ev.r_oi)
+            .bind(ev.r_volume)
+            .bind(ev.r_depth)
+            .bind(ev.from_oi)
+            .bind(ev.to_oi)
+            .bind(ev.from_volume)
+            .bind(ev.to_volume)
+            .bind(ev.from_depth)
+            .bind(ev.to_depth)
+            .bind(ev.deadline_date)
+            .bind(ev.days_before_deadline)
+            .bind(&ev.summary_zh)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for ev in &events {
+        *counts.entry(ev.track).or_default() += 1;
+    }
+    log::info!(
+        "{product}: {} days, events={:?} (indicators={has_indicators})",
+        daily_recs.len(),
+        counts
+    );
+    Ok((daily_recs.len(), events.len()))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args = Args::parse();
+    validate_schema_name(&args.schema)?;
+
+    let db_url = resolve_database_url(args.database_url.as_deref());
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&db_url)
+        .await
+        .context("connect to PostgreSQL market_metadata")?;
+
+    let ddl = if args.schema == DEFAULT_SCHEMA {
+        ROLL_HISTORY_SQL.to_string()
+    } else {
+        ROLL_HISTORY_SQL
+            .replace(
+                "CREATE SCHEMA IF NOT EXISTS cme_roll",
+                &format!("CREATE SCHEMA IF NOT EXISTS {}", args.schema),
+            )
+            .replace("cme_roll.", &format!("{}.", args.schema))
+    };
+    sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&pool).await?;
+
+    let targets: Vec<String> = if args.products.is_empty() {
+        PRODUCTS.iter().map(|(p, _)| (*p).to_string()).collect()
+    } else {
+        args.products.clone()
+    };
+
+    let mut total_days = 0usize;
+    let mut total_events = 0usize;
+    for prod in &targets {
+        let (d, ev) = build_product(
+            &pool,
+            &args.schema,
+            prod,
+            args.start,
+            args.threshold,
+            args.buffer_sessions,
+        )
+        .await?;
+        total_days += d;
+        total_events += ev;
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "products": targets.len(),
+            "total_days": total_days,
+            "total_events": total_events,
+            "threshold": args.threshold,
+            "buffer_sessions": args.buffer_sessions,
+        })
+    );
+    Ok(())
+}

@@ -208,6 +208,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/dashboard/roll-rules/product",
             get(roll_rules_product_api),
         )
+        .route(
+            "/api/dashboard/roll-rules/history",
+            get(roll_rules_history_api),
+        )
         .with_state(state)
 }
 
@@ -251,6 +255,21 @@ async fn roll_rules_product_api(
     Query(q): Query<RollRulesProdQ>,
 ) -> Response {
     match roll_rules::product_detail(&st, q.exchange.as_deref(), &q.product).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RollHistoryQ {
+    product: String,
+}
+
+async fn roll_rules_history_api(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<RollHistoryQ>,
+) -> Response {
+    match roll_rules::roll_history(&st, &q.product).await {
         Ok(v) => Json(v).into_response(),
         Err((c, e)) => err(c, &e),
     }
