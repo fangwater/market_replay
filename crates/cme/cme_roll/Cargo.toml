@@ -11,7 +11,13 @@ path = "src/lib.rs"
 name = "cme_roll_evidence"
 path = "src/bin/cme_roll_evidence.rs"
 
+[[bin]]
+name = "cme_roll_indicators"
+path = "src/bin/cme_roll_indicators.rs"
+
 [dependencies]
+arrow-array = "=54.3.1"
+parquet = { version = "=54.3.1", default-features = false, features = ["arrow", "zstd", "snap"] }
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.8"

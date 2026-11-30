@@ -755,6 +755,7 @@ name = "cme_roll"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrow-array",
  "chrono",
  "chrono-tz 0.8.6",
  "clap",
@@ -762,6 +763,7 @@ dependencies = [
  "env_logger 0.10.2",
  "futures-util",
  "log",
+ "parquet",
  "serde",
  "serde_json",
  "sqlx",
