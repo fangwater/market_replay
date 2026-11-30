@@ -13,7 +13,7 @@ use arrow_array::{Array, Float64Array, StringArray, UInt32Array, UInt64Array};
 use chrono::{NaiveDate, NaiveTime};
 use clap::Parser;
 use cme_roll::{
-    contract::{parse_ric, Month},
+    contract::{parse_ric, Month, CME_GROUP_PRODUCTS},
     indicators::{Accumulator, Book, Minute},
 };
 use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ProjectionMask};
@@ -28,30 +28,11 @@ use std::{
 const METHOD: &str = "cme_roll_indicators_v1";
 const AGGREGATION_WORKERS: usize = 2; // lseg_delivery::limits::AGGREGATION_WORKERS
 
-/// The 15 roll products (CL deferred) and their exchange directory.
-const PRODUCTS: [(&str, &str); 15] = [
-    ("ES", "cme"),
-    ("NQ", "cme"),
-    ("RTY", "cme"),
-    ("YM", "cbot"),
-    ("URO", "cme"),
-    ("JY", "cme"),
-    ("GC", "comex"),
-    ("SI", "comex"),
-    ("HG", "comex"),
-    ("TU", "cbot"),
-    ("FV", "cbot"),
-    ("TY", "cbot"),
-    ("TN", "cbot"),
-    ("US", "cbot"),
-    ("AUL", "cbot"),
-];
-
 #[derive(Parser)]
 struct Args {
     #[arg(long, default_value = "/mnt/nfs/30.100_cta_data/lseg")]
     delivery: PathBuf,
-    /// Default: all 15.
+    /// Default: all 53 CME Group products.
     #[arg(long, value_delimiter = ',')]
     products: Vec<String>,
     #[arg(long, default_value_t = 2020)]
@@ -77,7 +58,7 @@ struct Contract {
 
 fn contracts(a: &Args) -> Result<Vec<Contract>> {
     let mut out: BTreeMap<(String, Month), Vec<(String, PathBuf)>> = BTreeMap::new();
-    for (p, ex) in PRODUCTS {
+    for (p, ex) in CME_GROUP_PRODUCTS {
         if !a.products.is_empty() && !a.products.iter().any(|x| x == p) {
             continue;
         }
@@ -324,7 +305,7 @@ fn main() -> Result<()> {
         "--workers must be 1..={AGGREGATION_WORKERS}"
     );
     for p in &a.products {
-        if !PRODUCTS.iter().any(|(x, _)| x == p) {
+        if !CME_GROUP_PRODUCTS.iter().any(|(x, _)| x == p) {
             bail!("unknown product {p}");
         }
     }

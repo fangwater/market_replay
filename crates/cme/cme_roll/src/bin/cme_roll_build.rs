@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use clap::Parser;
 use cme_roll::{
-    contract::{parse_ric, Month, PRODUCTS},
+    contract::{parse_ric, Month, CME_GROUP_PRODUCTS},
     deadlines::{
         load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action,
         strategy_exit_day, AccountDeadline, AccountPolicy, Direction, RollTrigger, StrategyAction,
@@ -27,7 +27,7 @@ struct Args {
     /// Start trading date.
     #[arg(long, default_value = "2020-01-02")]
     start: NaiveDate,
-    /// Products to build (comma-separated; default: all 16 CME products).
+    /// Products to build (comma-separated; default: all 53 CME Group products).
     #[arg(long, value_delimiter = ',')]
     products: Vec<String>,
     /// Layer-1 combined score threshold.
@@ -705,7 +705,10 @@ async fn main() -> Result<()> {
     sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&pool).await?;
 
     let targets: Vec<String> = if args.products.is_empty() {
-        PRODUCTS.iter().map(|(p, _)| (*p).to_string()).collect()
+        CME_GROUP_PRODUCTS
+            .iter()
+            .map(|(p, _)| (*p).to_string())
+            .collect()
     } else {
         args.products.clone()
     };

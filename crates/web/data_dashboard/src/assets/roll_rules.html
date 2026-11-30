@@ -543,8 +543,18 @@ tbody tr.selected { background: var(--accent-soft); }
     <div class="controls" style="border-bottom:1px solid var(--border); background:#fbfbfa;">
       <div class="ctrl-row">
         <div class="ctrl-group">
-          <label class="cg-label">CME 16 品种</label>
-          <div class="btn-group" id="histProdGroup"></div>
+          <label class="cg-label">CME 集团分所</label>
+          <div class="btn-group" id="histExGroup">
+            <button data-ex="all" class="active">全部</button>
+            <button data-ex="cbot">CBOT</button>
+            <button data-ex="cme">CME</button>
+            <button data-ex="comex">COMEX</button>
+            <button data-ex="nymex">NYMEX</button>
+          </div>
+        </div>
+        <div class="ctrl-group" style="flex:1; min-width:260px;">
+          <label class="cg-label" id="histProdLabel">已生成品种</label>
+          <div class="btn-group" id="histProdGroup" style="max-width:100%;"></div>
         </div>
       </div>
       <div class="ctrl-row">
@@ -684,17 +694,11 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtN = (n) => n == null ? "–" : Number(n).toLocaleString("zh-CN");
 
-const CME16_EX = {
-  ES: "cme", NQ: "cme", RTY: "cme", YM: "cbot",
-  URO: "cme", JY: "cme",
-  GC: "comex", SI: "comex", HG: "comex", CL: "nymex",
-  TU: "cbot", FV: "cbot", TY: "cbot", TN: "cbot", US: "cbot", AUL: "cbot",
-};
-
 const state = {
   overview: null,
   productData: null,
   historyData: null,
+  histExFilter: "all",
   histProd: "TY",
   histZoom: "roll20",         // roll20 | 2026..2020 | all
   histTrack: "strategy_long", // strategy_long | strategy_short | market_v2
@@ -713,6 +717,14 @@ const state = {
   activeTab: "events",
   searchText: "",
 };
+
+function exchangeOfProduct(prod) {
+  if (state.overview && state.overview.products) {
+    const hit = state.overview.products.find((p) => p.product === prod && p.is_lseg);
+    if (hit) return hit.exchange_dir;
+  }
+  return "";
+}
 
 const API_BASE = (() => {
   const p = location.pathname.replace(/\/roll-rules\/?$/, "/");
@@ -1380,9 +1392,14 @@ function histTrackEvents() {
 }
 
 function populateHistProdButtons() {
-  const avail = (state.historyData && state.historyData.available_products) || Object.keys(CME16_EX);
+  const avail = (state.historyData && state.historyData.available_products) || [];
+  const filtered = state.histExFilter === "all"
+    ? avail
+    : avail.filter((p) => exchangeOfProduct(p) === state.histExFilter);
+  const lbl = $("histProdLabel");
+  if (lbl) lbl.textContent = `已生成品种 (${filtered.length}/${avail.length})`;
   const wrap = $("histProdGroup");
-  wrap.innerHTML = avail.map((p) =>
+  wrap.innerHTML = filtered.map((p) =>
     `<button data-p="${esc(p)}" class="${p === state.histProd ? "active" : ""}">${esc(p)}</button>`
   ).join("");
   wrap.querySelectorAll("button").forEach((btn) => {
@@ -1390,9 +1407,10 @@ function populateHistProdButtons() {
       const p = btn.dataset.p;
       state.histProd = p;
       state.histFocusEventIdx = -1;
-      if (CME16_EX[p]) {
+      const ex = exchangeOfProduct(p);
+      if (ex) {
         state.filterEx = "";
-        state.selectedEx = CME16_EX[p];
+        state.selectedEx = ex;
         state.selectedProd = p;
         populateSelectors();
         loadSelectedProduct();
@@ -1699,11 +1717,10 @@ async function loadSelectedProduct() {
   try {
     const qs = `exchange=${encodeURIComponent(state.selectedEx)}&product=${encodeURIComponent(state.selectedProd)}`;
     state.productData = await fetchJson(`api/dashboard/roll-rules/product?${qs}`);
-    if (CME16_EX[state.selectedProd]) {
+    const avail = (state.historyData && state.historyData.available_products) || [];
+    if (!state.historyData || avail.includes(state.selectedProd)) {
       state.histProd = state.selectedProd;
       state.histFocusEventIdx = -1;
-      await loadHistory(state.histProd);
-    } else if (!state.historyData) {
       await loadHistory(state.histProd);
     }
     $("loadTimeTag").textContent = `查询 ${(performance.now() - t0).toFixed(0)} ms`;
@@ -1770,6 +1787,10 @@ bindBtnGroup("l1ThreshGroup", (btn) => {
 });
 ["simOi", "simVol", "simDepth"].forEach((id) => $(id).addEventListener("input", renderFlowchart));
 
+bindBtnGroup("histExGroup", (btn) => {
+  state.histExFilter = btn.dataset.ex;
+  populateHistProdButtons();
+});
 bindBtnGroup("histZoomGroup", (btn) => {
   state.histZoom = btn.dataset.z;
   renderHistoryCharts();

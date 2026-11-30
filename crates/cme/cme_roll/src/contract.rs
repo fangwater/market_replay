@@ -23,6 +23,69 @@ pub const PRODUCTS: [(&str, RiskClass); 16] = [
     ("AUL", RiskClass::FirstIntentionDay),
 ];
 
+/// Full CME Group roster (53 products across CBOT, CME, COMEX, NYMEX) that have both
+/// historical 2020–2026 OI and verified Layer-2 deadlines in `cme_roll.contract_deadlines`.
+/// Each entry is `(lseg_product, lseg_exchange_dir)`.
+pub const CME_GROUP_PRODUCTS: [(&str, &str); 53] = [
+    // CBOT (16)
+    ("AUL", "cbot"),
+    ("BO", "cbot"),
+    ("C", "cbot"),
+    ("FF", "cbot"),
+    ("FV", "cbot"),
+    ("KW", "cbot"),
+    ("S", "cbot"),
+    ("SM", "cbot"),
+    ("TN", "cbot"),
+    ("TU", "cbot"),
+    ("TY", "cbot"),
+    ("US", "cbot"),
+    ("W", "cbot"),
+    ("YM", "cbot"),
+    ("YR", "cbot"),
+    ("ZP", "cbot"),
+    // CME (25)
+    ("AD", "cme"),
+    ("BP", "cme"),
+    ("BR", "cme"),
+    ("BTC", "cme"),
+    ("CD", "cme"),
+    ("DM", "cme"),
+    ("ES", "cme"),
+    ("FC", "cme"),
+    ("IBV", "cme"),
+    ("JY", "cme"),
+    ("LH", "cme"),
+    ("MP", "cme"),
+    ("NE", "cme"),
+    ("NOKA", "cme"),
+    ("NQ", "cme"),
+    ("PHC", "cme"),
+    ("PLZ", "cme"),
+    ("RA", "cme"),
+    ("RTY", "cme"),
+    ("S1R", "cme"),
+    ("SEKA", "cme"),
+    ("SF", "cme"),
+    ("SRI", "cme"),
+    ("TPY", "cme"),
+    ("URO", "cme"),
+    // COMEX (5)
+    ("ALI", "comex"),
+    ("GC", "comex"),
+    ("HG", "comex"),
+    ("HRC", "comex"),
+    ("SI", "comex"),
+    // NYMEX (7)
+    ("CL", "nymex"),
+    ("HO", "nymex"),
+    ("JKM", "nymex"),
+    ("NG", "nymex"),
+    ("PA", "nymex"),
+    ("PL", "nymex"),
+    ("RB", "nymex"),
+];
+
 /// Which exchange date a contract's risk day is (see docs/cme_roll.md "期限保护").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiskClass {
