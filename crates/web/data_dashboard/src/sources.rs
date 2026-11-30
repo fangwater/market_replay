@@ -227,7 +227,7 @@ pub async fn refresh(st: &Arc<AppState>, name: &'static str) -> bool {
 
 /// One read-only psql query (default_transaction_read_only=on); rows split
 /// on the unit separator.
-async fn psql(st: &AppState, sql: &str) -> Result<Vec<Vec<String>>, String> {
+pub(crate) async fn psql(st: &AppState, sql: &str) -> Result<Vec<Vec<String>>, String> {
     let c = &st.cfg.cn;
     let _permit = st.io.acquire().await.map_err(|e| e.to_string())?;
     let mut cmd = tokio::process::Command::new(&c.psql);

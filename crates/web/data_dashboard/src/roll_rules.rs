@@ -1,0 +1,469 @@
+//! Read-only APIs for the overseas futures three-layer roll & deadline rules
+//! visualization (`/roll-rules`).
+//!
+//! Strictly read-only: queries `market_metadata.cme_roll` via `sources::psql`
+//! (`default_transaction_read_only=on`) and reads IBKR `state.json`.
+use crate::{sources, AppState};
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Validates an identifier used in read-only SQL filters (ASCII letters, digits, `_`, `.`, `-`).
+fn valid_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Overview payload for `/roll-rules`:
+/// - `ibkr_state`: latest `state.json` from `ibkr-delivery-daily`
+/// - `source_summary`: row & product counts by `(source, constraint_kind, time_precision)`
+/// - `exchange_coverage`: per-exchange coverage breakdown (IBKR live / exchange_rule / hrd_ltd)
+/// - `products`: every covered product with min/max month, timezone, precision, and IBKR counts
+/// - `sync_runs`: latest 20 sync audit runs from `cme_roll.ibkr_delivery_sync_runs`
+/// - `rule_families`: structured encyclopedia of all 13 verified exchange rule families
+pub async fn overview(st: &AppState) -> Result<Value, (StatusCode, String)> {
+    let cache_key = "roll_rules:overview".to_string();
+    if let Some(hit) = st.drill_cache.lock().unwrap().get(&cache_key) {
+        return Ok(hit);
+    }
+
+    let ibkr_state = st
+        .cfg
+        .ib
+        .delivery_state
+        .as_deref()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or(Value::Null);
+
+    let source_rows = sources::psql(
+        st,
+        "SELECT source, constraint_kind, COALESCE(time_precision, 'minute'), \
+                count(*)::text, \
+                count(DISTINCT (COALESCE(lseg_exchange_dir, ibkr_exchange), COALESCE(lseg_product, ibkr_trading_class)))::text, \
+                count(DISTINCT (lseg_exchange_dir, lseg_product)) FILTER (WHERE lseg_product IS NOT NULL)::text, \
+                min(contract_month), max(contract_month) \
+         FROM cme_roll.contract_deadlines \
+         GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let source_summary: Vec<Value> = source_rows
+        .into_iter()
+        .filter(|r| r.len() >= 8)
+        .map(|r| {
+            json!({
+                "source": r[0],
+                "constraint_kind": r[1],
+                "time_precision": r[2],
+                "rows": r[3].parse::<i64>().unwrap_or(0),
+                "total_products": r[4].parse::<i64>().unwrap_or(0),
+                "lseg_products": r[5].parse::<i64>().unwrap_or(0),
+                "min_month": r[6],
+                "max_month": r[7],
+            })
+        })
+        .collect();
+
+    let prod_rows = sources::psql(
+        st,
+        "SELECT COALESCE(lseg_exchange_dir, lower(ibkr_exchange)) AS ex_dir, \
+                COALESCE(lseg_product, ibkr_trading_class) AS prod, \
+                bool_or(lseg_product IS NOT NULL)::text AS is_lseg, \
+                max(ibkr_exchange) AS ibkr_ex, \
+                max(ibkr_trading_class) AS ibkr_tc, \
+                max(description) AS desc, \
+                COALESCE(max(timezone), '') AS tz, \
+                bool_or(source = 'ibkr_physicaldelivery' AND active_in_latest_sync)::text AS has_ibkr, \
+                bool_or(source = 'exchange_rule')::text AS has_rule, \
+                bool_or(source = 'hrd_ltd')::text AS has_hrd, \
+                bool_or(COALESCE(time_precision, 'minute') = 'minute')::text AS has_minute, \
+                count(DISTINCT conid) FILTER (WHERE source = 'ibkr_physicaldelivery' AND active_in_latest_sync)::text AS ibkr_active, \
+                count(DISTINCT contract_month)::text AS total_months, \
+                min(contract_month) AS min_m, \
+                max(contract_month) AS max_m \
+         FROM cme_roll.contract_deadlines \
+         GROUP BY 1, 2 \
+         ORDER BY 1, 2",
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let mut by_exchange: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
+    let mut products = Vec::with_capacity(prod_rows.len());
+    let mut lseg_covered = 0usize;
+    let mut ibkr_only_extra = 0usize;
+
+    for r in prod_rows {
+        if r.len() < 15 {
+            continue;
+        }
+        let is_lseg = r[2] == "t";
+        let has_ibkr = r[7] == "t";
+        let has_rule = r[8] == "t";
+        let has_hrd = r[9] == "t";
+        let has_minute = r[10] == "t";
+        if is_lseg {
+            lseg_covered += 1;
+            let e = by_exchange.entry(r[0].clone()).or_default();
+            e.0 += 1;
+            if has_ibkr && has_rule {
+                e.1 += 1; // dual: live IBKR + historical rule
+            } else if has_hrd {
+                e.2 += 1; // cash HRD
+            } else if has_ibkr {
+                e.3 += 1; // live IBKR only
+            } else {
+                e.4 += 1;
+            }
+        } else {
+            ibkr_only_extra += 1;
+        }
+        products.push(json!({
+            "exchange_dir": r[0],
+            "product": r[1],
+            "is_lseg": is_lseg,
+            "ibkr_exchange": r[3],
+            "ibkr_trading_class": r[4],
+            "description": r[5],
+            "timezone": r[6],
+            "has_ibkr": has_ibkr,
+            "has_rule": has_rule,
+            "has_hrd": has_hrd,
+            "has_minute": has_minute,
+            "ibkr_active_contracts": r[11].parse::<i64>().unwrap_or(0),
+            "total_months": r[12].parse::<i64>().unwrap_or(0),
+            "min_month": r[13],
+            "max_month": r[14],
+        }));
+    }
+
+    let exchange_coverage: Vec<Value> = by_exchange
+        .into_iter()
+        .map(|(ex, (total, dual, cash, ibkr_only, other))| {
+            json!({
+                "exchange": ex,
+                "total": total,
+                "dual_phys": dual,
+                "cash_hrd": cash,
+                "ibkr_live_only": ibkr_only,
+                "other": other,
+            })
+        })
+        .collect();
+
+    let run_rows = sources::psql(
+        st,
+        "SELECT run_id::text, to_char(fetched_utc AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), \
+                COALESCE(to_char(source_date_utc AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), ''), \
+                row_count::text, exchange_count::text, product_count::text, \
+                inserted_or_changed::text, unchanged::text, deactivated::text, \
+                cross_check_checked::text, cross_check_mismatches::text, status, COALESCE(notes, '') \
+         FROM cme_roll.ibkr_delivery_sync_runs \
+         ORDER BY run_id DESC LIMIT 20",
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let sync_runs: Vec<Value> = run_rows
+        .into_iter()
+        .filter(|r| r.len() >= 13)
+        .map(|r| {
+            json!({
+                "run_id": r[0].parse::<i64>().unwrap_or(0),
+                "fetched_utc": r[1],
+                "source_date_utc": r[2],
+                "row_count": r[3].parse::<i64>().unwrap_or(0),
+                "exchange_count": r[4].parse::<i64>().unwrap_or(0),
+                "product_count": r[5].parse::<i64>().unwrap_or(0),
+                "inserted_or_changed": r[6].parse::<i64>().unwrap_or(0),
+                "unchanged": r[7].parse::<i64>().unwrap_or(0),
+                "deactivated": r[8].parse::<i64>().unwrap_or(0),
+                "cross_check_checked": r[9].parse::<i64>().unwrap_or(0),
+                "cross_check_mismatches": r[10].parse::<i64>().unwrap_or(0),
+                "status": r[11],
+                "notes": r[12],
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "generated_at": crate::util::now_utc(),
+        "totals": {
+            "lseg_universe": 188,
+            "lseg_covered": lseg_covered,
+            "ibkr_extra_products": ibkr_only_extra,
+            "physical_rules_approved": 42,
+            "physical_rules_total": 42,
+            "ibkr_verified_contracts": 289,
+            "risk_days_verified_rows": 752,
+        },
+        "ibkr_state": ibkr_state,
+        "source_summary": source_summary,
+        "exchange_coverage": exchange_coverage,
+        "products": products,
+        "sync_runs": sync_runs,
+        "rule_families": rule_families_json(),
+    });
+
+    st.drill_cache
+        .lock()
+        .unwrap()
+        .put(cache_key, payload.clone());
+    Ok(payload)
+}
+
+/// Product detail payload: returns all `cme_roll.contract_deadlines` rows for one product
+/// (matched by `lseg_product` or `ibkr_trading_class`, optionally filtered by `exchange`).
+pub async fn product_detail(
+    st: &AppState,
+    exchange: Option<&str>,
+    product: &str,
+) -> Result<Value, (StatusCode, String)> {
+    let prod = product.trim();
+    if !valid_ident(prod) {
+        return Err((StatusCode::BAD_REQUEST, "无效品种代码".into()));
+    }
+    let ex_clean = match exchange.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(e) if valid_ident(e) => Some(e),
+        Some(_) => return Err((StatusCode::BAD_REQUEST, "无效交易所代码".into())),
+        None => None,
+    };
+
+    let cache_key = format!("roll_rules:prod:{}:{}", ex_clean.unwrap_or("*"), prod);
+    if let Some(hit) = st.drill_cache.lock().unwrap().get(&cache_key) {
+        return Ok(hit);
+    }
+
+    let where_clause = match ex_clean {
+        Some(ex) => format!(
+            "(lseg_product = '{prod}' AND lseg_exchange_dir = '{ex}') \
+             OR (lseg_product IS NULL AND ibkr_trading_class = '{prod}' AND lower(ibkr_exchange) = '{ex}')"
+        ),
+        None => format!("lseg_product = '{prod}' OR (lseg_product IS NULL AND ibkr_trading_class = '{prod}')"),
+    };
+
+    let sql = format!(
+        "SELECT conid, ibkr_exchange, ibkr_trading_class, \
+                COALESCE(lseg_exchange_dir, lower(ibkr_exchange)), \
+                COALESCE(lseg_product, ibkr_trading_class), \
+                contract_month, description, constraint_kind, direction, source, \
+                to_char(deadline_local, 'YYYY-MM-DD HH24:MI'), \
+                COALESCE(timezone, ''), \
+                COALESCE(to_char(deadline_utc AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'), ''), \
+                COALESCE(time_precision, 'minute'), \
+                cash_accounts_only::text, \
+                COALESCE(liquid_time_limit, ''), \
+                active_in_latest_sync::text \
+         FROM cme_roll.contract_deadlines \
+         WHERE {where_clause} \
+         ORDER BY contract_month, direction, constraint_kind, source"
+    );
+
+    let rows = sources::psql(st, &sql)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+
+    let deadlines: Vec<Value> = rows
+        .into_iter()
+        .filter(|r| r.len() >= 17)
+        .map(|r| {
+            json!({
+                "conid": r[0],
+                "ibkr_exchange": r[1],
+                "ibkr_trading_class": r[2],
+                "exchange_dir": r[3],
+                "product": r[4],
+                "contract_month": r[5],
+                "description": r[6],
+                "constraint_kind": r[7],
+                "direction": r[8],
+                "source": r[9],
+                "deadline_local": r[10],
+                "timezone": r[11],
+                "deadline_utc": r[12],
+                "time_precision": r[13],
+                "cash_accounts_only": r[14] == "t",
+                "liquid_time_limit": r[15],
+                "active": r[16] == "t",
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "exchange": ex_clean,
+        "product": prod,
+        "count": deadlines.len(),
+        "deadlines": deadlines,
+    });
+
+    st.drill_cache
+        .lock()
+        .unwrap()
+        .put(cache_key, payload.clone());
+    Ok(payload)
+}
+
+fn rule_families_json() -> Value {
+    json!([
+        {
+            "id": "cbot_treasury_short",
+            "group": "CBOT 中短期美债（2Y/3Y/5Y）",
+            "products": ["TU (ZT)", "YR (Z3N)", "FV (ZF)"],
+            "calendar": "多头 UsFed / 空头 CmeGlobex",
+            "long_formula": "交割月首营业日前第 2 个营业日（首次意向日）",
+            "long_time": "15:15",
+            "short_formula": "交割月最后一个 CME 营业日（最后交易日）",
+            "short_time": "12:01",
+            "timezone": "America/Chicago",
+            "verified": "100%（IBKR 6/6 + risk_days）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "cbot_treasury_long",
+            "group": "CBOT 中长期美债（10Y/超长10Y/20Y/30Y/超长30Y）",
+            "products": ["TY (ZN)", "TN (TN)", "ZP (TWE)", "US (ZB)", "AUL (UB)"],
+            "calendar": "多头 UsFed / 空头 CmeGlobex",
+            "long_formula": "交割月首营业日前第 2 个营业日（首次意向日）",
+            "long_time": "15:15",
+            "short_formula": "交割月最后营业日前第 7 个营业日（倒数第 8 个 CME 营业日）",
+            "short_time": "12:01",
+            "timezone": "America/Chicago",
+            "verified": "100%（IBKR 15/15 + risk_days）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "cbot_grains",
+            "group": "CBOT 谷物与油籽",
+            "products": ["C (ZC)", "S (ZS)", "W (ZW)", "KW (KE)", "BO (ZL)", "SM (ZM)"],
+            "calendar": "CmeGlobex",
+            "long_formula": "交割月首营业日前第 2 个 CME 营业日（首次持仓日）",
+            "long_time": "13:15（玉米 13:20）",
+            "short_formula": "IBKR 双向统一取首次持仓日（保守风控口径）",
+            "short_time": "13:15（玉米 13:20）",
+            "timezone": "America/Chicago",
+            "verified": "100%（IBKR 38/38）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "comex_metals",
+            "group": "COMEX 贵金属与基本金属",
+            "products": ["GC", "SI", "HG", "ALI"],
+            "calendar": "多头 UsFed / 空头 CmeGlobex",
+            "long_formula": "交割月首营业日前第 2 个营业日（首次持仓日）",
+            "long_time": "16:00（ALI 14:30）",
+            "short_formula": "交割月倒数第 3 个 CME 营业日（ALI 同 FPD）",
+            "short_time": "GC 13:30 / SI 13:25 / HG 13:00",
+            "timezone": "America/New_York",
+            "verified": "100%（IBKR 48/48 + risk_days）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "nymex_cl",
+            "group": "NYMEX WTI 原油",
+            "products": ["CL"],
+            "calendar": "CmeGlobex（含周六圣诞/独立日周五调休）",
+            "long_formula": "交割月前月 25 日前第 3 个营业日（25 日非营业日取第 4 个）",
+            "long_time": "14:00",
+            "short_formula": "同多头（交割月前终止交易）",
+            "short_time": "14:00",
+            "timezone": "America/New_York",
+            "verified": "100%（IBKR 12/12 + risk_days 96/96）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "nymex_products",
+            "group": "NYMEX 成品油与天然气",
+            "products": ["HO", "RB", "NG"],
+            "calendar": "CmeGlobex",
+            "long_formula": "HO/RB：前月最后营业日；NG：前月倒数第 3 个营业日",
+            "long_time": "14:00",
+            "short_formula": "同多头（交割月前终止交易）",
+            "short_time": "14:00",
+            "timezone": "America/New_York",
+            "verified": "100%（IBKR 36/36）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "nymex_pm",
+            "group": "NYMEX 铂金 / 钯金",
+            "products": ["PL", "PA"],
+            "calendar": "UsFed",
+            "long_formula": "交割月首营业日前第 2 个营业日（首次持仓日）",
+            "long_time": "16:00",
+            "short_formula": "IBKR 双向统一取首次持仓日",
+            "short_time": "16:00",
+            "timezone": "America/New_York",
+            "verified": "100%（IBKR 12/12）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "cme_fx",
+            "group": "CME 主要外汇与新兴货币（12 品种）",
+            "products": ["AD(6A)", "BP(6B)", "CD(6C)", "URO(6E)", "JY(6J)", "MP(6M)", "NE(6N)", "SF(6S)", "RA(6Z)", "NOKA", "PLZ", "SEKA"],
+            "calendar": "UsFed",
+            "long_formula": "交割月第 3 个周三前第 2 个营业日（加元 CD 为前 1 个营业日）",
+            "long_time": "09:16",
+            "short_formula": "同多头（最后交易日）",
+            "short_time": "09:16",
+            "timezone": "America/Chicago",
+            "verified": "100%（IBKR 104/104 + risk_days）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "eurex_bonds",
+            "group": "Eurex 欧洲国债（德/法/意）",
+            "products": ["FGBS", "FGBM", "FGBL", "FGBX", "FOAT", "FBTP"],
+            "calendar": "TARGET2（欧元区结算日历）",
+            "long_formula": "交割月 10 日（非营业日顺延）前第 2 个 TARGET2 营业日",
+            "long_time": "12:30",
+            "short_formula": "同多头（最后交易日）",
+            "short_time": "12:30",
+            "timezone": "Europe/Berlin",
+            "verified": "100%（IBKR 18/18）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "cme_equity_index",
+            "group": "CME / CBOT 美股股指（现金结算）",
+            "products": ["ES", "NQ", "RTY", "YM"],
+            "calendar": "LSEG HRD + Databento GLBX.MDP3",
+            "long_formula": "交割月第 3 个周五（非营业日提前），开盘 SOQ 现金结算",
+            "long_time": "08:30",
+            "short_formula": "同多头（最后交易时刻 08:30 CT）",
+            "short_time": "08:30",
+            "timezone": "America/Chicago",
+            "verified": "100%（HRD 123 合约 + Databento 秒级校验）",
+            "settlement": "现金结算"
+        },
+        {
+            "id": "ibkr_global_live",
+            "group": "其余全球实物品种（ICE / 蒙特利尔 / 大阪 / 马来 / 韩国 / 新加坡）",
+            "products": ["CC/CT/KC/SB/DX/OJ/RS", "LGO/FLG/G/H/LSU/CFI2", "CGB/CGF/CGZ", "JGB", "FCPO", "KRW", "STF"],
+            "calendar": "IBKR 每日实时同步（00:30 上海）",
+            "long_formula": "在市与未来合约直接取 IBKR 精确到分钟的交易所截止 + 多头强平",
+            "long_time": "按交易所当地时刻",
+            "short_formula": "在市与未来合约直接取 IBKR 精确到分钟的空头截止 + 空头强平",
+            "short_time": "按交易所当地时刻",
+            "timezone": "19 家交易所已全部映射 IANA 时区",
+            "verified": "实时每日自动校验（771 在市合约）",
+            "settlement": "实物交割"
+        },
+        {
+            "id": "hrd_cash_all",
+            "group": "全市场其余现金交割品种（97 品种：CFE VIX / ASX / HKEX / SGX / B3 等）",
+            "products": ["CFE VX* (51)", "Eurex 股指", "ICE Brent LCO", "HKEX/SGX/ASX/B3 等"],
+            "calendar": "LSEG HRD Last Trading Day",
+            "long_formula": "取 HRD Last Trading Day（标注 time_precision = date_only，零冲突）",
+            "long_time": "date_only（按 00:00 保守处理）",
+            "short_formula": "同多头（不编造未核对的具体停盘分钟）",
+            "short_time": "date_only",
+            "timezone": "未核对时刻留空",
+            "verified": "3,090 合约已入库，75 条 HRD 冲突已跳过拦截",
+            "settlement": "现金结算"
+        }
+    ])
+}

@@ -19,6 +19,7 @@ pub mod config;
 mod drill;
 pub mod names;
 pub mod progress;
+pub mod roll_rules;
 pub mod rolls;
 pub mod search;
 mod sources;
@@ -39,6 +40,7 @@ use tokio::sync::{RwLock, Semaphore};
 pub use config::Config;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
+const ROLL_RULES_HTML: &str = include_str!("assets/roll_rules.html");
 
 #[derive(Clone, Serialize)]
 pub struct Section {
@@ -192,11 +194,20 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index_page))
         .route("/index.html", get(index_page))
+        .route("/roll-rules", get(roll_rules_page))
         .route("/api/dashboard/healthz", get(|| async { "ok" }))
         .route("/api/dashboard/progress", get(progress_api))
         .route("/api/dashboard/search", get(search_api))
         .route("/api/dashboard/product/{market}/{code}", get(product_api))
         .route("/api/dashboard/contract/{market}/{code}", get(contract_api))
+        .route(
+            "/api/dashboard/roll-rules/overview",
+            get(roll_rules_overview_api),
+        )
+        .route(
+            "/api/dashboard/roll-rules/product",
+            get(roll_rules_product_api),
+        )
         .with_state(state)
 }
 
@@ -209,6 +220,40 @@ async fn index_page() -> Response {
         INDEX_HTML,
     )
         .into_response()
+}
+
+async fn roll_rules_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        ROLL_RULES_HTML,
+    )
+        .into_response()
+}
+
+async fn roll_rules_overview_api(State(st): State<Arc<AppState>>) -> Response {
+    match roll_rules::overview(&st).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RollRulesProdQ {
+    exchange: Option<String>,
+    product: String,
+}
+
+async fn roll_rules_product_api(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<RollRulesProdQ>,
+) -> Response {
+    match roll_rules::product_detail(&st, q.exchange.as_deref(), &q.product).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
 }
 
 async fn progress_api(State(st): State<Arc<AppState>>) -> Json<Value> {
