@@ -1238,7 +1238,7 @@ mod tests {
 
     fn write_prior_month_thresholds(dir: &Path, product: &str, p50: f64, p90: f64) -> (u32, u32) {
         let now = Utc::now().timestamp_millis();
-        let applies = cn_futures_l2::size_thresholds::month_of_ns(now as u64 * 1_000_000);
+        let applies = cn_futures_l2::size_thresholds::applies_month_of_ns(now as u64 * 1_000_000);
         let source = cn_futures_l2::size_thresholds::prior_month(applies);
         cn_futures_l2::size_thresholds::write(
             dir,

@@ -274,7 +274,8 @@ message MinuteBar {
   // True for bars rebuilt from the in-progress day's NFS MDL files (not yet in
   // the archive). A bar is final once open_time_ms + 60000 <=
   // DataState.live_through_ms; later ones can still change as NFS catches up.
-  // size_buckets is unset when the product has no threshold for the month.
+  // size_buckets is unset when no eligible threshold is available or the
+  // minute's trades were not classified.
   bool provisional = 30;
 }
 
@@ -282,9 +283,11 @@ message MinuteBar {
 // trade is classed by its turnover against the product's P50 / P90 (>= P90
 // large, [P50, P90) medium, < P50 small). Live bars use P50 / P90 of the
 // interval turnover of the dominant contract of each trading day over the
-// complete preceding Shanghai calendar month. Each trade uses the thresholds
-// for the month before its Shanghai timestamp. Published archives from 2024
-// onward use the same rule where an applicable threshold exists. Earlier
+// complete preceding month. Each trade uses the thresholds for the month
+// before the month of its trading day (a night session belongs to the next
+// trading day), so one trading day uses one month. Live bars can use the latest
+// earlier valid thresholds while the exact month is unavailable. Published
+// archives from 2024 onward use the exact month where it exists. Earlier
 // archives use the same month with all contracts pooled. GetSizeThresholds
 // returns the values in force.
 message SizeBuckets {
@@ -333,9 +336,10 @@ message GetSizeThresholdsResponse {
 
 message ProductThresholds {
   string product = 1;
-  // The current Shanghai month and, once known, the next one (a night session
-  // can cross a month end). A month without an entry has no threshold: do not
-  // classify trades in it.
+  // Exact thresholds for the current and next trading-day months when known,
+  // plus the latest earlier threshold, with its original applies_month.
+  // Live clients select the latest entry at or before the month of the
+  // trade's trading day.
   repeated SizeThreshold thresholds = 2;
 }
 

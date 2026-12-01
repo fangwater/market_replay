@@ -105,7 +105,7 @@ target/release/examples/kline_check http://127.0.0.1:18312 \
   - **内存：** 12:27 临时实例 2.4 GB，线上旧设计同一时刻 4.4 GB。段落盘后内存只与"当前最大的未收口段"有关（上午段约 2.5 小时），不再随全天增长。**整天的峰值没有实测，估计在 3 GB 上下，旧设计整天预计 8–12 GB。**
   - **预热：** 无 manifest 的首次装载约 90 秒（分步读，落盘了 625 个段文件）；重启读 manifest 后约 45 秒（只重放检查点之后的范围，此时上午段还没收口所以重放范围较大，收口后更短）。
 - **响应：**
-  - 来自 NFS 的 bar 带 `provisional = true`，其余字段和 parquet 同口径。`size_buckets` 现在有了：配置 `[live] size_threshold_dir` 后，实时成交按上一个完整月的主力逐日阈值分档（见下"实时大小分类阈值"）；该品种没有阈值、或某分钟有成交却没有被分档（例如落盘时文件还不存在）时，`size_buckets` 不设值，不用 0 冒充。
+  - 来自 NFS 的 bar 带 `provisional = true`。配置 `[live] size_threshold_dir` 后，实时成交优先使用上一个完整月的主力逐日阈值。正式阈值暂缺时沿用同品种最近一套较早的有效阈值。没有任何可用阈值或分钟成交未分桶时，`size_buckets` 不设值。盘后归档按正式阈值重算。
   - `DataState.live_trading_day` 是当前补缺的交易日，`live_through_ms` 是 NFS 已追到的最新快照时间（UTC 毫秒）。`open_time + 60s <= live_through_ms` 的 bar 才算走完。NFS 在整点附近分批更新。`GetMinuteBars` 接上缓存时将响应内的水位推进到最终返回的连续分钟的结束时间。`GetDataState` 继续报告 NFS 的交易所水位。
 - **验证：** 用 `examples/live_check` 在已收盘的 20261116 和 20261113 上重建 SN，与生产 parquet 比对：共 11,128 根，成交、成交额、OHLC、twap、mid、买卖量逐值一致，缺失和多余都是 0（不做时段裁剪时会多出收盘快照那几分钟）。`examples/live_query` 查真实服务：首次请求读文件约 9 秒，之后约 46 毫秒。
 - **全品种实测（2026-11-17 10:40）：** 除 SN 外，另用 `live_check` 对 20261116 的 IF（中金所）、M（大商所）、CF（郑商所）、SC（能源中心）、SI（广期所）重建，共 19,590 根，与 parquet 逐值一致，缺失和多余为 0。全品种服务启动后约 70 秒预热完成（读六个交易所当天文件），之后每次请求 10–70 毫秒。内存随当天快照数线性增长。内存里每行快照用紧凑结构（24 个 f64 加两个整数，约 216 字节，缺失值用 NaN，合约名只作为表的键）存放，请求时才还原成 `Snapshot`；最初版本直接存 `Snapshot`（两个 String 加 24 个 `Option<f64>`，约 540 字节），同一时刻实测 9.05 GB，改后 3.84 GB，同一批合约的 bar 摘要逐一相同。启动时 `wait_reference_api` 先等参考数据 API 的 `/api/v1/health` 就绪（它是 Python 子进程，比主进程晚几秒），避免第一次取元数据时报 `Connection refused` 再等 5 秒重试。
@@ -117,14 +117,14 @@ target/release/examples/kline_check http://127.0.0.1:18312 \
 
 分桶阈值和交易时段不再塞进 `GetMinuteBars`，各有一个接口（契约在 `cn_market.proto`）：
 
-- `GetSizeThresholds(exchange, product)`：`product` 为空 = 该交易所全部品种。每个品种返回当前上海自然月的 `applies_month` 和 P50/P90（成交额，人民币，含乘数），下个月的文件已存在时再多一条；没有阈值的品种返回空列表。未知交易所或品种返回 `NOT_FOUND`。数值来自和 bar 计算完全相同的阈值文件（懒加载、缓存，缺失的文件每 5 分钟重新找一次）。
+- `GetSizeThresholds(exchange, product)`：`product` 为空 = 该交易所全部品种。每个品种返回当前月、下一个月已有的正式阈值，以及截至上一适用月最近一套有效阈值。各条目保留原来的 `applies_month` 和 P50/P90（人民币成交额，含乘数）。实时计算选择不晚于成交所属交易日月份的最近有效条目；“当前月”同样按交易日计，夜盘期间已提供下一交易日月份的条目。服务每 5 分钟重查暂缺的正式阈值。未知交易所或品种返回 `NOT_FOUND`。
 - `GetTradingSessions(exchange, product)`：`product` 为空 = 全部。返回 `snapshot_as_of` 和每个品种按段序的连续竞价窗口 `{begin_sec, end_sec}`（上海零点起的秒数，结束不含，`end_sec <= begin_sec` 表示跨过零点）。来自 `session_as_of` 对应的时段快照，需要配置 `[live]`（否则 `UNAVAILABLE`）。
 - `GetDataState(exchange)`：带交易所时，`live_trading_day` / `live_through_ms` 描述这个交易所；不带则为 0。这两个值由后台线程发布到原子变量，轮询很便宜。`open_time + 60 秒 <= live_through_ms` 的分钟是走完的。
 
 ### 实时大小分类阈值（2026-11-17，和 baseline_data_1min 同一定义）
 
 - **文件：** `<size_threshold_dir>/dominant_by_day/<YYYYMM>/<品种>.json`，`{"basis":"dominant_by_day","product","source_month","p50","p90","samples","days",...}`，原子写入。默认目录 `/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/size_thresholds`。
-- **口径：** 对"来源月"里每个交易日取当天主力合约（`roll/result/<ex>_dominant.csv` 的 `instrument_id`，郑商所三位/四位码按 `canonical` 对齐）的全部区间成交额，逐日合并，取线性 P50/P90（和 numpy 默认一致）。周五夜盘归周一的交易日（`trad_day_from_ts`），所以换月日周五夜盘算新主力。一笔成交用"它自己上海时间所在月的上一个月"的阈值，所以跨月的夜盘也是对的。
+- **口径：** 对"来源月"里每个交易日取当天主力合约（`roll/result/<ex>_dominant.csv` 的 `instrument_id`，郑商所三位/四位码按 `canonical` 对齐）的全部区间成交额，逐日合并，取线性 P50/P90（和 numpy 默认一致）。周五夜盘归周一的交易日（`trad_day_from_ts`），所以换月日周五夜盘算新主力。一笔成交用"它所属交易日所在月的上一个月"的阈值（2026-12-01 起；同为 `trad_day_from_ts`），夜盘归下一交易日，所以一个交易日内不会混用两个月的阈值：11-30 夜盘（属于 12-01 交易日）在过零点前后都用 11 月数据算出、适用 202612 的阈值。此前按成交的上海自然月切换，12-01 交易日在 00:00 被切成两段；历史归档保留原口径，不重算。
 - **生成：** `scripts/export_size_thresholds.sh [YYYYMM]`（默认上一个自然月）：对 `baseline_data_1min` 里的每个品种调用 `fill_1min_size_buckets --product P --export-month YYYYMM`，最多 4 个并发，只读 RocksDB，已有有效文件就跳过（`FORCE=1` 重算）。算不出来的品种（新上市、上月没有主力成交）列在 `_failed.txt`，两处使用方都不设分桶、不编造。每月 1 日上海 06:00 由任务 `size-thresholds-monthly` 生成上个月。
 - **单次 `fill_1min_size_buckets` 缺文件时：** 自己用 RocksDB 加主力表算出来并写入同一个文件，所以工序 4 不依赖月任务一定先跑过。
 - **月初注意：** 上个月最后一个周五夜盘（上期所/能源中心，过零点后）要到下周一回放后才进 RocksDB；月初 1 日的导出可能缺这几笔。需要精确时用 `FORCE=1` 在回放之后重导一次。

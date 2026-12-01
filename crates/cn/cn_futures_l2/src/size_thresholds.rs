@@ -6,8 +6,10 @@
 //! DOMINANT (主力) contract of each trading day of the COMPLETE PRECEDING
 //! Shanghai calendar month (days are merged across rolls: before a roll the
 //! old dominant's trades count, after it the new one's), applied per trade by
-//! the month of the trade's Shanghai timestamp: a trade of month `M` is classed
-//! with the thresholds of month `prior(M)`.
+//! the month of the trade's TRADING DAY (`trad_day_from_ts`, the same day that
+//! builds the source month): a trade of trading-day month `M` is classed with
+//! the thresholds of month `prior(M)`. A night session belongs to the next
+//! trading day, so one trading day never mixes two months' thresholds.
 //!
 //! One JSON per product and source month, written atomically:
 //! `<dir>/dominant_by_day/<YYYYMM>/<PRODUCT>.json`. Missing thresholds are never
@@ -48,6 +50,14 @@ pub fn month_of_ns(ts_ns: u64) -> u32 {
         .single()
         .expect("unix second");
     local.year() as u32 * 100 + local.month()
+}
+
+/// `YYYYMM` of the trading day of a UTC-nanosecond timestamp: the month whose
+/// thresholds (`prior` of it as source) class the trade. The 30 November night
+/// session already belongs to the 1 December trading day.
+pub fn applies_month_of_ns(ts_ns: u64) -> u32 {
+    let day = trad_day_from_ts((ts_ns / 1_000_000_000) as i64);
+    day.year() as u32 * 100 + day.month()
 }
 
 /// The month before `YYYYMM`.

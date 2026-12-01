@@ -3,8 +3,9 @@
 //! One definition, shared with the live gRPC bars (see
 //! `cn_futures_l2::size_thresholds`): a trade is classed large / medium / small
 //! by `P50` / `P90` of the interval amounts of the DOMINANT contract by trading
-//! day (merged across rolls) over the COMPLETE PRECEDING Shanghai calendar month
-//! of the trade's own timestamp. Amounts themselves are not adjusted.
+//! day (merged across rolls) over the COMPLETE PRECEDING month of the trade's
+//! trading day (a night session belongs to the next trading day). Amounts
+//! themselves are not adjusted.
 //!
 //! An explicit `--start` and `--end` are required and only day files inside
 //! that range are rewritten: files of earlier days keep whatever rule filled
@@ -192,7 +193,7 @@ fn scan_range(
             if !(amount.is_finite() && amount > 0.0) {
                 continue;
             }
-            let source = prior_month(month_of_ns(ts_ns));
+            let source = prior_month(day.year() as u32 * 100 + day.month());
             if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(source) {
                 let (first, last) = thresholds::month_days(source)?;
                 let ensure_cfs = cfs_for(all_cfs, first, last);
