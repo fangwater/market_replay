@@ -1456,7 +1456,7 @@ async fn load_metadata(
         .context("connect PostgreSQL")?;
 
     let mult_rows: Vec<(String, String, f64)> = sqlx::query_as(
-        "SELECT product, exchange, volume_multiple::double precision \
+        "SELECT product_root, exchange, volume_multiple::double precision \
          FROM public.cme_research_product_multipliers",
     )
     .fetch_all(&pg)
@@ -1483,9 +1483,11 @@ async fn load_metadata(
     }
     pg.close().await;
 
-    let sqlite_uri = format!("file:{}?mode=ro&immutable=1", args.catalog.display());
-    let opts: SqliteConnectOptions = sqlite_uri.parse()?;
-    let mut sq = SqliteConnection::connect_with(&opts.read_only(true))
+    let opts = SqliteConnectOptions::new()
+        .filename(&args.catalog)
+        .read_only(true)
+        .immutable(true);
+    let mut sq = SqliteConnection::connect_with(&opts)
         .await
         .with_context(|| format!("open catalog {}", args.catalog.display()))?;
     let mut catalog: HashMap<String, Vec<RicDir>> = HashMap::new();
