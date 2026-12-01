@@ -400,7 +400,11 @@ pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
                   count(*)::text AS days, \
                   min(trading_day)::text AS first_day, \
                   max(trading_day)::text AS last_day, \
-                  bool_or(from_volume IS NOT NULL OR cand_volume IS NOT NULL)::text AS has_vol_l2 \
+                  bool_or(from_volume IS NOT NULL OR cand_volume IS NOT NULL)::text AS has_vol_l2, \
+                  count(*) FILTER (WHERE long_ric IS DISTINCT FROM short_ric)::text AS ls_diff_days, \
+                  COALESCE(round(avg(short_deadline_date - long_deadline_date) FILTER ( \
+                    WHERE short_deadline_date IS NOT NULL AND long_deadline_date IS NOT NULL AND long_ric = short_ric \
+                  ), 1)::text, '0') AS avg_dl_gap \
            FROM cme_roll.roll_daily \
            GROUP BY product \
          ), latest AS ( \
@@ -424,7 +428,8 @@ pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
          SELECT a.product, a.days, a.first_day, a.last_day, a.has_vol_l2, \
                 l.latest_long_ric, l.latest_short_ric, l.latest_mkt_ric, \
                 COALESCE(e.l_mkt, '0'), COALESCE(e.l_ddl, '0'), COALESCE(e.l_flat, '0'), \
-                COALESCE(e.s_flat, '0'), COALESCE(e.last_ev_day, '') \
+                COALESCE(e.s_flat, '0'), COALESCE(e.last_ev_day, ''), \
+                a.ls_diff_days, a.avg_dl_gap \
          FROM agg a \
          JOIN latest l ON l.product = a.product \
          LEFT JOIN evs e ON e.product = a.product \
@@ -437,7 +442,7 @@ pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
     let mut items = Vec::with_capacity(rows.len());
     let mut v2_count = 0usize;
     for r in rows {
-        if r.len() < 13 {
+        if r.len() < 15 {
             continue;
         }
         let has_vol_l2 = pg_bool(&r[4]);
@@ -466,6 +471,8 @@ pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
             "long_flattens": r[10].parse::<i64>().unwrap_or(0),
             "short_flattens": r[11].parse::<i64>().unwrap_or(0),
             "last_event_day": r[12],
+            "long_short_diff_days": r[13].parse::<i64>().unwrap_or(0),
+            "avg_dl_gap_days": r[14].parse::<f64>().unwrap_or(0.0),
         }));
     }
 
