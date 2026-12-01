@@ -194,13 +194,16 @@ pub fn geometric_mean(ratios: &[Option<f64>]) -> Option<f64> {
     Some((r.iter().map(|x| x.ln()).sum::<f64>() / r.len() as f64).exp())
 }
 
-/// Arithmetic mean of the largest `min(2, k)` finite ratios present; `None` when none is.
+/// Geometric mean of the largest `min(2, k)` finite ratios present; `None` when none is.
 ///
 /// Used by the Layer-3 pre-deadline soft handoff window (`DL - 3d ..= DL - 1d`):
 /// - When all 3 indicators (`OI`, `Vol`, `L2`) exist (`k = 3`), drops the single weakest lagging
-///   metric and averages the top 2.
-/// - When 2 indicators exist (`k = 2`, early history without L2), averages both.
-/// - When 1 indicator exists (`k = 1`), returns that ratio directly.
+///   metric and takes `sqrt(v_1 * v_2)` of the top 2.
+/// - When 2 indicators exist (`k = 2`, early history without L2), takes `sqrt(v_1 * v_2)`.
+/// - When 1 indicator exists (`k = 1`), returns `v_1`.
+/// - When `k >= 2`, requires the 2nd-largest ratio `v_2 >= 0.20` (returning `0.0` otherwise) so a
+///   single passive-L2 quote spike on a zero-OI/zero-volume far contract (e.g. `NQU25` with
+///   `OI=0.001, Vol=0.000, L2=1.76`) can NEVER beat the real next contract or trigger a roll.
 pub fn top2_avg(ratios: &[Option<f64>]) -> Option<f64> {
     let mut r: Vec<f64> = ratios
         .iter()
@@ -212,8 +215,14 @@ pub fn top2_avg(ratios: &[Option<f64>]) -> Option<f64> {
         return None;
     }
     r.sort_by(|a, b| b.total_cmp(a));
-    let k = r.len().min(2);
-    Some(r[..k].iter().sum::<f64>() / k as f64)
+    if r.len() == 1 {
+        return Some(r[0].max(0.0));
+    }
+    let (v1, v2) = (r[0], r[1]);
+    if v1 <= 0.0 || v2 < 0.20 {
+        return Some(0.0);
+    }
+    Some((v1 * v2).sqrt())
 }
 
 pub struct Engine {
@@ -856,9 +865,13 @@ mod tests {
     fn top2_avg_handles_three_two_one_and_empty_ratios() {
         assert_eq!(top2_avg(&[None, None, None]), None);
         assert_eq!(top2_avg(&[Some(0.8), None, None]), Some(0.8));
-        assert!((top2_avg(&[Some(0.8), Some(0.4), None]).unwrap() - 0.6).abs() < 1e-12);
-        // k = 3: drops the smallest (0.2) and averages the top 2 (1.0 and 0.6 -> 0.8)
-        assert!((top2_avg(&[Some(1.0), Some(0.2), Some(0.6)]).unwrap() - 0.8).abs() < 1e-12);
+        // k = 2: geometric mean sqrt(0.8 * 0.45) = 0.6
+        assert!((top2_avg(&[Some(0.8), Some(0.45), None]).unwrap() - 0.6).abs() < 1e-12);
+        // k = 3: drops the smallest (0.2) and takes geometric mean of top 2: sqrt(1.0 * 0.64) = 0.8
+        assert!((top2_avg(&[Some(1.0), Some(0.2), Some(0.64)]).unwrap() - 0.8).abs() < 1e-12);
+        // Single-L2 spike on dead far contract (OI=0.001, Vol=0, L2=2.06) MUST return 0.0!
+        assert_eq!(top2_avg(&[Some(0.001), Some(0.0), Some(2.06)]), Some(0.0));
+        assert_eq!(top2_avg(&[Some(0.05), Some(0.0), Some(4.86)]), Some(0.0));
     }
 
     #[test]
@@ -871,16 +884,19 @@ mod tests {
         let mut e = Engine::new("TY", RuleConfig::market_v2());
         e.observe(u, d("2026-08-24"), 1000);
         e.observe(z, d("2026-08-24"), 700); // r_oi = 0.70
+        e.observe(h, d("2026-08-24"), 1); // dead far contract r_oi = 0.001
         e.observe_activity(u, d("2026-08-24"), act(1000, Some(500.0)));
         e.observe_activity(z, d("2026-08-24"), act(300, Some(400.0))); // r_vol = 0.30, r_dep = 0.80
-                                                                       // Decision day 08-25 activity must be ignored by causality (`..e`)
+        e.observe_activity(h, d("2026-08-24"), act(0, Some(1500.0))); // L2 spike = 3.0x, Vol = 0
+                                                                      // Decision day 08-25 activity must be ignored by causality (`..e`)
         e.observe_activity(u, d("2026-08-25"), act(1, Some(1.0)));
         e.observe_activity(z, d("2026-08-25"), act(999, Some(999.0)));
 
         let cand = e.best_soft_candidate(u, d("2026-08-25"), |_| true).unwrap();
+        // Real next contract Z beats dead far contract H despite H's 3.0x passive L2 depth!
         assert_eq!(cand.month, z);
-        // top2 of (0.70, 0.30, 0.80) = (0.80 + 0.70) / 2 = 0.75
-        assert!((cand.top2_avg - 0.75).abs() < 1e-12);
+        // top2 geomean of (0.70, 0.30, 0.80) = sqrt(0.80 * 0.70)
+        assert!((cand.top2_avg - (0.80_f64 * 0.70_f64).sqrt()).abs() < 1e-12);
         assert_eq!(cand.activity_date, Some(d("2026-08-24")));
 
         // With next_only = true, ignores higher-ratio farther month H.

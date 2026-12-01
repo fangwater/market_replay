@@ -694,9 +694,9 @@ r_Depth(c, p) = Depth(c) / Depth(p)   （仅当 Depth(p) &gt; 0 时计入）
     <div class="math-block m-amber">SoftStart(c, dir) = nth_trading_day_before( DeadlineDate(c, dir), W = 3 )
 ExitDay(c, dir)   = nth_trading_day_before( DeadlineDate(c, dir), B = 1 )
 
-窗口承接指标 Top2Avg(c, p)（对有效比值集合 {r_OI, r_Vol, r_Depth} 降序取前 min(2, k) 项算术平均）：
-  • k = 3（OI + Vol + L2 完整）：剔除单一滞后最弱项，取最高两项均值
-  • k = 2（早期历史无 L2）      ：取 OI 与 Vol 两项算术平均
+窗口承接指标 Top2Geo(c, p)（对有效比值集合 {r_OI, r_Vol, r_Depth} 降序取前 min(2, k) 项几何平均，且 k ≥ 2 时要求次高项 ≥ 0.20 防单指标虚高）：
+  • k = 3（OI + Vol + L2 完整）：剔除单一滞后最弱项，取 √(v₁ × v₂)（要求 v₂ ≥ 0.20）
+  • k = 2（早期历史无 L2）      ：取 √(r_OI × r_Vol)（要求较小项 ≥ 0.20）
   • k = 1（仅 OI 可用）         ：取 r_OI 本身
 
 逐日状态转移方程 Action(t, cur, mkt, dir)：
@@ -840,8 +840,9 @@ function top2AvgOf(ev) {
   const vals = [ev.r_oi, ev.r_vol, ev.r_dep].filter((v) => v != null && Number.isFinite(v));
   if (!vals.length) return null;
   vals.sort((a, b) => b - a);
-  const k = Math.min(2, vals.length);
-  return vals.slice(0, k).reduce((a, b) => a + b, 0) / k;
+  if (vals.length === 1) return Math.max(0, vals[0]);
+  if (vals[0] <= 0 || vals[1] < 0.20) return 0;
+  return Math.sqrt(vals[0] * vals[1]);
 }
 
 function evMeta(reason) {
