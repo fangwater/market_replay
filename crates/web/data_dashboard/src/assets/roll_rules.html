@@ -555,10 +555,7 @@ tbody tr.clickable { cursor: pointer; }
         </h2>
         <div class="dh-badges" id="dhBadges"></div>
       </div>
-      <div class="seg" id="trackSeg">
-        <button data-t="strategy_long" class="active">多头策略（唯一主规则）</button>
-        <button data-t="strategy_short">空头策略（多空分治）</button>
-      </div>
+      <span class="badge b-blue" style="font-size:12px; padding:5px 11px;">唯一正式规则 · 常规 Score &gt; 1.10× + 红线前 3 日 Top2Geo ≥ 0.50×</span>
     </div>
     <div class="dh-kpis" id="dhKpis"></div>
     <div class="prod-rule-strip" id="prodRuleStrip" style="display:none;"></div>
@@ -1232,33 +1229,12 @@ function renderProdRuleStrip() {
     el.innerHTML = `
       <div class="prs-head">
         <span class="prs-title">
-          <span class="badge b-purple">特殊规则 · 多空分治换月</span>
-          <span>多头与空头交割红线相差约 <strong>${gapStr}</strong> 天，可分别按各自红线独立换月</span>
+          <span class="badge b-purple">实物交割制度备注 · 多空红线差约 ${gapStr} 天</span>
+          <span>系统统一按最早红线（首次意向/持仓日）+ 3 日软切窗口执行单一主规则</span>
         </span>
-        <span class="mono muted" style="font-size:11.3px;">2020–2026 共 <strong>${ls.diffDays}</strong> 个交易日多空持仓不同${fam ? " · " + esc(fam.verified) : ""}</span>
+        ${fam ? `<span class="badge b-green">${esc(fam.verified)}</span>` : ""}
       </div>
-      <div>实物交割通知的主动权在空头：交割月前第 2 个营业日起多头随时可能被被动指派接现货，必须提前离场；空头只要不主动提交交割意向，可持有至交割月最后交易日，因此两条轨道天然分离（下方折线图顶部已同时绘出 <strong>多头持有 / 空头持有</strong> 双色带）。<strong>实务背景：</strong>真正刻意利用“多空分治”留到交割月里的空头，主要是<strong>美债期现基差交易（Cash-Futures Basis）</strong>和<strong>交割期权套利（Timing / Quality / Wild Card Option）</strong>——空头手握“挑哪天交割 + 挑哪只 CTD 现货交割”的隐含期权价值，因而留在交割月里，而多头必须在 FID 前逃离。</div>
-      <div class="prs-cols">
-        <div class="prs-col ${state.track === "strategy_long" ? "is-active" : ""}">
-          <div class="prs-col-hdr">
-            <span>多头轨道（Long）</span>
-            <button type="button" class="nav-btn" style="padding:1px 8px; font-size:11px;" data-pick-track="strategy_long">${state.track === "strategy_long" ? "当前查看中" : "切换看多头"}</button>
-          </div>
-          <div>红线：${fam ? `<span class="mono">${esc(fam.long_formula)} ${esc(fam.long_time)}</span>` : "首次意向/持仓日"}</div>
-          <div class="mono" style="margin-top:2px;">自然换月 <strong>${ls.longMkt}</strong> · 红线换月 <strong>${ls.longDdl}</strong> · 红线平仓 <strong style="color:${ls.longFlat ? "var(--red)" : "var(--green)"};">${ls.longFlat}</strong></div>
-        </div>
-        <div class="prs-col ${state.track === "strategy_short" ? "is-active" : ""}">
-          <div class="prs-col-hdr">
-            <span>空头轨道（Short）</span>
-            <button type="button" class="nav-btn" style="padding:1px 8px; font-size:11px;" data-pick-track="strategy_short">${state.track === "strategy_short" ? "当前查看中" : "切换看空头"}</button>
-          </div>
-          <div>红线：${fam ? `<span class="mono">${esc(fam.short_formula)} ${esc(fam.short_time)}</span>` : "交割月最后交易日"}</div>
-          <div class="mono" style="margin-top:2px;">自然换月 <strong>${ls.shortMkt}</strong> · 红线换月 <strong>${ls.shortDdl}</strong> · 红线平仓 <strong style="color:${ls.shortFlat ? "var(--red)" : "var(--green)"};">${ls.shortFlat}</strong></div>
-        </div>
-      </div>`;
-    el.querySelectorAll("[data-pick-track]").forEach((btn) =>
-      btn.addEventListener("click", () => setTrack(btn.dataset.pickTrack))
-    );
+      <div>交易所与 IBKR 规则：多头红线为 ${fam ? `<span class="mono">${esc(fam.long_formula)} ${esc(fam.long_time)}</span>` : "首次意向/持仓日"}，空头红线为 ${fam ? `<span class="mono">${esc(fam.short_formula)} ${esc(fam.short_time)}</span>` : "交割月最后交易日"}。<strong>实务背景：</strong>真正刻意利用“多空分治”留到交割月里的空头，主要是<strong>美债期现基差交易（Cash-Futures Basis）</strong>和<strong>交割期权套利（Timing / Quality / Wild Card Option）</strong>——空头手握“挑哪天交割 + 挑哪只 CTD 现货交割”的隐含期权价值，因而留在交割月里；而方向性 CTA、主力连续（HFQ）与常规研究统一按最早红线（FID/FPD）+ 3 日软切窗口提前平滑移仓，不再单独拆分空头换月轨道。</div>`;
     return;
   }
 
@@ -1319,8 +1295,8 @@ function renderProductPage() {
   $("dhKpis").innerHTML = `
     <div class="dh-tile">
       <div class="k">当前持有主力（${latest ? esc(latest.day) : "—"}）</div>
-      <div class="v">${latest ? esc((state.track === "strategy_short" ? latest.s_ric : latest.l_ric) || "空仓 FLAT") : "—"}</div>
-      <div class="s">多头 ${latest ? esc(latest.l_ric || "空仓 FLAT") : "—"} · 空头 ${latest ? esc(latest.s_ric || "空仓 FLAT") : "—"}</div>
+      <div class="v">${latest ? esc(latest.l_ric || "空仓 FLAT") : "—"}</div>
+      <div class="s">红线 ${latest ? esc(latest.l_dl || "—") : "—"} · 退出日 ${latest ? esc(latest.l_exit || "—") : "—"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">市场自然换月（Score &gt; 1.10×）</div>
@@ -1464,9 +1440,8 @@ function renderWrappedCharts() {
   const initialLimit = state.wrapBy === "half" ? 4 : 3;
   const visible = state.showAllRows ? segs : segs.slice(0, initialLimit);
 
-  const trackName = state.track === "strategy_short" ? "空头策略" : "多头策略";
   $("chartsTitle").textContent = `${h.product} · ${h.name_cn || ""} — 逐段换行时序折线图（从最近开始）`;
-  $("chartsMeta").textContent = `${trackName} · 共 ${segs.length} 段 · ${allEvs.length} 次规则事件`;
+  $("chartsMeta").textContent = `统一叠加规则 · 共 ${segs.length} 段 · ${allEvs.length} 次规则事件`;
 
   const vis = {
     showScore: $("chkScore").checked,
@@ -1517,12 +1492,11 @@ function renderWrappedCharts() {
 
 function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   const showAbs = state.absBand !== "none";
-  const lsInfo = computeLongShortStats(state.history);
-  const dualRibbon = lsInfo.isSplit;
+  const dualRibbon = false;
   const W = 1360;
-  const padL = 62, padR = 22, ribY = 8, ribH = dualRibbon ? 18 : 21;
+  const padL = 62, padR = 22, ribY = 8, ribH = 21;
   const rib2Y = ribY + ribH + 4;
-  const aTop = dualRibbon ? 84 : 62;
+  const aTop = 62;
   const aH = 156;
   const aBot = aTop + aH;
   const bGap = 32, bTop = aBot + bGap, bH = 108, bBot = bTop + bH;
@@ -1533,8 +1507,8 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   const dayToIdx = new Map();
   rows.forEach((d, i) => dayToIdx.set(d.day, i));
 
-  const ricKey = state.track === "strategy_short" ? "s_ric" : "l_ric";
-  const dlKey = state.track === "strategy_short" ? "s_dl" : "l_dl";
+  const ricKey = "l_ric";
+  const dlKey = "l_dl";
 
   let svg = `<svg id="rsvg-${segIdx}" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;user-select:none;">`;
   svg += `<defs>
@@ -1768,8 +1742,7 @@ function bindRowHover(segIdx, rows, evsInSeg) {
       `OI ：${fmtR(d.r_oi)} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
       `Vol：${fmtR(d.r_vol)} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
       `L2 ：${fmtR(d.r_dep)} (${fmtCompact(d.from_dep)} → ${fmtCompact(d.cand_dep)})<br>` +
-      `多头：${esc(d.l_ric || "空仓 FLAT")} [${esc(d.l_act)}] 红线 ${esc(d.l_dl || "—")} / 退出 ${esc(d.l_exit || "—")}<br>` +
-      `空头：${esc(d.s_ric || "空仓 FLAT")} [${esc(d.s_act)}] 红线 ${esc(d.s_dl || "—")} / 退出 ${esc(d.s_exit || "—")}` +
+      `持有主力：${esc(d.l_ric || "空仓 FLAT")} [${esc(d.l_act)}] · 红线 ${esc(d.l_dl || "—")} / 退出 ${esc(d.l_exit || "—")}` +
       evLine;
     showTip(evt, tipHtml);
   });
@@ -1937,7 +1910,6 @@ $("prodJumpSel").addEventListener("change", (e) => {
   if (e.target.value) location.hash = `#/product/${encodeURIComponent(e.target.value)}`;
 });
 
-bindSeg("trackSeg", (b) => { state.track = b.dataset.t; renderProductPage(); });
 bindSeg("wrapSeg", (b) => { state.wrapBy = b.dataset.w; state.showAllRows = false; renderSequenceChain(); renderWrappedCharts(); renderEventsTable(); });
 bindSeg("absSeg", (b) => { state.absBand = b.dataset.a; renderWrappedCharts(); });
 ["chkScore", "chkOi", "chkVol", "chkDep"].forEach((id) => $(id).addEventListener("change", renderWrappedCharts));
