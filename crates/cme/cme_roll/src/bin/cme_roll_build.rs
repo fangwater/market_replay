@@ -355,57 +355,7 @@ async fn build_product(
         let r_depth = dec.score.and_then(|s| s.depth);
         let combined_score = dec.score.map(|s| s.score);
 
-        // Record Layer-1 roll event if market dominant switched.
-        if let (Some(from_m), Some(to_m)) = (mkt_before, dec.contract) {
-            if from_m != to_m {
-                let dl_date = long_dls.get(&from_m).map(|d| d.deadline_local.date());
-                let days_before = dl_date.and_then(|dd| trading_days_between(&cal, e_idx, dd));
-                let summary_zh = match dec.reason {
-                    Reason::Score => format!(
-                        "层1综合分 {} > {:.2}×（OI {} · 成交量 {} · L2 {}）自然换月{}",
-                        fmt_opt_f(combined_score, ""),
-                        threshold,
-                        fmt_opt_f(r_oi, "×"),
-                        fmt_opt_f(r_volume, "×"),
-                        fmt_opt_f(r_depth, "×"),
-                        days_before
-                            .map(|n| format!("，距多头截止 {n} 交易日"))
-                            .unwrap_or_default()
-                    ),
-                    Reason::Expired => format!(
-                        "旧合约 {} 停止发布 OI（超过 {} 交易日），被动切往 {}",
-                        from_m.ric(product),
-                        cfg.stale_days,
-                        to_m.ric(product)
-                    ),
-                    _ => format!("层1换月 ({})", reason_str(dec.reason)),
-                };
-                events.push(EventRec {
-                    track: "market_v2",
-                    effective_day: e,
-                    from_contract: from_m.to_string(),
-                    from_ric: from_m.ric(product),
-                    to_contract: Some(to_m.to_string()),
-                    to_ric: Some(to_m.ric(product)),
-                    trigger_reason: reason_str(dec.reason).to_string(),
-                    combined_score,
-                    r_oi,
-                    r_volume,
-                    r_depth,
-                    from_oi,
-                    to_oi: cand_oi,
-                    from_volume: from_act.map(|a| a.volume as i64),
-                    to_volume: cand_act.map(|a| a.volume as i64),
-                    from_depth: from_act.and_then(|a| a.depth),
-                    to_depth: cand_act.and_then(|a| a.depth),
-                    deadline_date: dl_date,
-                    days_before_deadline: days_before,
-                    summary_zh,
-                });
-            }
-        }
-
-        // Layer 2 + Layer 3: Long & Short strategies (with pre-deadline soft handoff window).
+        // Unified overlay roll rule: normal Score > 1.10 + deadline redline + 3-day soft window (Top2Geo >= 0.50).
         let long_before = held_long;
         let long_soft_cand = if soft_cfg.window_sessions > 0 {
             held_long.and_then(|cur| {

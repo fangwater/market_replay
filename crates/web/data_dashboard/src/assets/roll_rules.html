@@ -556,9 +556,8 @@ tbody tr.clickable { cursor: pointer; }
         <div class="dh-badges" id="dhBadges"></div>
       </div>
       <div class="seg" id="trackSeg">
-        <button data-t="strategy_long" class="active">多头策略（含红线/Flatten）</button>
-        <button data-t="strategy_short">空头策略</button>
-        <button data-t="market_v2">纯层1市场主力</button>
+        <button data-t="strategy_long" class="active">多头策略（唯一主规则）</button>
+        <button data-t="strategy_short">空头策略（多空分治）</button>
       </div>
     </div>
     <div class="dh-kpis" id="dhKpis"></div>
@@ -649,8 +648,8 @@ tbody tr.clickable { cursor: pointer; }
 <!-- ==================== VIEW 3: RULES & FORMULAS DOC (#/rules) ==================== -->
 <main class="page-narrow" id="viewRules" style="display:none;">
   <section class="doc-card">
-    <h2><span>一、三分法设计原则与严格因果截面</span><span class="badge b-gray">规则与公式规范</span></h2>
-    <p>海外期货主力换月严格拆分为三个相互解耦的层级：<strong>层 1 只回答“市场流动性往哪个合约切”</strong>（彻底剥离交割期限表，可泛化至全市场）；<strong>层 2 只定义“该账户该方向的硬截止红线在哪里”</strong>（汇总交易所与 IBKR 经纪商强平）；<strong>层 3 在红线前预留固定交易时段安全离场</strong>，若届时市场主力仍未切出则强制平仓空仓，绝不越线接货。</p>
+    <h2><span>一、统一叠加换月规则与严格因果截面</span><span class="badge b-gray">唯一正式规则</span></h2>
+    <p>海外期货主力换月采用<strong>唯一统一的叠加规则</strong>（已废弃纯流动性无红线的旧口径）：<strong>常规期</strong>要求远月三指标几何平均 <code>Score &gt; 1.10×</code> 自然切出；<strong>交割红线</strong>取交易所与 IBKR 经纪商强平的最早时刻（11 个美债/COMEX 金属按多空分治）；<strong>红线前 3 日软切窗口</strong>内只要安全远月满足 <code>Top2Geo ≥ 0.50×</code> 即提前平滑移仓，若到硬退出日仍无合格远月则强制平仓空仓，绝不越线接货。</p>
     <div class="math-block">决策截面（严格因果）：每个 CME 交易日 E 开盘前 5 分钟（t_cut = 16:55 America/Chicago）
 仅允许使用截至 t_cut 已正式发布的历史信息：
   • 持仓量 OI(c, D*)    ：截至 t_cut 已发布的最新一期持仓（常见滞后 1–2 个交易日）
@@ -659,7 +658,7 @@ tbody tr.clickable { cursor: pointer; }
   </section>
 
   <section class="doc-card">
-    <h2><span>二、层 1：市场主力判定数学公式（market_v2）</span><span class="badge b-blue">纯流动性 · 无期限耦合</span></h2>
+    <h2><span>二、常规期流动性换月条件（窗口外）</span><span class="badge b-blue">三指标几何平均 &gt; 1.10×</span></h2>
     <p>设当前市场主力为合约 <code>p</code>（交割月 <code>m_p</code>），候选合约集合仅考察<strong>更远月份</strong>（<code>m_c &gt; m_p</code>，永不回切近月）。对每个有效指标计算候选合约相对当前合约的比值：</p>
     <div class="math-block m-blue">r_OI(c, p)    = OI(c)    / OI(p)      （仅当 OI(p) &gt; 0 时计入）
 r_Vol(c, p)   = Vol(c)   / Vol(p)     （仅当 Vol(p) &gt; 0 时计入）
@@ -818,7 +817,7 @@ const state = {
   curProd: "",
   history: null,
   deadlines: null,
-  track: "strategy_long", // strategy_long | strategy_short | market_v2
+  track: "strategy_long", // strategy_long | strategy_short
   wrapBy: "half",         // half | year
   absBand: "oi",          // oi | vol | dep | none
   showAllRows: false,
@@ -1320,8 +1319,8 @@ function renderProductPage() {
   $("dhKpis").innerHTML = `
     <div class="dh-tile">
       <div class="k">当前持有主力（${latest ? esc(latest.day) : "—"}）</div>
-      <div class="v">${latest ? esc(latest.l_ric || "空仓 FLAT") : "—"}</div>
-      <div class="s">空头 ${latest ? esc(latest.s_ric || "空仓 FLAT") : "—"} · 纯市场 ${latest ? esc(latest.mkt_ric || "—") : "—"}</div>
+      <div class="v">${latest ? esc((state.track === "strategy_short" ? latest.s_ric : latest.l_ric) || "空仓 FLAT") : "—"}</div>
+      <div class="s">多头 ${latest ? esc(latest.l_ric || "空仓 FLAT") : "—"} · 空头 ${latest ? esc(latest.s_ric || "空仓 FLAT") : "—"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">市场自然换月（Score &gt; 1.10×）</div>
@@ -1465,8 +1464,7 @@ function renderWrappedCharts() {
   const initialLimit = state.wrapBy === "half" ? 4 : 3;
   const visible = state.showAllRows ? segs : segs.slice(0, initialLimit);
 
-  const trackName = state.track === "strategy_long" ? "多头策略"
-                  : state.track === "strategy_short" ? "空头策略" : "纯层1市场主力";
+  const trackName = state.track === "strategy_short" ? "空头策略" : "多头策略";
   $("chartsTitle").textContent = `${h.product} · ${h.name_cn || ""} — 逐段换行时序折线图（从最近开始）`;
   $("chartsMeta").textContent = `${trackName} · 共 ${segs.length} 段 · ${allEvs.length} 次规则事件`;
 
@@ -1520,7 +1518,7 @@ function renderWrappedCharts() {
 function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   const showAbs = state.absBand !== "none";
   const lsInfo = computeLongShortStats(state.history);
-  const dualRibbon = lsInfo.isSplit && state.track !== "market_v2";
+  const dualRibbon = lsInfo.isSplit;
   const W = 1360;
   const padL = 62, padR = 22, ribY = 8, ribH = dualRibbon ? 18 : 21;
   const rib2Y = ribY + ribH + 4;
@@ -1535,8 +1533,7 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   const dayToIdx = new Map();
   rows.forEach((d, i) => dayToIdx.set(d.day, i));
 
-  const ricKey = state.track === "strategy_long" ? "l_ric"
-               : state.track === "strategy_short" ? "s_ric" : "mkt_ric";
+  const ricKey = state.track === "strategy_short" ? "s_ric" : "l_ric";
   const dlKey = state.track === "strategy_short" ? "s_dl" : "l_dl";
 
   let svg = `<svg id="rsvg-${segIdx}" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;user-select:none;">`;
@@ -1610,12 +1607,10 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   }
   const yThr = yA(1.10);
   svg += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="5 3" opacity="0.82"/>`;
-  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#dc2626">1.10× 层1门槛</text>`;
-  if (state.track !== "market_v2") {
-    const ySoft = yA(0.50);
-    svg += `<line x1="${padL}" y1="${ySoft}" x2="${W - padR}" y2="${ySoft}" stroke="#d97706" stroke-width="1.05" stroke-dasharray="3 3" opacity="0.72"/>`;
-    svg += `<text x="${W - padR - 4}" y="${ySoft - 3.5}" text-anchor="end" font-family="var(--mono)" font-size="9.3" font-weight="600" fill="#b45309">0.50× 窗口承接</text>`;
-  }
+  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#dc2626">1.10× 常规门槛</text>`;
+  const ySoft = yA(0.50);
+  svg += `<line x1="${padL}" y1="${ySoft}" x2="${W - padR}" y2="${ySoft}" stroke="#d97706" stroke-width="1.05" stroke-dasharray="3 3" opacity="0.72"/>`;
+  svg += `<text x="${W - padR - 4}" y="${ySoft - 3.5}" text-anchor="end" font-family="var(--mono)" font-size="9.3" font-weight="600" fill="#b45309">0.50× 窗口承接</text>`;
 
   // X-axis monthly grid lines
   let lastYm = "";
@@ -1632,7 +1627,7 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   }
 
   // Account deadline red triangles along bottom of Band A
-  if (state.track !== "market_v2") {
+  {
     const seenDl = new Set();
     for (const d of rows) {
       const dl = d[dlKey];

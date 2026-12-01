@@ -51,7 +51,7 @@ CREATE INDEX IF NOT EXISTS idx_roll_daily_prod_day
 
 CREATE TABLE IF NOT EXISTS cme_roll.roll_events (
     product              text             NOT NULL,
-    track                text             NOT NULL, -- 'market_v2' | 'strategy_long' | 'strategy_short'
+    track                text             NOT NULL, -- 'strategy_long' | 'strategy_short'
     effective_day        date             NOT NULL,
     from_contract        text             NOT NULL,
     from_ric             text             NOT NULL,
