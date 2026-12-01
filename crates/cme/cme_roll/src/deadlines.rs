@@ -229,7 +229,47 @@ pub fn strategy_exit_day(
 #[serde(rename_all = "snake_case")]
 pub enum RollTrigger {
     MarketDominant,
+    /// Seamless handoff inside the Layer-3 pre-deadline soft window (`DL - window ..= DL - 1`,
+    /// `top2_avg >= threshold`) before the account deadline is reached.
+    SoftWindow,
     DeadlineExit,
+}
+
+/// Configuration for the Layer-3 pre-deadline soft handoff window.
+///
+/// Outside the window (`day < DL - window_sessions`), Layer 3 strictly follows Layer 1
+/// (`Score > 1.10`). Inside the window (`DL - window_sessions <= day <= ExitDay`), if Layer 1
+/// has not yet switched, Layer 3 may roll seamlessly to a safe later contract whose
+/// `top2_avg(r_oi, r_vol, r_depth) >= top2_threshold` (default: 3 trading sessions, `0.50`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoftRollConfig {
+    pub window_sessions: usize,
+    pub top2_threshold: f64,
+}
+
+impl Default for SoftRollConfig {
+    fn default() -> Self {
+        Self {
+            window_sessions: 3,
+            top2_threshold: 0.50,
+        }
+    }
+}
+
+impl SoftRollConfig {
+    pub fn disabled() -> Self {
+        Self {
+            window_sessions: 0,
+            top2_threshold: f64::INFINITY,
+        }
+    }
+}
+
+/// Minimal candidate summary supplied to Layer 3 when evaluating the pre-deadline soft window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoftRollCandidate {
+    pub contract: Month,
+    pub top2_avg: f64,
 }
 
 /// Layer-3 action for a strategy on trading day `day`.
@@ -242,14 +282,14 @@ pub enum StrategyAction {
     Flat,
     /// Keep holding the current contract.
     Hold { contract: Month },
-    /// Roll from `from` to `to` (either because Layer 1 switched or exit time was reached and
-    /// a safe newer Layer-1 dominant is available).
+    /// Roll from `from` to `to` (Layer-1 market dominant, Layer-3 pre-deadline soft window, or
+    /// Layer-3 hard exit day when Layer 1 is already on a safe newer contract).
     Roll {
         from: Month,
         to: Month,
         trigger: RollTrigger,
     },
-    /// Strategy exit time reached on `contract`, and no safe newer market dominant exists yet:
+    /// Strategy exit time reached on `contract`, and no qualified safe newer contract exists:
     /// MUST flatten (go to cash) rather than holding past the exit time.
     Flatten {
         contract: Month,
@@ -260,8 +300,8 @@ pub enum StrategyAction {
     BlockedMissingDeadline { contract: Month },
 }
 
-/// Layer 3: combines Layer-1 `market_dominant` with Layer-2 `deadlines` + `buffer_sessions`
-/// (default 1 full trading session) for one strategy direction on trading day `day`.
+/// Layer 3 (strict mode, soft window disabled): combines Layer-1 `market_dominant` with Layer-2
+/// `deadlines` + `buffer_sessions` for one strategy direction on trading day `day`.
 pub fn resolve_strategy_action(
     day: NaiveDate,
     cal: &Calendar,
@@ -269,6 +309,32 @@ pub fn resolve_strategy_action(
     market_dominant: Option<Month>,
     deadlines: &BTreeMap<Month, AccountDeadline>,
     buffer_sessions: usize,
+) -> StrategyAction {
+    resolve_strategy_action_with_soft(
+        day,
+        cal,
+        held,
+        market_dominant,
+        None,
+        deadlines,
+        buffer_sessions,
+        SoftRollConfig::disabled(),
+    )
+}
+
+/// Layer 3 (with pre-deadline soft handoff window): combines Layer-1 `market_dominant`, optional
+/// `soft_candidate` (best safe later contract relative to `held`), Layer-2 `deadlines`,
+/// `buffer_sessions` (default 1), and `soft_cfg` (default: `DL - 3d ..= DL - 1d`, `top2_avg >= 0.50`).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_strategy_action_with_soft(
+    day: NaiveDate,
+    cal: &Calendar,
+    held: Option<Month>,
+    market_dominant: Option<Month>,
+    soft_candidate: Option<SoftRollCandidate>,
+    deadlines: &BTreeMap<Month, AccountDeadline>,
+    buffer_sessions: usize,
+    soft_cfg: SoftRollConfig,
 ) -> StrategyAction {
     let is_safe = |m: Month| -> Option<bool> {
         let dl = deadlines.get(&m)?;
@@ -294,7 +360,7 @@ pub fn resolve_strategy_action(
             };
             let must_exit = day >= cur_exit;
 
-            // Check if Layer 1 already points to a strictly later contract that is deadline-safe.
+            // 1. Layer 1 already points to a strictly later contract that is deadline-safe.
             let safe_later_dominant = market_dominant
                 .filter(|&m| m > cur)
                 .filter(|&m| is_safe(m) == Some(true));
@@ -311,8 +377,30 @@ pub fn resolve_strategy_action(
                 };
             }
 
+            // 2. Inside the Layer-3 pre-deadline soft window (`DL - window_sessions <= day`):
+            //    allow seamless handoff when a safe later contract meets `top2_avg >= threshold`.
+            if soft_cfg.window_sessions > 0 {
+                let win_sessions = soft_cfg.window_sessions.max(buffer_sessions);
+                let in_soft_window = strategy_exit_day(cal, cur_dl, win_sessions)
+                    .is_some_and(|win_start| day >= win_start);
+                if in_soft_window {
+                    if let Some(cand) = soft_candidate {
+                        if cand.contract > cur
+                            && cand.top2_avg >= soft_cfg.top2_threshold
+                            && is_safe(cand.contract) == Some(true)
+                        {
+                            return StrategyAction::Roll {
+                                from: cur,
+                                to: cand.contract,
+                                trigger: RollTrigger::SoftWindow,
+                            };
+                        }
+                    }
+                }
+            }
+
+            // 3. Hard exit day reached without any qualified safe successor -> flatten to cash.
             if must_exit {
-                // Exit time reached and no qualified safe new dominant exists -> flatten to cash!
                 StrategyAction::Flatten {
                     contract: cur,
                     exit_day: cur_exit,
@@ -554,6 +642,124 @@ mod tests {
         assert_eq!(
             resolve_strategy_action(d("2026-11-24"), &cal, Some(z26), Some(z26), &empty, 1),
             StrategyAction::BlockedMissingDeadline { contract: z26 }
+        );
+    }
+
+    #[test]
+    fn layer3_soft_window_rolls_inside_3d_window_only_and_flattens_if_below_threshold() {
+        let cal = Calendar(
+            [
+                "2026-11-20", // DL - 4d (outside 3d window)
+                "2026-11-23", // DL - 3d (inside 3d window)
+                "2026-11-24", // DL - 2d (inside 3d window)
+                "2026-11-25", // DL - 1d (hard exit day)
+                "2026-11-27", // DL (FID)
+                "2026-11-30",
+            ]
+            .into_iter()
+            .map(d)
+            .collect(),
+        );
+        let recs = sample_ty_records();
+        let z26 = Month::new(2026, 12);
+        let h27 = Month::new(2027, 3);
+        let policy = AccountPolicy::default();
+
+        let mut dls = BTreeMap::new();
+        dls.insert(
+            z26,
+            resolve_account_deadline(&recs, z26, Direction::Long, &policy).unwrap(),
+        );
+        dls.insert(
+            h27,
+            resolve_account_deadline(&recs, h27, Direction::Long, &policy).unwrap(),
+        );
+
+        let soft_cfg = SoftRollConfig::default(); // window=3, top2_threshold=0.50
+        let strong_cand = Some(SoftRollCandidate {
+            contract: h27,
+            top2_avg: 0.65,
+        });
+        let weak_cand = Some(SoftRollCandidate {
+            contract: h27,
+            top2_avg: 0.42,
+        });
+
+        // 1. DL - 4d (11-20): outside 3d window -> MUST Hold even if top2_avg >= 0.50!
+        assert_eq!(
+            resolve_strategy_action_with_soft(
+                d("2026-11-20"),
+                &cal,
+                Some(z26),
+                Some(z26),
+                strong_cand,
+                &dls,
+                1,
+                soft_cfg
+            ),
+            StrategyAction::Hold { contract: z26 }
+        );
+
+        // 2. DL - 3d (11-23): inside 3d window, top2_avg < 0.50 -> Hold.
+        assert_eq!(
+            resolve_strategy_action_with_soft(
+                d("2026-11-23"),
+                &cal,
+                Some(z26),
+                Some(z26),
+                weak_cand,
+                &dls,
+                1,
+                soft_cfg
+            ),
+            StrategyAction::Hold { contract: z26 }
+        );
+
+        // 3. DL - 3d (11-23): inside 3d window, top2_avg >= 0.50 -> Roll(SoftWindow)!
+        assert_eq!(
+            resolve_strategy_action_with_soft(
+                d("2026-11-23"),
+                &cal,
+                Some(z26),
+                Some(z26),
+                strong_cand,
+                &dls,
+                1,
+                soft_cfg
+            ),
+            StrategyAction::Roll {
+                from: z26,
+                to: h27,
+                trigger: RollTrigger::SoftWindow
+            }
+        );
+
+        // 4. DL - 1d (11-25, hard exit day): top2_avg < 0.50 -> STILL Flatten (never cross deadline).
+        let flat = resolve_strategy_action_with_soft(
+            d("2026-11-25"),
+            &cal,
+            Some(z26),
+            Some(z26),
+            weak_cand,
+            &dls,
+            1,
+            soft_cfg,
+        );
+        assert!(matches!(flat, StrategyAction::Flatten { contract, .. } if contract == z26));
+
+        // 5. Once already rolled to H27, next day Layer 1 still on Z26 (< H27) -> Hold H27!
+        assert_eq!(
+            resolve_strategy_action_with_soft(
+                d("2026-11-24"),
+                &cal,
+                Some(h27),
+                Some(z26),
+                None,
+                &dls,
+                1,
+                soft_cfg
+            ),
+            StrategyAction::Hold { contract: h27 }
         );
     }
 }

@@ -418,7 +418,7 @@ pub async fn catalog(st: &AppState) -> Result<Value, (StatusCode, String)> {
          ), evs AS ( \
            SELECT product, \
                   count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason IN ('roll_market', 'score'))::text AS l_mkt, \
-                  count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason = 'roll_deadline')::text AS l_ddl, \
+                  count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason IN ('roll_deadline', 'roll_window'))::text AS l_ddl, \
                   count(*) FILTER (WHERE track = 'strategy_long' AND trigger_reason = 'flatten')::text AS l_flat, \
                   count(*) FILTER (WHERE track = 'strategy_short' AND trigger_reason = 'flatten')::text AS s_flat, \
                   COALESCE(max(effective_day) FILTER (WHERE track = 'strategy_long')::text, '') AS last_ev_day \

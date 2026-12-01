@@ -7,8 +7,9 @@ use clap::Parser;
 use cme_roll::{
     contract::{all_verified_products, exchange_of_product, parse_ric, Month, CME_GROUP_PRODUCTS},
     deadlines::{
-        load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action,
-        strategy_exit_day, AccountDeadline, AccountPolicy, Direction, RollTrigger, StrategyAction,
+        load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action_with_soft,
+        strategy_exit_day, AccountDeadline, AccountPolicy, Direction, RollTrigger,
+        SoftRollCandidate, SoftRollConfig, StrategyAction,
     },
     ibkr_delivery::{validate_schema_name, DEFAULT_DATABASE_URL, DEFAULT_SCHEMA},
     indicators::ExchangeSession,
@@ -40,6 +41,12 @@ struct Args {
     /// Layer-3 fixed safety exit buffer in full trading sessions before the account deadline.
     #[arg(long, default_value_t = 1)]
     buffer_sessions: usize,
+    /// Layer-3 pre-deadline soft handoff window in trading sessions (0 disables soft handoff).
+    #[arg(long, default_value_t = 3)]
+    soft_window_sessions: usize,
+    /// Layer-3 pre-deadline soft handoff minimum top-2 average indicator ratio (`top2_avg >= thr`).
+    #[arg(long, default_value_t = 0.50)]
+    soft_top2_threshold: f64,
     /// PostgreSQL URL.
     #[arg(long)]
     database_url: Option<String>,
@@ -83,6 +90,10 @@ fn action_str(a: &StrategyAction) -> &'static str {
             trigger: RollTrigger::MarketDominant,
             ..
         } => "roll_market",
+        StrategyAction::Roll {
+            trigger: RollTrigger::SoftWindow,
+            ..
+        } => "roll_window",
         StrategyAction::Roll {
             trigger: RollTrigger::DeadlineExit,
             ..
@@ -199,6 +210,7 @@ async fn build_product(
     start: NaiveDate,
     threshold: f64,
     buffer_sessions: usize,
+    soft_cfg: SoftRollConfig,
 ) -> Result<(usize, usize)> {
     let warm = start - chrono::Duration::days(14);
     let cal = load_calendar(pool, product, warm).await?;
@@ -393,30 +405,78 @@ async fn build_product(
             }
         }
 
-        // Layer 2 + Layer 3: Long & Short strategies.
+        // Layer 2 + Layer 3: Long & Short strategies (with pre-deadline soft handoff window).
         let long_before = held_long;
-        let long_act =
-            resolve_strategy_action(e, &cal, held_long, dec.contract, &long_dls, buffer_sessions);
+        let long_soft_cand = if soft_cfg.window_sessions > 0 {
+            held_long.and_then(|cur| {
+                engine.best_soft_candidate(cur, e, |m| {
+                    long_dls
+                        .get(&m)
+                        .and_then(|dl| strategy_exit_day(&cal, dl, buffer_sessions))
+                        .is_some_and(|ex| e < ex)
+                })
+            })
+        } else {
+            None
+        };
+        let long_act = resolve_strategy_action_with_soft(
+            e,
+            &cal,
+            held_long,
+            dec.contract,
+            long_soft_cand.map(|c| SoftRollCandidate {
+                contract: c.month,
+                top2_avg: c.top2_avg,
+            }),
+            &long_dls,
+            buffer_sessions,
+            soft_cfg,
+        );
         held_long = apply_action(held_long, &long_act);
 
         let short_before = held_short;
-        let short_act = resolve_strategy_action(
+        let short_soft_cand = if soft_cfg.window_sessions > 0 {
+            held_short.and_then(|cur| {
+                engine.best_soft_candidate(cur, e, |m| {
+                    short_dls
+                        .get(&m)
+                        .and_then(|dl| strategy_exit_day(&cal, dl, buffer_sessions))
+                        .is_some_and(|ex| e < ex)
+                })
+            })
+        } else {
+            None
+        };
+        let short_act = resolve_strategy_action_with_soft(
             e,
             &cal,
             held_short,
             dec.contract,
+            short_soft_cand.map(|c| SoftRollCandidate {
+                contract: c.month,
+                top2_avg: c.top2_avg,
+            }),
             &short_dls,
             buffer_sessions,
+            soft_cfg,
         );
         held_short = apply_action(held_short, &short_act);
 
         // Emit strategy_long & strategy_short roll/flatten events.
-        for (track, before_opt, act, dls, label) in [
-            ("strategy_long", long_before, &long_act, &long_dls, "多头"),
+        for (track, before_opt, act, soft_cand_opt, dls, label) in [
+            (
+                "strategy_long",
+                long_before,
+                &long_act,
+                long_soft_cand,
+                &long_dls,
+                "多头",
+            ),
             (
                 "strategy_short",
                 short_before,
                 &short_act,
+                short_soft_cand,
                 &short_dls,
                 "空头",
             ),
@@ -426,21 +486,82 @@ async fn build_product(
                     let dl = dls.get(from);
                     let dl_date = dl.map(|d| d.deadline_local.date());
                     let days_before = dl_date.and_then(|dd| trading_days_between(&cal, e_idx, dd));
+                    let (
+                        ev_score,
+                        ev_r_oi,
+                        ev_r_vol,
+                        ev_r_dep,
+                        ev_from_oi,
+                        ev_to_oi,
+                        ev_from_act,
+                        ev_to_act,
+                    ) = if matches!(trigger, RollTrigger::SoftWindow) {
+                        if let Some(sc) = soft_cand_opt {
+                            (
+                                sc.score,
+                                sc.oi,
+                                sc.volume,
+                                sc.depth,
+                                sc.oi_date.and_then(|d| engine.oi_at(*from, d)),
+                                sc.oi_date.and_then(|d| engine.oi_at(*to, d)),
+                                sc.activity_date.and_then(|d| engine.activity_at(*from, d)),
+                                sc.activity_date.and_then(|d| engine.activity_at(*to, d)),
+                            )
+                        } else {
+                            (
+                                combined_score,
+                                r_oi,
+                                r_volume,
+                                r_depth,
+                                from_oi,
+                                cand_oi,
+                                from_act,
+                                cand_act,
+                            )
+                        }
+                    } else {
+                        (
+                            combined_score,
+                            r_oi,
+                            r_volume,
+                            r_depth,
+                            from_oi,
+                            cand_oi,
+                            from_act,
+                            cand_act,
+                        )
+                    };
                     let summary_zh = match trigger {
                         RollTrigger::MarketDominant => format!(
                             "{label}跟随层1自然换月：综合分 {}（OI {} · 量 {} · L2 {}）{}",
-                            fmt_opt_f(combined_score, ""),
-                            fmt_opt_f(r_oi, "×"),
-                            fmt_opt_f(r_volume, "×"),
-                            fmt_opt_f(r_depth, "×"),
+                            fmt_opt_f(ev_score, ""),
+                            fmt_opt_f(ev_r_oi, "×"),
+                            fmt_opt_f(ev_r_vol, "×"),
+                            fmt_opt_f(ev_r_dep, "×"),
                             days_before
                                 .map(|n| format!("，距{label}红线 {n} 交易日"))
                                 .unwrap_or_default()
                         ),
+                        RollTrigger::SoftWindow => {
+                            let t2 = soft_cand_opt.map(|c| c.top2_avg);
+                            format!(
+                                "{label}进入红线前 {} 日软切窗口{}，Top2均值 {} ≥ {:.2}×（OI {} · 量 {} · L2 {}）平滑切往 {}",
+                                soft_cfg.window_sessions,
+                                days_before
+                                    .map(|n| format!("（距{label}红线 {n} 交易日）"))
+                                    .unwrap_or_default(),
+                                fmt_opt_f(t2, "×"),
+                                soft_cfg.top2_threshold,
+                                fmt_opt_f(ev_r_oi, "×"),
+                                fmt_opt_f(ev_r_vol, "×"),
+                                fmt_opt_f(ev_r_dep, "×"),
+                                to.ric(product),
+                            )
+                        }
                         RollTrigger::DeadlineExit => format!(
                             "{label}到达层3安全退出日（红线前 {buffer_sessions} 交易时段），切往安全远月 {}（当日综合分 {}）",
                             to.ric(product),
-                            fmt_opt_f(combined_score, "")
+                            fmt_opt_f(ev_score, "")
                         ),
                     };
                     events.push(EventRec {
@@ -451,16 +572,16 @@ async fn build_product(
                         to_contract: Some(to.to_string()),
                         to_ric: Some(to.ric(product)),
                         trigger_reason: action_str(act).to_string(),
-                        combined_score,
-                        r_oi,
-                        r_volume,
-                        r_depth,
-                        from_oi,
-                        to_oi: cand_oi,
-                        from_volume: from_act.map(|a| a.volume as i64),
-                        to_volume: cand_act.map(|a| a.volume as i64),
-                        from_depth: from_act.and_then(|a| a.depth),
-                        to_depth: cand_act.and_then(|a| a.depth),
+                        combined_score: ev_score,
+                        r_oi: ev_r_oi,
+                        r_volume: ev_r_vol,
+                        r_depth: ev_r_dep,
+                        from_oi: ev_from_oi,
+                        to_oi: ev_to_oi,
+                        from_volume: ev_from_act.map(|a| a.volume as i64),
+                        to_volume: ev_to_act.map(|a| a.volume as i64),
+                        from_depth: ev_from_act.and_then(|a| a.depth),
+                        to_depth: ev_to_act.and_then(|a| a.depth),
                         deadline_date: dl_date,
                         days_before_deadline: days_before,
                         summary_zh,
@@ -473,9 +594,18 @@ async fn build_product(
                 } => {
                     let dl_date = deadline.deadline_local.date();
                     let days_before = trading_days_between(&cal, e_idx, dl_date);
+                    let t2_str = soft_cand_opt
+                        .map(|c| {
+                            format!(
+                                "，Top2均值 {:.2}× < {:.2}×",
+                                c.top2_avg, soft_cfg.top2_threshold
+                            )
+                        })
+                        .unwrap_or_default();
                     let summary_zh = format!(
-                        "{label}到达退出日 {exit_day}（红线 {dl_date} 前 {buffer_sessions} 交易时段），但层1尚未切出（综合分 {}）→ 强制平仓空仓",
-                        fmt_opt_f(combined_score, "")
+                        "{label}到达退出日 {exit_day}（红线 {dl_date} 前 {buffer_sessions} 交易时段），层1未切出（综合分 {}{}）→ 强制平仓空仓",
+                        fmt_opt_f(combined_score, ""),
+                        t2_str
                     );
                     events.push(EventRec {
                         track,
@@ -734,6 +864,10 @@ async fn main() -> Result<()> {
             .collect()
     };
 
+    let soft_cfg = SoftRollConfig {
+        window_sessions: args.soft_window_sessions,
+        top2_threshold: args.soft_top2_threshold,
+    };
     let mut total_days = 0usize;
     let mut total_events = 0usize;
     for prod in &targets {
@@ -744,6 +878,7 @@ async fn main() -> Result<()> {
             args.start,
             args.threshold,
             args.buffer_sessions,
+            soft_cfg,
         )
         .await?;
         total_days += d;
@@ -757,6 +892,8 @@ async fn main() -> Result<()> {
             "total_events": total_events,
             "threshold": args.threshold,
             "buffer_sessions": args.buffer_sessions,
+            "soft_window_sessions": args.soft_window_sessions,
+            "soft_top2_threshold": args.soft_top2_threshold,
         })
     );
     Ok(())

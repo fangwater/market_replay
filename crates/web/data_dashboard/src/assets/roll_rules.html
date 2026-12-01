@@ -612,8 +612,8 @@ tbody tr.clickable { cursor: pointer; }
     <div class="reason-legend">
       <span class="cg-lbl">换月原因图例</span>
       <span class="rl-pill" style="border-color:var(--blue-bd); color:var(--blue);"><span class="rl-dot" style="background:var(--blue);"></span>流动性达标换月（Score &gt; 1.10×）</span>
-      <span class="rl-pill" style="border-color:var(--amber-bd); color:var(--amber);"><span class="rl-dot" style="background:var(--amber);"></span>红线前安全换月（到达退出日）</span>
-      <span class="rl-pill" style="border-color:var(--red-bd); color:var(--red);"><span class="rl-dot" style="background:var(--red);"></span>红线强制平仓（主力未切出 → 空仓）</span>
+      <span class="rl-pill" style="border-color:var(--amber-bd); color:var(--amber);"><span class="rl-dot" style="background:var(--amber);"></span>红线窗口平滑换月（距红线 ≤ 3日 · Top2均值 ≥ 0.50×）</span>
+      <span class="rl-pill" style="border-color:var(--red-bd); color:var(--red);"><span class="rl-dot" style="background:var(--red);"></span>红线强制平仓（主力未切出且无承接 → 空仓）</span>
       <span class="rl-pill" style="border-color:var(--green-bd); color:var(--green);"><span class="rl-dot" style="background:var(--green);"></span>空仓后重入新主力</span>
       <span class="rl-pill"><strong style="color:var(--red);">▲</strong>账户硬红线日</span>
     </div>
@@ -689,19 +689,29 @@ r_Depth(c, p) = Depth(c) / Depth(p)   （仅当 Depth(p) &gt; 0 时计入）
   </section>
 
   <section class="doc-card">
-    <h2><span>四、层 3：策略退出日与 Flatten 兜底状态机</span><span class="badge b-amber">固定安全缓冲 · 宁空仓不越线</span></h2>
-    <p>在账户硬截止日之前预留 <code>B</code> 个完整交易时段（实盘推荐 <code>B = 1</code>，历史回测推荐 <code>B = 2</code>），计算策略硬退出日 <code>ExitDay(c, dir)</code>：</p>
-    <div class="math-block m-amber">ExitDay(c, dir) = nth_trading_day_before( DeadlineDate(c, dir), B )
+    <h2><span>四、层 3：红线前 3 日软切窗口与 Flatten 兜底状态机</span><span class="badge b-amber">平滑承接 · 宁空仓不越线</span></h2>
+    <p>在账户硬截止日之前设置两道防线：<strong>硬退出日</strong> <code>ExitDay(c, dir)</code>（默认提前 <code>B = 1</code> 个完整交易时段，绝不越线）与<strong>红线前软切窗口</strong> <code>SoftStart(c, dir)</code>（默认提前 <code>W = 3</code> 个交易时段，即 <code>DL - 3d ~ DL - 1d</code>）。窗口外严格遵循层 1（<code>Score &gt; 1.10</code>）；进入窗口后，只要安全远月满足最高两项指标均值 <code>Top2Avg ≥ 0.50</code> 即可提前平滑移仓，避免扎堆卡在最后一天或无谓强平：</p>
+    <div class="math-block m-amber">SoftStart(c, dir) = nth_trading_day_before( DeadlineDate(c, dir), W = 3 )
+ExitDay(c, dir)   = nth_trading_day_before( DeadlineDate(c, dir), B = 1 )
+
+窗口承接指标 Top2Avg(c, p)（对有效比值集合 {r_OI, r_Vol, r_Depth} 降序取前 min(2, k) 项算术平均）：
+  • k = 3（OI + Vol + L2 完整）：剔除单一滞后最弱项，取最高两项均值
+  • k = 2（早期历史无 L2）      ：取 OI 与 Vol 两项算术平均
+  • k = 1（仅 OI 可用）         ：取 r_OI 本身
 
 逐日状态转移方程 Action(t, cur, mkt, dir)：
-  ① 若 cur 缺失层 2 期限记录                         ⇒ BlockedMissingDeadline（显式拦截，绝不猜测）
-  ② 若当前空仓 (cur = ∅) 且层 1 主力 mkt 期限安全    ⇒ Reenter(mkt)（空仓后重入新主力）
-  ③ 若 t &lt; ExitDay(cur, dir)（尚在安全期内）：
-       • 若 mkt ≠ cur 且 mkt 期限安全                ⇒ Roll(cur → mkt, trigger = roll_market)
-       • 否则                                        ⇒ Hold(cur)
-  ④ 若 t ≥ ExitDay(cur, dir)（已到强制离场日）：
-       • 若 mkt ≠ cur 且 mkt 期限安全                ⇒ Roll(cur → mkt, trigger = roll_deadline)
-       • 否则（层 1 尚未切出安全远月）               ⇒ Flatten（强制平仓、保持空仓，绝不越线）</div>
+  ① 若 cur 缺失层 2 期限记录                                    ⇒ BlockedMissingDeadline（显式拦截，绝不猜测）
+  ② 若当前空仓 (cur = ∅) 且层 1 主力 mkt 期限安全               ⇒ Reenter(mkt)（空仓后重入新主力）
+  ③ 若层 1 已切出安全更远月 (mkt &gt; cur 且 mkt 期限安全)：
+       • 若 t &lt; ExitDay(cur, dir)                               ⇒ Roll(cur → mkt, trigger = roll_market)
+       • 若 t ≥ ExitDay(cur, dir)                               ⇒ Roll(cur → mkt, trigger = roll_deadline)
+  ④ 若进入红线前 3 日软切窗口 (t ≥ SoftStart) 且存在安全更远月 c* 满足 Top2Avg(c*, cur) ≥ 0.50：
+                                                                ⇒ Roll(cur → c*, trigger = roll_window)
+  ⑤ 若已到达硬退出日 (t ≥ ExitDay) 仍无合格安全远月             ⇒ Flatten（强制平仓、保持空仓，绝不越线）
+  ⑥ 否则                                                        ⇒ Hold(cur)</div>
+    <ul>
+      <li><strong>为何仅在红线前 3 日窗口启用 <code>Top2Avg ≥ 0.50</code>（而非全期放开）：</strong>平时层 1 回答「谁才是真正的新主力」（必须几何均值 <code>&gt; 1.10</code>，防止股指远月做市挂单或原油/农产品远月套保盘提前数月误切）；临近红线 3 日内回答「远月能否安全承接移仓」（实盘三指标口径下，核心 6 只美债 88.9% 在 <code>FID - 3d / -2d</code> 从容完成换月、仅 11.1% 落到 <code>FID - 1d</code>，<strong>100% 零强平</strong>）。</li>
+    </ul>
   </section>
 
   <section class="doc-card" style="border-top-color:var(--purple);">
@@ -715,8 +725,8 @@ r_Depth(c, p) = Depth(c) / Depth(p)   （仅当 Depth(p) &gt; 0 时计入）
                               → 只要空头不主动递交交割意向，就不会被指派交割，可以安心持有至市场自然换月完成
 
 因此，策略可严格按「多空分治」执行：
-  • 多头仓位：按 ExitDay(c, long) 提前离场（若市场主力尚未达标则先 Flatten 空仓 1–2 天，次日达标重入）
-  • 空头仓位：按 ExitDay(c, short) 管理，几乎 100% 跟随层 1 流动性达标自然换月，无需提前平仓</div>
+  • 多头仓位：按多头红线及红线前 3 日软切窗口（Top2Avg ≥ 0.50）提前平滑移仓；仅在极端清淡无承接时于 ExitDay 兜底 Flatten 空仓
+  • 空头仓位：按空头红线（LTD）管理，几乎 100% 跟随层 1 流动性达标自然换月，无需提前移仓或平仓</div>
     <p><strong>机构实务背景（谁会刻意利用“多空分治”？）：</strong>真正刻意利用“多空分治”留到交割月里的空头，主要是<strong>美债期现基差交易（Cash-Futures Basis）</strong>和<strong>交割期权套利（Timing Option / Quality Option / Wild Card Option）</strong>——因为空头手握“挑哪天交割 + 挑哪只 CTD（最便宜可交割券）现货交割”的隐含期权价值，所以空头会刻意留在交割月里兑现期权收益，而多头必须在首次意向日（FID）前逃离以免被动接货。对于纯方向性 CTA 而言，空头虽无 FID 强平红线，实际也通常在 FID 次日随流动性达标自然切往远月。</p>
     <p><strong>与其余 80 个“多空同轨”品种的区别：</strong>① 现金交割品种无实物指派风险，多空共用 LTD；② 能源（<code>CL/NG/HO/RB</code>）、外汇与 Eurex 欧债在交割月前即终止交易，多空红线重合；③ CBOT 谷物（<code>C/S/W/KW/BO/SM</code>）与 NYMEX 铂钯（<code>PL/PA</code>）因盈透风控统一把空头强平也提前至首次持仓日，多空实际截止相同。</p>
     <div class="table-wrap" id="docSpecialLsWrap" style="margin:10px 0 14px;"></div>
@@ -826,11 +836,25 @@ function showTip(evt, html) {
 }
 function hideTip() { $("svgTip").style.display = "none"; }
 
+function top2AvgOf(ev) {
+  const vals = [ev.r_oi, ev.r_vol, ev.r_dep].filter((v) => v != null && Number.isFinite(v));
+  if (!vals.length) return null;
+  vals.sort((a, b) => b - a);
+  const k = Math.min(2, vals.length);
+  return vals.slice(0, k).reduce((a, b) => a + b, 0) / k;
+}
+
 function evMeta(reason) {
   if (reason === "score" || reason === "roll_market") {
     return {
       col: "#1d4ed8", bg: "#eff6ff", bd: "#93c5fd",
       badge: "b-blue", whyCls: "r-score", short: "达标", label: "流动性达标换月",
+    };
+  }
+  if (reason === "roll_window") {
+    return {
+      col: "#b45309", bg: "#fffbeb", bd: "#fcd34d",
+      badge: "b-amber", whyCls: "r-ddl", short: "窗口换月", label: "红线窗口平滑换月",
     };
   }
   if (reason === "roll_deadline") {
@@ -863,6 +887,10 @@ function whyPillText(ev) {
     if (ev.score != null) return oiOnly ? `OI ${ev.score.toFixed(2)}×` : `Score ${ev.score.toFixed(2)}×`;
     return "流动性达标";
   }
+  if (ev.reason === "roll_window") {
+    const t2 = top2AvgOf(ev);
+    return t2 != null ? `窗口 ${t2.toFixed(2)}×` : "窗口换月";
+  }
   if (ev.reason === "roll_deadline") return "红线换月";
   if (ev.reason === "flatten") return "红线平仓";
   if (ev.reason === "reenter") return "空仓重入";
@@ -877,6 +905,10 @@ function whyCardText(ev) {
     }
     return "流动性达标换月";
   }
+  if (ev.reason === "roll_window") {
+    const t2 = top2AvgOf(ev);
+    return t2 != null ? `红线窗口 Top2 ${t2.toFixed(2)}×` : "红线窗口平滑换月";
+  }
   if (ev.reason === "roll_deadline") return "红线前安全换月";
   if (ev.reason === "flatten") return "红线强制平仓";
   if (ev.reason === "reenter") return "新主力就绪重入";
@@ -888,6 +920,10 @@ function whyEvidenceText(ev) {
   if (ev.r_oi != null) parts.push(`OI ${ev.r_oi.toFixed(2)}×`);
   if (ev.r_vol != null) parts.push(`Vol ${ev.r_vol.toFixed(2)}×`);
   if (ev.r_dep != null) parts.push(`L2 ${ev.r_dep.toFixed(2)}×`);
+  if (ev.reason === "roll_window") {
+    const lead = ev.days_before != null ? `红线前${ev.days_before}日` : (ev.deadline ? `红线 ${ev.deadline.slice(5)}` : "软切窗口");
+    return parts.length ? `${lead} · ${parts.join(" · ")}` : lead;
+  }
   if (ev.reason === "flatten" || ev.reason === "roll_deadline") {
     const dl = ev.deadline ? `红线 ${ev.deadline.slice(5)}` : "触及红线";
     const lead = ev.days_before != null ? ` 提前${ev.days_before}日` : "";
@@ -1166,10 +1202,10 @@ function computeLongShortStats(h) {
     avgGap,
     isSplit: avgGap >= 1 || diffDays > 0,
     longMkt: cnt("strategy_long", ["score", "roll_market"]),
-    longDdl: cnt("strategy_long", ["roll_deadline"]),
+    longDdl: cnt("strategy_long", ["roll_deadline", "roll_window"]),
     longFlat: cnt("strategy_long", ["flatten"]),
     shortMkt: cnt("strategy_short", ["score", "roll_market"]),
-    shortDdl: cnt("strategy_short", ["roll_deadline"]),
+    shortDdl: cnt("strategy_short", ["roll_deadline", "roll_window"]),
     shortFlat: cnt("strategy_short", ["flatten"]),
   };
 }
@@ -1262,7 +1298,7 @@ function renderProductPage() {
   const latest = daily.length ? daily[daily.length - 1] : null;
   const evs = trackEvents();
   const mktCnt = evs.filter((e) => e.reason === "score" || e.reason === "roll_market").length;
-  const ddlCnt = evs.filter((e) => e.reason === "roll_deadline").length;
+  const ddlCnt = evs.filter((e) => e.reason === "roll_deadline" || e.reason === "roll_window").length;
   const flatCnt = evs.filter((e) => e.reason === "flatten").length;
   const reCnt = evs.filter((e) => e.reason === "reenter").length;
   const totalAct = mktCnt + ddlCnt + flatCnt;
@@ -1292,9 +1328,9 @@ function renderProductPage() {
       <div class="s">${totalAct ? `占全部离场动作 ${((mktCnt / totalAct) * 100).toFixed(1)}%` : "全期无换月动作"}</div>
     </div>
     <div class="dh-tile">
-      <div class="k">红线触发换月（ExitDay）</div>
+      <div class="k">红线窗口平滑换月（≤3日 · Top2≥0.50）</div>
       <div class="v" style="color:var(--amber);">${ddlCnt} 次</div>
-      <div class="s">${totalAct ? "到期前新主力已就绪，安全切换" : "全期未触发红线切换"}</div>
+      <div class="s">${totalAct ? "红线前 3 日内远月达承接门槛，平滑移仓" : "全期未触发红线窗口切换"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">强制平仓 Flatten / 重入</div>
@@ -1573,7 +1609,12 @@ function buildRowSvg(segIdx, rows, evsInSeg, vis) {
   }
   const yThr = yA(1.10);
   svg += `<line x1="${padL}" y1="${yThr}" x2="${W - padR}" y2="${yThr}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="5 3" opacity="0.82"/>`;
-  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#dc2626">1.10× 门槛</text>`;
+  svg += `<text x="${W - padR - 4}" y="${yThr - 4}" text-anchor="end" font-family="var(--mono)" font-size="9.8" font-weight="700" fill="#dc2626">1.10× 层1门槛</text>`;
+  if (state.track !== "market_v2") {
+    const ySoft = yA(0.50);
+    svg += `<line x1="${padL}" y1="${ySoft}" x2="${W - padR}" y2="${ySoft}" stroke="#d97706" stroke-width="1.05" stroke-dasharray="3 3" opacity="0.72"/>`;
+    svg += `<text x="${W - padR - 4}" y="${ySoft - 3.5}" text-anchor="end" font-family="var(--mono)" font-size="9.3" font-weight="600" fill="#b45309">0.50× 窗口承接</text>`;
+  }
 
   // X-axis monthly grid lines
   let lastYm = "";
@@ -1724,9 +1765,10 @@ function bindRowHover(segIdx, rows, evsInSeg) {
 
     const evHit = evsInSeg.find((e) => e.day === d.day);
     const evLine = evHit ? `<br><strong style="color:#fbbf24;">★ ${esc(evMeta(evHit.reason).label)}：${esc(evHit.summary)}</strong>` : "";
+    const t2 = top2AvgOf(d);
     const tipHtml =
       `<strong>${d.day}</strong> · ${esc(title)}<br>` +
-      `旧/候合约：${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")} · Score <strong>${d.score != null ? d.score.toFixed(3) : "—"}</strong><br>` +
+      `旧/候合约：${esc(d.from_ric || "—")} vs ${esc(d.cand_ric || "—")} · Score <strong>${d.score != null ? d.score.toFixed(3) : "—"}</strong> · Top2 <strong>${t2 != null ? t2.toFixed(2) + "×" : "—"}</strong><br>` +
       `OI ：${fmtR(d.r_oi)} (${fmtCompact(d.from_oi)} → ${fmtCompact(d.cand_oi)})<br>` +
       `Vol：${fmtR(d.r_vol)} (${fmtCompact(d.from_vol)} → ${fmtCompact(d.cand_vol)})<br>` +
       `L2 ：${fmtR(d.r_dep)} (${fmtCompact(d.from_dep)} → ${fmtCompact(d.cand_dep)})<br>` +

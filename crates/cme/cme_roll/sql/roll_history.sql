@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS cme_roll.roll_daily (
     -- Layer 2 + Layer 3: Long strategy (earliest long deadline - buffer_sessions)
     long_contract        text,
     long_ric             text,
-    long_action          text             NOT NULL, -- seed | hold | roll_market | roll_deadline | flatten | flat | blocked
+    long_action          text             NOT NULL, -- seed | hold | roll_market | roll_window | roll_deadline | flatten | flat | blocked
     long_deadline_date   date,
     long_deadline_kind   text,
     long_exit_day        date,
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS cme_roll.roll_events (
     from_ric             text             NOT NULL,
     to_contract          text,                      -- NULL when action = flatten
     to_ric               text,
-    trigger_reason       text             NOT NULL, -- score | expired | roll_market | roll_deadline | flatten
+    trigger_reason       text             NOT NULL, -- score | expired | roll_market | roll_window | roll_deadline | flatten | reenter
     combined_score       double precision,
     r_oi                 double precision,
     r_volume             double precision,

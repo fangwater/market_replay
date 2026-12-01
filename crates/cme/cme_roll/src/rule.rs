@@ -155,6 +155,19 @@ pub struct Scored {
     pub depth: Option<f64>,
 }
 
+/// Candidate evaluated by the Layer-3 pre-deadline soft handoff window (`top2_avg >= 0.50`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftCandidate {
+    pub month: Month,
+    pub top2_avg: f64,
+    pub score: Option<f64>,
+    pub oi: Option<f64>,
+    pub volume: Option<f64>,
+    pub depth: Option<f64>,
+    pub oi_date: Option<NaiveDate>,
+    pub activity_date: Option<NaiveDate>,
+}
+
 /// One trade date of a contract: volume and L2 top-5 depth (None: no L2 that day).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Activity {
@@ -179,6 +192,28 @@ pub fn geometric_mean(ratios: &[Option<f64>]) -> Option<f64> {
         return Some(0.0);
     }
     Some((r.iter().map(|x| x.ln()).sum::<f64>() / r.len() as f64).exp())
+}
+
+/// Arithmetic mean of the largest `min(2, k)` finite ratios present; `None` when none is.
+///
+/// Used by the Layer-3 pre-deadline soft handoff window (`DL - 3d ..= DL - 1d`):
+/// - When all 3 indicators (`OI`, `Vol`, `L2`) exist (`k = 3`), drops the single weakest lagging
+///   metric and averages the top 2.
+/// - When 2 indicators exist (`k = 2`, early history without L2), averages both.
+/// - When 1 indicator exists (`k = 1`), returns that ratio directly.
+pub fn top2_avg(ratios: &[Option<f64>]) -> Option<f64> {
+    let mut r: Vec<f64> = ratios
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|x| x.is_finite())
+        .collect();
+    if r.is_empty() {
+        return None;
+    }
+    r.sort_by(|a, b| b.total_cmp(a));
+    let k = r.len().min(2);
+    Some(r[..k].iter().sum::<f64>() / k as f64)
 }
 
 pub struct Engine {
@@ -399,6 +434,73 @@ impl Engine {
             activity_date: t_star,
             score: scored,
         }
+    }
+
+    /// Layer-3 pre-deadline soft handoff helper: evaluates strictly later safe contracts
+    /// relative to the currently held contract `cur` using only data already causally observed
+    /// before trading day `e`, and returns the candidate with the highest `top2_avg`
+    /// (tie -> nearer month; respects `cfg.next_only` for CL).
+    pub fn best_soft_candidate(
+        &self,
+        cur: Month,
+        e: NaiveDate,
+        safe: impl Fn(Month) -> bool,
+    ) -> Option<SoftCandidate> {
+        let d_star = self
+            .known
+            .get(&cur)
+            .and_then(|v| v.keys().next_back().copied());
+        let t_star = self
+            .activity
+            .get(&cur)
+            .and_then(|v| v.range(..e).next_back().map(|(d, _)| *d));
+        let oi = |m: Month| {
+            d_star.and_then(|d| {
+                self.known
+                    .get(&m)
+                    .and_then(|v| v.get(&d))
+                    .map(|x| *x as f64)
+            })
+        };
+        let act =
+            |m: Month| t_star.and_then(|t| self.activity.get(&m).and_then(|v| v.get(&t)).copied());
+        let (cur_oi, cur_act) = (oi(cur), act(cur));
+        let mut months: Vec<Month> = self
+            .known
+            .keys()
+            .chain(self.activity.keys())
+            .copied()
+            .filter(|m| *m > cur && safe(*m))
+            .collect();
+        months.sort();
+        months.dedup();
+        let mut best: Option<SoftCandidate> = None;
+        for m in months {
+            let a = act(m);
+            let r_oi = ratio(oi(m), cur_oi);
+            let r_vol = ratio(a.map(|x| x.volume as f64), cur_act.map(|x| x.volume as f64));
+            let r_dep = ratio(a.and_then(|x| x.depth), cur_act.and_then(|x| x.depth));
+            let Some(t2) = top2_avg(&[r_oi, r_vol, r_dep]) else {
+                continue;
+            };
+            let cand = SoftCandidate {
+                month: m,
+                top2_avg: t2,
+                score: geometric_mean(&[r_oi, r_vol, r_dep]),
+                oi: r_oi,
+                volume: r_vol,
+                depth: r_dep,
+                oi_date: d_star,
+                activity_date: t_star,
+            };
+            if self.cfg.next_only {
+                return Some(cand);
+            }
+            if best.is_none_or(|b| cand.top2_avg > b.top2_avg) {
+                best = Some(cand);
+            }
+        }
+        best
     }
 
     /// v2: the later safe contract with the highest combined score (tie -> nearer month; with
@@ -748,5 +850,51 @@ mod tests {
         e.observe_activity(z, d("2026-08-25"), act(1300, Some(600.0)));
         let r = e.decide_market(&cal, 4);
         assert_eq!((r.reason, r.contract), (Reason::Score, Some(z)));
+    }
+
+    #[test]
+    fn top2_avg_handles_three_two_one_and_empty_ratios() {
+        assert_eq!(top2_avg(&[None, None, None]), None);
+        assert_eq!(top2_avg(&[Some(0.8), None, None]), Some(0.8));
+        assert!((top2_avg(&[Some(0.8), Some(0.4), None]).unwrap() - 0.6).abs() < 1e-12);
+        // k = 3: drops the smallest (0.2) and averages the top 2 (1.0 and 0.6 -> 0.8)
+        assert!((top2_avg(&[Some(1.0), Some(0.2), Some(0.6)]).unwrap() - 0.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn best_soft_candidate_is_strictly_causal_and_respects_next_only() {
+        let (u, z, h) = (
+            Month::new(2026, 9),
+            Month::new(2026, 12),
+            Month::new(2027, 3),
+        );
+        let mut e = Engine::new("TY", RuleConfig::market_v2());
+        e.observe(u, d("2026-08-24"), 1000);
+        e.observe(z, d("2026-08-24"), 700); // r_oi = 0.70
+        e.observe_activity(u, d("2026-08-24"), act(1000, Some(500.0)));
+        e.observe_activity(z, d("2026-08-24"), act(300, Some(400.0))); // r_vol = 0.30, r_dep = 0.80
+                                                                       // Decision day 08-25 activity must be ignored by causality (`..e`)
+        e.observe_activity(u, d("2026-08-25"), act(1, Some(1.0)));
+        e.observe_activity(z, d("2026-08-25"), act(999, Some(999.0)));
+
+        let cand = e.best_soft_candidate(u, d("2026-08-25"), |_| true).unwrap();
+        assert_eq!(cand.month, z);
+        // top2 of (0.70, 0.30, 0.80) = (0.80 + 0.70) / 2 = 0.75
+        assert!((cand.top2_avg - 0.75).abs() < 1e-12);
+        assert_eq!(cand.activity_date, Some(d("2026-08-24")));
+
+        // With next_only = true, ignores higher-ratio farther month H.
+        let mut cfg = RuleConfig::market_v2();
+        cfg.next_only = true;
+        let mut cl = Engine::new("CL", cfg);
+        cl.observe(u, d("2026-08-24"), 100);
+        cl.observe(z, d("2026-08-24"), 60);
+        cl.observe(h, d("2026-08-24"), 200);
+        assert_eq!(
+            cl.best_soft_candidate(u, d("2026-08-25"), |_| true)
+                .unwrap()
+                .month,
+            z
+        );
     }
 }
