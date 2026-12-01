@@ -717,10 +717,11 @@ r_Depth(c, p) = Depth(c) / Depth(p)   （仅当 Depth(p) &gt; 0 时计入）
 因此，策略可严格按「多空分治」执行：
   • 多头仓位：按 ExitDay(c, long) 提前离场（若市场主力尚未达标则先 Flatten 空仓 1–2 天，次日达标重入）
   • 空头仓位：按 ExitDay(c, short) 管理，几乎 100% 跟随层 1 流动性达标自然换月，无需提前平仓</div>
-    <p><strong>与其余 80 个“多空同轨”品种的区别：</strong>① 现金交割品种无实物指派风险，多空共用 LTD；② 能源（`CL/NG/HO/RB`）、外汇与 Eurex 欧债在交割月前即终止交易，多空红线重合；③ CBOT 谷物（`C/S/W/KW/BO/SM`）与 NYMEX 铂钯（`PL/PA`）因盈透风控统一把空头强平也提前至首次持仓日，多空实际截止相同。</p>
+    <p><strong>机构实务背景（谁会刻意利用“多空分治”？）：</strong>真正刻意利用“多空分治”留到交割月里的空头，主要是<strong>美债期现基差交易（Cash-Futures Basis）</strong>和<strong>交割期权套利（Timing Option / Quality Option / Wild Card Option）</strong>——因为空头手握“挑哪天交割 + 挑哪只 CTD（最便宜可交割券）现货交割”的隐含期权价值，所以空头会刻意留在交割月里兑现期权收益，而多头必须在首次意向日（FID）前逃离以免被动接货。对于纯方向性 CTA 而言，空头虽无 FID 强平红线，实际也通常在 FID 次日随流动性达标自然切往远月。</p>
+    <p><strong>与其余 80 个“多空同轨”品种的区别：</strong>① 现金交割品种无实物指派风险，多空共用 LTD；② 能源（<code>CL/NG/HO/RB</code>）、外汇与 Eurex 欧债在交割月前即终止交易，多空红线重合；③ CBOT 谷物（<code>C/S/W/KW/BO/SM</code>）与 NYMEX 铂钯（<code>PL/PA</code>）因盈透风控统一把空头强平也提前至首次持仓日，多空实际截止相同。</p>
     <div class="table-wrap" id="docSpecialLsWrap" style="margin:10px 0 14px;"></div>
 
-    <h3>5.2 原油次月顺序切换特例（NYMEX `CL`：`next_only = true`）</h3>
+    <h3>5.2 原油次月顺序切换特例（NYMEX <code>CL</code>：<code>next_only = true</code>）</h3>
     <p>WTI 原油（<code>CL</code>）因 12 月合约存在结构性远月持仓高峰，容易在年中就出现 12 月 OI 大于近月但成交/盘口远不如次月的情况。因此对 <code>CL</code> 单独限定层 1 候选集合 <code>c ∈ { next_listed_month(p) }</code>，确保逐月顺序换月、不跳月直切 12 月。</p>
   </section>
 
@@ -1200,7 +1201,7 @@ function renderProdRuleStrip() {
         </span>
         <span class="mono muted" style="font-size:11.3px;">2020–2026 共 <strong>${ls.diffDays}</strong> 个交易日多空持仓不同${fam ? " · " + esc(fam.verified) : ""}</span>
       </div>
-      <div>实物交割通知的主动权在空头：交割月前第 2 个营业日起多头随时可能被被动指派接现货，必须提前离场；空头只要不主动提交交割意向，可持有至交割月最后交易日，因此两条轨道天然分离（下方折线图顶部已同时绘出 <strong>多头持有 / 空头持有</strong> 双色带）。</div>
+      <div>实物交割通知的主动权在空头：交割月前第 2 个营业日起多头随时可能被被动指派接现货，必须提前离场；空头只要不主动提交交割意向，可持有至交割月最后交易日，因此两条轨道天然分离（下方折线图顶部已同时绘出 <strong>多头持有 / 空头持有</strong> 双色带）。<strong>实务背景：</strong>真正刻意利用“多空分治”留到交割月里的空头，主要是<strong>美债期现基差交易（Cash-Futures Basis）</strong>和<strong>交割期权套利（Timing / Quality / Wild Card Option）</strong>——空头手握“挑哪天交割 + 挑哪只 CTD 现货交割”的隐含期权价值，因而留在交割月里，而多头必须在 FID 前逃离。</div>
       <div class="prs-cols">
         <div class="prs-col ${state.track === "strategy_long" ? "is-active" : ""}">
           <div class="prs-col-hdr">
