@@ -111,3 +111,16 @@ df = pq.read_table("/mnt/hdd-raid5-72t/liang_torch/lseg_data/tas_tick_parquet/20
 | 合计 | 2,920,630 | 547.2 GB | 74.8 亿 | 238.3 亿 |
 
 6 个年份发布全部 0 个错误、没有重复文件，每年抽样 960–1,053 个文件做整文件 SHA256 比对，全部通过。2017–2019、2010–2011 年的 TAS 逐笔没有导出（只有 K 线和状态）。
+
+## 2026-01 ~ 05 主库 `ric-day` 交付（2026-12-01）
+
+此前 2026-01 ~ 05 主体 175 个列族仅保留在本机旧布局快照，未按 `ric-day` 布局交付到 NFS（NFS 上此前只有 13 个补充列族的 13,376 个文件与 6 月起日包）。
+
+2026-12-01 使用同一流程（`scripts/lseg/tas_tick_exchange_map.py --year 2026` → `lseg_tas_parquet --year 2026 --period-end 2026-06-01 --layout ric-day --workers 8 --readback sampled` → `lseg_tas_publish --threads 8`）从主 TAS RocksDB（`CURRENT = MANIFEST-2952483`）完成导出与交付：
+
+- **导出暂存（全部 188 个 `p:2026:*` 列族）：** 234,652 个文件、56,103,344,712 字节（56.10 GB），`trade_rows = 685,243,927`，`quote_rows = 2,399,666,863`，抽样 944 个文件整文件读回通过，0 个 RIC 落入 `review/`、`cboe/` 或 `bmv/`。
+- **发布至 NFS（175 个主体列族，跳过 13 个已交付补充列族）：**
+  - 已交付的 13 个补充列族（`AFCM/AFCQ/AFCS/AFCY/CIPM/HTE/KWR/LGO/LGOTOT/NK/SEKA/SSG/STF`，共 13,376 文件、2.74 GB、30,061,381 trade / 127,098,723 quote；原件保留旧 `source_kind=cme_trade` 标签）全部跳过未覆盖。
+  - 新发布 175 个主体列族：**221,276 个文件、53,365,467,452 字节（53.37 GB）、655,182,546 trade 行、2,272,568,140 quote 行**（与 2026-11-02 全量读回快照逐行一致），0 个错误，抽样 884 个文件整文件 SHA256 比对通过；发布耗时 3,930 秒。
+  - 临时 HDD 暂存目录验收后已删除。抽查 `cme/2026/ESH26`、`cbot/2026/TYH26`、`comex/2026/GCJ26`、`nymex/2026/CLJ26` 的 2026-01..05 `trade.parquet` / `quote.parquet`，文件覆盖与 schema 均通过。
+- **2020–2026 H1 合计（主库 + 13 补充 CF）：** 3,155,282 个日文件、603.3 GB、81.68 亿 trade 行、262.31 亿 quote 行。
