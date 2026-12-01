@@ -8,7 +8,7 @@
 //! Any product that fails verification is skipped and reported explicitly — never guessed.
 use crate::{
     calendar::{cme_globex_business_days, projected_business_days, target2_business_days},
-    contract::{month_of_code, Month},
+    contract::{exchange_of_product, month_of_code, Month},
     deadlines::{ConstraintKind, Direction, TimePrecision},
     ibkr_delivery::{ensure_schema, exchange_timezone, local_to_utc, validate_schema_name},
 };
@@ -23,6 +23,7 @@ use std::{
 
 pub const SOURCE_EXCHANGE_RULE: &str = "exchange_rule";
 pub const SOURCE_HRD_LTD: &str = "hrd_ltd";
+pub const SOURCE_RISK_DAYS_AUDITED: &str = "risk_days_audited";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarKind {
@@ -1126,12 +1127,15 @@ pub fn extract_hrd_cash_deadlines(
         col("Last Trading Day")?,
         col("Security Description")?,
     );
+    let chg_i = h.iter().position(|c| c == "Change Date");
 
-    // Track delivery methods per (exchange_dir, product) so we only pick pure CASH products.
+    // Track delivery methods per (exchange_dir, product) within [from_year, to_year] so ancient
+    // pre-conversion records (e.g. 2010 NYMEX HRC before its 2013 cash conversion) do not poison
+    // modern cash-settled products.
     let mut prod_methods: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    // Collect candidate (exchange_dir, product, month) -> set of observed LTDs + description.
-    let mut candidates: BTreeMap<(String, String, Month), (BTreeSet<NaiveDate>, String)> =
-        BTreeMap::new();
+    // Collect candidate (exchange_dir, product, month) -> (change_date -> set of LTDs, description).
+    type RevisionMap = BTreeMap<NaiveDate, BTreeSet<NaiveDate>>;
+    let mut candidates: BTreeMap<(String, String, Month), (RevisionMap, String)> = BTreeMap::new();
 
     for rec in reader.records() {
         let rec = rec?;
@@ -1140,16 +1144,6 @@ pub fn extract_hrd_cash_deadlines(
         let Some((ex_dir, prod)) = ric_map.get(base_ric) else {
             continue;
         };
-        let method = rec[mod_i].trim();
-        if !method.is_empty() {
-            prod_methods
-                .entry((ex_dir.clone(), prod.clone()))
-                .or_default()
-                .insert(method.to_uppercase());
-        }
-        if !method.eq_ignore_ascii_case("CASH") {
-            continue;
-        }
         let ltd_str = rec[ltd_i].trim();
         if ltd_str.is_empty() {
             continue;
@@ -1158,6 +1152,16 @@ pub fn extract_hrd_cash_deadlines(
             continue;
         };
         if ltd.year() < from_year || ltd.year() > to_year {
+            continue;
+        }
+        let method = rec[mod_i].trim();
+        if !method.is_empty() {
+            prod_methods
+                .entry((ex_dir.clone(), prod.clone()))
+                .or_default()
+                .insert(method.to_uppercase());
+        }
+        if !method.eq_ignore_ascii_case("CASH") {
             continue;
         }
         // Derive contract month from RIC suffix (must agree with LTD's decade/year within ±1 month).
@@ -1193,21 +1197,32 @@ pub fn extract_hrd_cash_deadlines(
         let Some(cm) = implied else {
             continue;
         };
+        let chg_date = chg_i
+            .and_then(|i| NaiveDate::parse_from_str(rec[i].trim(), "%m/%d/%Y").ok())
+            .unwrap_or(NaiveDate::MIN);
         let entry = candidates
             .entry((ex_dir.clone(), prod.clone(), cm))
-            .or_insert_with(|| (BTreeSet::new(), rec[desc_i].trim().to_string()));
-        entry.0.insert(ltd);
+            .or_insert_with(|| (BTreeMap::new(), rec[desc_i].trim().to_string()));
+        entry.0.entry(chg_date).or_default().insert(ltd);
+        if !rec[desc_i].trim().is_empty() {
+            entry.1 = rec[desc_i].trim().to_string();
+        }
     }
 
     let mut out = Vec::new();
     let mut conflicts = Vec::new();
-    for ((ex_dir, prod, cm), (dates, desc)) in candidates {
-        // Require the product to be strictly CASH-only (no PHYSICAL rows in HRD).
+    for ((ex_dir, prod, cm), (revisions, desc)) in candidates {
+        // Require the product to be strictly CASH-only (no PHYSICAL rows in HRD within [from_year, to_year]).
         if let Some(ms) = prod_methods.get(&(ex_dir.clone(), prod.clone())) {
             if ms.iter().any(|m| m.contains("PHYS")) {
                 continue;
             }
         }
+        // Take the authoritative Last Trading Day from the latest HRD Change Date (exchanges
+        // routinely revise holiday schedules years before expiry, e.g. Juneteenth / Christmas).
+        let Some((_latest_chg, dates)) = revisions.into_iter().next_back() else {
+            continue;
+        };
         if dates.len() != 1 {
             conflicts.push(format!("{ex_dir}/{prod} {cm}: conflicting LTDs {dates:?}"));
             continue;
@@ -1422,7 +1437,8 @@ pub async fn run_backfill(
         rule_reports[*idx].rows_emitted = emitted;
     }
 
-    // Backfill cash-settled contracts from LSEG HRD.
+    // Backfill cash-settled contracts from LSEG HRD + audited risk_days.csv fallback for HRD gaps.
+    let mut hrd_loaded_keys: BTreeSet<(String, Month)> = BTreeSet::new();
     if let (Some(hp), Some(rp)) = (hrd_csv, rics_csv) {
         ensure!(hp.is_file(), "HRD CSV not found: {}", hp.display());
         ensure!(rp.is_file(), "RICs CSV not found: {}", rp.display());
@@ -1431,6 +1447,7 @@ pub async fn run_backfill(
         let mut minute_c = 0usize;
         let mut date_only_c = 0usize;
         for c in &contracts {
+            hrd_loaded_keys.insert((c.lseg_product.clone(), c.contract_month));
             prods.insert((c.lseg_exchange_dir.clone(), c.lseg_product.clone()));
             let cm_iso = c.contract_month.to_string();
             let key = format!("lseg:{}:{}:{}", c.lseg_exchange_dir, c.lseg_product, cm_iso);
@@ -1486,9 +1503,78 @@ pub async fn run_backfill(
                 }
             }
         }
+
+        // Supplement any pure cash-settled contract audited in `risk_days.csv` that was omitted
+        // by LSEG HRD (e.g. `YM 2020-09`, `YM 2027-06/09/12`, `RTY 2027-09`).
+        let physical_prods: BTreeSet<&str> =
+            PHYSICAL_RULES.iter().map(|r| r.lseg_product).collect();
+        let mut risk_supplemented = 0usize;
+        for ((prod, cm), (rd, kind)) in &risk_map {
+            if kind != "last_trading_day"
+                || cm.year() < from_year
+                || cm.year() > to_year
+                || physical_prods.contains(prod.as_str())
+                || hrd_loaded_keys.contains(&(prod.clone(), *cm))
+            {
+                continue;
+            }
+            let Some(ex_dir) = exchange_of_product(prod) else {
+                continue;
+            };
+            let cm_iso = cm.to_string();
+            let key = format!("lseg:{ex_dir}:{prod}:{cm_iso}");
+            let (ibkr_ex, tz_opt, local_dt, utc_opt, prec) =
+                if let Some((ex_code, tz, hh, mm)) = verified_cash_halt_time(ex_dir, prod) {
+                    minute_c += 1;
+                    let dt = NaiveDateTime::new(*rd, NaiveTime::from_hms_opt(hh, mm, 0).unwrap());
+                    (
+                        ex_code.to_string(),
+                        Some(tz.name().to_string()),
+                        dt,
+                        local_to_utc(dt, tz),
+                        TimePrecision::Minute,
+                    )
+                } else {
+                    date_only_c += 1;
+                    let dt = NaiveDateTime::new(*rd, NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+                    (
+                        ex_dir.to_uppercase(),
+                        None,
+                        dt,
+                        None,
+                        TimePrecision::DateOnly,
+                    )
+                };
+            let desc = format!("{prod} {cm_iso} (audited risk_days.csv)");
+            for dir in [Direction::Long, Direction::Short] {
+                if let Some(t) = tx.as_mut() {
+                    sqlx::query(AssertSqlSafe(upsert_sql.clone()))
+                        .bind(&key)
+                        .bind(&ibkr_ex)
+                        .bind(prod)
+                        .bind(ex_dir)
+                        .bind(prod)
+                        .bind(&cm_iso)
+                        .bind(&desc)
+                        .bind(ConstraintKind::ExchangeCutoff.as_str())
+                        .bind(dir.as_str())
+                        .bind(SOURCE_RISK_DAYS_AUDITED)
+                        .bind(local_dt)
+                        .bind(&tz_opt)
+                        .bind(utc_opt)
+                        .bind(prec.as_str())
+                        .bind(now)
+                        .execute(&mut **t)
+                        .await?;
+                }
+            }
+            risk_supplemented += 1;
+            prods.insert((ex_dir.to_string(), prod.clone()));
+        }
+
         hrd_report = Some(HrdBackfillReport {
             products_loaded: prods.len(),
-            contracts_loaded: contracts.len(),
+            contracts_loaded: contracts.len() + risk_supplemented,
             minute_precision_contracts: minute_c,
             date_only_contracts: date_only_c,
             skipped_conflicts: conflicts,
@@ -1578,5 +1664,41 @@ mod tests {
                 .date(),
             d("2026-12-15")
         );
+    }
+
+    #[test]
+    fn hrd_extract_uses_latest_change_date_and_ignores_pre_window_physical_rows() {
+        let dir = std::env::temp_dir().join(format!("cme_roll_hrd_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let rics_p = dir.join("rics.csv");
+        let hrd_p = dir.join("hrd.csv");
+        std::fs::write(
+            &rics_p,
+            "ric,product,exchange_dir\nMFSM6,MFS,ice_us\nHRCF0,HRC,nymex\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &hrd_p,
+            "RIC,Method of Delivery,Last Trading Day,Security Description,Change Date\n\
+             MFSM6,CASH,06/18/2026,MSCI EAFE JUN6,04/30/2023\n\
+             MFSM6,CASH,06/19/2026,MSCI EAFE JUN6,06/24/2025\n\
+             HRCF0,PHYSICAL,01/26/2010,H R STEEL JAN0,01/01/2010\n\
+             HRCF0,CASH,01/28/2020,H R STEEL JAN0,01/12/2017\n",
+        )
+        .unwrap();
+
+        let (contracts, conflicts) =
+            extract_hrd_cash_deadlines(&hrd_p, &rics_p, 2020, 2027).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(contracts.len(), 2);
+        let mfs = contracts.iter().find(|c| c.lseg_product == "MFS").unwrap();
+        assert_eq!(mfs.contract_month, Month::new(2026, 6));
+        assert_eq!(mfs.last_trading_day, d("2026-06-19"));
+
+        let hrc = contracts.iter().find(|c| c.lseg_product == "HRC").unwrap();
+        assert_eq!(hrc.contract_month, Month::new(2020, 1));
+        assert_eq!(hrc.last_trading_day, d("2020-01-28"));
     }
 }
