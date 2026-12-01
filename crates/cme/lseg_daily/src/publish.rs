@@ -29,6 +29,8 @@ fn copy_one(source: &Path, target: &Path, part: &Part, full: bool) -> Result<boo
 struct Report {
     cf: String,
     trade_rows: u64,
+    #[serde(default)]
+    special_rows: u64,
     quote_rows: u64,
     verified: bool,
     parts: Vec<Part>,
@@ -40,6 +42,8 @@ pub struct Export {
     /// (CF, parts) in report order.
     pub reports: Vec<(String, Vec<Part>)>,
     pub trade_rows: u64,
+    #[allow(dead_code)]
+    pub special_rows: u64,
     pub quote_rows: u64,
     pub files: u64,
     pub bytes: u64,
@@ -98,10 +102,10 @@ pub fn check_export(root: &Path) -> Result<Export> {
     let mut expected = BTreeSet::new();
     let mut schemas: BTreeMap<u8, Identity> = BTreeMap::new();
     let mut owner: BTreeMap<String, String> = BTreeMap::new();
-    let (mut trade, mut quote, mut bytes) = (0u64, 0u64, 0u64);
+    let (mut trade, mut special, mut quote, mut bytes) = (0u64, 0u64, 0u64, 0u64);
     for r in &reports {
         ensure!(r.verified, "unverified CF {}", r.cf);
-        let (mut t, mut q) = (0u64, 0u64);
+        let (mut t, mut sp, mut q) = (0u64, 0u64, 0u64);
         for part in &r.parts {
             ensure!(
                 expected.insert(part.path.clone()),
@@ -110,6 +114,7 @@ pub fn check_export(root: &Path) -> Result<Export> {
             );
             let kind = match part.kind {
                 1 => "trade",
+                2 => "special",
                 3 => "quote",
                 k => bail!("unexpected kind {k} in {}", part.path),
             };
@@ -149,17 +154,20 @@ pub fn check_export(root: &Path) -> Result<Export> {
             ensure!(*o == r.cf, "RIC {} routed to two CFs", part.ric);
             if part.kind == 1 {
                 t += part.rows;
+            } else if part.kind == 2 {
+                sp += part.rows;
             } else {
                 q += part.rows;
             }
             bytes += part.bytes;
         }
         ensure!(
-            (t, q) == (r.trade_rows, r.quote_rows),
+            (t, sp, q) == (r.trade_rows, r.special_rows, r.quote_rows),
             "CF counts mismatch {}",
             r.cf
         );
         trade += t;
+        special += sp;
         quote += q;
     }
     let mut actual = BTreeSet::new();
@@ -173,6 +181,7 @@ pub fn check_export(root: &Path) -> Result<Export> {
     );
     ensure!(
         Some(trade) == success["trade_rows"].as_u64()
+            && Some(special) == Some(success["special_rows"].as_u64().unwrap_or(0))
             && Some(quote) == success["quote_rows"].as_u64()
             && Some(expected.len() as u64) == success["files"].as_u64(),
         "dataset totals mismatch"
@@ -186,6 +195,7 @@ pub fn check_export(root: &Path) -> Result<Export> {
         files: expected.len() as u64,
         reports: reports.into_iter().map(|r| (r.cf, r.parts)).collect(),
         trade_rows: trade,
+        special_rows: special,
         quote_rows: quote,
         bytes,
     })
@@ -195,7 +205,7 @@ pub fn check_export(root: &Path) -> Result<Export> {
 pub fn sampled(export: &Export) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (_, parts) in &export.reports {
-        for kind in [1u8, 3] {
+        for kind in [1u8, 2, 3] {
             let mut v: Vec<&Part> = parts.iter().filter(|p| p.kind == kind).collect();
             v.sort_by(|a, b| (&a.utc_date, &a.ric, &a.path).cmp(&(&b.utc_date, &b.ric, &b.path)));
             if !v.is_empty() {
@@ -290,6 +300,7 @@ mod tests {
                 ],
             )],
             trade_rows: 0,
+            special_rows: 0,
             quote_rows: 0,
             files: 5,
             bytes: 5,

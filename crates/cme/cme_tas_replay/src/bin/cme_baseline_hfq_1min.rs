@@ -42,6 +42,10 @@ struct Args {
     /// Read day-local offset_e9/segment_id; never apply future roll gaps.
     #[arg(long)]
     causal_roll: bool,
+    /// Read unified causal offsets CSV exported by `cme-roll-hfq-offsets --export-csv`
+    /// (`exchange,product,trading_day,contract,ric,segment_id,offset_e9`). Supports all products.
+    #[arg(long)]
+    offsets_csv: Option<PathBuf>,
     #[arg(long, default_value = DEFAULT_INPUT)]
     input_root: PathBuf,
     #[arg(long, default_value = DEFAULT_ROLL)]
@@ -58,6 +62,9 @@ struct Args {
     workers: usize,
     #[arg(long)]
     overwrite: bool,
+    /// In --offsets-csv mode, skip (instead of failing) days where the dominant contract has 0 rows in baseline_data_1min.
+    #[arg(long)]
+    allow_missing_dominant: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -155,12 +162,20 @@ struct ProductInputs {
 }
 
 #[derive(Clone)]
+struct OffsetMeta {
+    contract_id: String,
+    segment_id: i64,
+    offset_e9: i64,
+}
+
+#[derive(Clone)]
 struct Job {
     product: String,
     day: NaiveDate,
     ric: String,
     gap: f64,
     causal: Option<cme_roll_metadata::Day>,
+    offset_meta: Option<OffsetMeta>,
     input: PathBuf,
     output: PathBuf,
 }
@@ -275,6 +290,9 @@ fn list_jobs(args: &Args) -> Result<(Vec<Job>, Vec<CoverageRow>)> {
     {
         bail!("refusing unsafe HFQ output {}", args.output_root.display());
     }
+    if args.offsets_csv.is_some() {
+        return list_offsets_csv_jobs(args);
+    }
     if args.causal_roll {
         if args.output_root == Path::new(DEFAULT_OUTPUT) {
             bail!("causal HFQ requires a separate --output-root");
@@ -345,6 +363,7 @@ fn list_jobs(args: &Args) -> Result<(Vec<Job>, Vec<CoverageRow>)> {
                 ric: ric.clone(),
                 gap,
                 causal: None,
+                offset_meta: None,
                 input,
                 output,
             });
@@ -396,6 +415,7 @@ fn list_causal_jobs(args: &Args) -> Result<(Vec<Job>, Vec<CoverageRow>)> {
                     ric: meta.ric.clone(),
                     gap: meta.offset(),
                     causal: Some(meta.clone()),
+                    offset_meta: None,
                     input: input.clone(),
                     output: output.clone(),
                 });
@@ -428,6 +448,126 @@ fn list_causal_jobs(args: &Args) -> Result<(Vec<Job>, Vec<CoverageRow>)> {
     Ok((jobs, coverage))
 }
 
+fn list_offsets_csv_jobs(args: &Args) -> Result<(Vec<Job>, Vec<CoverageRow>)> {
+    let csv_path = args.offsets_csv.as_ref().context("missing --offsets-csv")?;
+    let filter_products: Option<std::collections::BTreeSet<String>> = if args.products.is_empty()
+        || (args.products.len() == 1 && args.products[0].eq_ignore_ascii_case("ALL"))
+    {
+        None
+    } else {
+        Some(
+            args.products
+                .iter()
+                .map(|p| p.trim().to_ascii_uppercase())
+                .filter(|p| !p.is_empty())
+                .collect(),
+        )
+    };
+    let mut reader =
+        csv::Reader::from_path(csv_path).with_context(|| format!("open {}", csv_path.display()))?;
+    let headers = reader.headers()?.clone();
+    let ex_i = header_index(&headers, "exchange")?;
+    let prod_i = header_index(&headers, "product")?;
+    let day_i = header_index(&headers, "trading_day")?;
+    let contract_i = header_index(&headers, "contract")?;
+    let ric_i = header_index(&headers, "ric")?;
+    let seg_i = header_index(&headers, "segment_id")?;
+    let off_i = header_index(&headers, "offset_e9")?;
+
+    let mut jobs = Vec::new();
+    let mut coverage = Vec::new();
+    for record in reader.records() {
+        let rec = record?;
+        let exchange = rec.get(ex_i).unwrap_or("").trim().to_ascii_uppercase();
+        let product = rec.get(prod_i).unwrap_or("").trim().to_ascii_uppercase();
+        if let Some(ref allow) = filter_products {
+            if !allow.contains(&product) {
+                continue;
+            }
+        }
+        let day = NaiveDate::parse_from_str(rec.get(day_i).unwrap_or("").trim(), "%Y-%m-%d")?;
+        if day < args.start || day >= args.end {
+            continue;
+        }
+        let contract = rec.get(contract_i).unwrap_or("").trim();
+        let ric = rec.get(ric_i).unwrap_or("").trim().to_string();
+        let segment_id: i64 = rec.get(seg_i).unwrap_or("0").trim().parse()?;
+        let offset_e9: i64 = rec.get(off_i).unwrap_or("0").trim().parse()?;
+        let name = format!("{}.parquet", day.format("%Y%m%d"));
+        let input = args.input_root.join(&exchange).join(&product).join(&name);
+        let output = args.output_root.join(&exchange).join(&product).join(&name);
+
+        if contract.is_empty() {
+            coverage.push(CoverageRow {
+                exchange,
+                product,
+                trading_day: day.to_string(),
+                status: "flat".to_string(),
+                ric,
+                gap: None,
+                input_file: input.display().to_string(),
+                output_file: output.display().to_string(),
+            });
+            continue;
+        }
+        let gap = offset_e9 as f64 / 1_000_000_000.0;
+        if !input.is_file() {
+            coverage.push(CoverageRow {
+                exchange,
+                product,
+                trading_day: day.to_string(),
+                status: "missing_baseline_input".to_string(),
+                ric,
+                gap: Some(gap),
+                input_file: input.display().to_string(),
+                output_file: output.display().to_string(),
+            });
+            continue;
+        }
+        if output.exists() && !args.overwrite {
+            coverage.push(CoverageRow {
+                exchange,
+                product,
+                trading_day: day.to_string(),
+                status: "existing".to_string(),
+                ric,
+                gap: Some(gap),
+                input_file: input.display().to_string(),
+                output_file: output.display().to_string(),
+            });
+            continue;
+        }
+        let contract_id = format!("{exchange}:{product}:{contract}");
+        coverage.push(CoverageRow {
+            exchange,
+            product: product.clone(),
+            trading_day: day.to_string(),
+            status: "ready".to_string(),
+            ric: ric.clone(),
+            gap: Some(gap),
+            input_file: input.display().to_string(),
+            output_file: output.display().to_string(),
+        });
+        jobs.push(Job {
+            product,
+            day,
+            ric,
+            gap,
+            causal: None,
+            offset_meta: Some(OffsetMeta {
+                contract_id,
+                segment_id,
+                offset_e9,
+            }),
+            input,
+            output,
+        });
+    }
+    jobs.sort_by_key(|j| (j.day, j.product.clone()));
+    coverage.sort_by_key(|r| (r.trading_day.clone(), r.product.clone()));
+    Ok((jobs, coverage))
+}
+
 fn shift_column(df: &mut DataFrame, name: &str, gap: f64) -> Result<()> {
     let values = df
         .column(name)
@@ -450,31 +590,21 @@ fn valid_adjusted_l1_pair(bid: Option<f64>, ask: Option<f64>) -> bool {
 }
 
 fn apply_hfq(mut df: DataFrame, job: &Job) -> Result<DataFrame> {
-    let ric = df.column("ric")?.str()?;
-    let mask = BooleanChunked::from_iter_values(
-        "mask".into(),
-        ric.into_iter().map(|value| value == Some(job.ric.as_str())),
-    );
-    df = df.filter(&mask)?;
-    if df.height() == 0 {
-        bail!(
-            "{} {} dominant RIC {} is absent",
-            job.product,
-            job.day,
-            job.ric
+    if let Some(meta) = &job.offset_meta {
+        let cid = df.column("contract_id")?.str()?;
+        let mask = BooleanChunked::from_iter_values(
+            "mask".into(),
+            cid.into_iter()
+                .map(|value| value == Some(meta.contract_id.as_str())),
         );
-    }
-    if let Some(meta) = &job.causal {
-        if df
-            .column("contract_id")?
-            .str()?
-            .into_iter()
-            .any(|v| v != Some(meta.contract_id.as_str()))
-        {
+        df = df.filter(&mask)?;
+        if df.height() == 0 {
             bail!(
-                "causal source contract_id mismatch for {} {}",
+                "{} {} dominant contract_id {} (ric={}) is absent",
                 job.product,
-                job.day
+                job.day,
+                meta.contract_id,
+                job.ric
             );
         }
         df.with_column(Series::new(
@@ -485,6 +615,43 @@ fn apply_hfq(mut df: DataFrame, job: &Job) -> Result<DataFrame> {
             "offset_e9".into(),
             vec![meta.offset_e9; df.height()],
         ))?;
+    } else {
+        let ric = df.column("ric")?.str()?;
+        let mask = BooleanChunked::from_iter_values(
+            "mask".into(),
+            ric.into_iter().map(|value| value == Some(job.ric.as_str())),
+        );
+        df = df.filter(&mask)?;
+        if df.height() == 0 {
+            bail!(
+                "{} {} dominant RIC {} is absent",
+                job.product,
+                job.day,
+                job.ric
+            );
+        }
+        if let Some(meta) = &job.causal {
+            if df
+                .column("contract_id")?
+                .str()?
+                .into_iter()
+                .any(|v| v != Some(meta.contract_id.as_str()))
+            {
+                bail!(
+                    "causal source contract_id mismatch for {} {}",
+                    job.product,
+                    job.day
+                );
+            }
+            df.with_column(Series::new(
+                "segment_id".into(),
+                vec![meta.segment_id; df.height()],
+            ))?;
+            df.with_column(Series::new(
+                "offset_e9".into(),
+                vec![meta.offset_e9; df.height()],
+            ))?;
+        }
     }
     df.replace(
         "contract_id",
@@ -549,13 +716,23 @@ fn write_parquet_atomic(path: &Path, mut df: DataFrame) -> Result<()> {
     result
 }
 
-fn process_job(job: &Job, parquet_lock: &Mutex<()>) -> Result<u64> {
+fn process_job(job: &Job, parquet_lock: &Mutex<()>, allow_missing: bool) -> Result<u64> {
     let file = File::open(&job.input).with_context(|| format!("open {}", job.input.display()))?;
     let df = ParquetReader::new(file)
         .set_low_memory(true)
         .finish()
         .with_context(|| format!("read {}", job.input.display()))?;
-    let df = apply_hfq(df, job)?;
+    let df = match apply_hfq(df, job) {
+        Ok(df) => df,
+        Err(err) if allow_missing && format!("{err:#}").contains("is absent") => {
+            eprintln!(
+                "hfq_skip_absent product={} day={} ric={}: {err:#}",
+                job.product, job.day, job.ric
+            );
+            return Ok(0);
+        }
+        Err(err) => return Err(err),
+    };
     let rows = df.height() as u64;
     let _guard = parquet_lock
         .lock()
@@ -613,9 +790,10 @@ fn run() -> Result<()> {
         .stack_size(16 * 1024 * 1024)
         .build()?;
     let parquet_lock = Arc::new(Mutex::new(()));
+    let allow_missing = args.allow_missing_dominant;
     let results = pool.install(|| {
         jobs.par_iter()
-            .map(|job| process_job(job, &parquet_lock))
+            .map(|job| process_job(job, &parquet_lock, allow_missing))
             .collect::<Vec<_>>()
     });
     let mut rows = 0u64;

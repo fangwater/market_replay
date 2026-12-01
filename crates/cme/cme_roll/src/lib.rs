@@ -4,6 +4,7 @@ pub mod calendar;
 pub mod contract;
 pub mod deadline_rules;
 pub mod deadlines;
+pub mod hfq_offsets;
 pub mod ibkr_delivery;
 pub mod indicators;
 pub mod risk;

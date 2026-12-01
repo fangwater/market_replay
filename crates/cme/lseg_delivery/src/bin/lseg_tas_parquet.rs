@@ -5,8 +5,9 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use clap::{Parser, ValueEnum};
 use cme_tas_replay::{
-    decode_cme_quote, decode_cme_trade, decode_ric, encode_cme_quote, encode_cme_trade, SlimQuote,
-    SlimTrade, KIND_CME_TRADE, MISSING_PRICE as PRICE_MISSING,
+    decode_cme_quote, decode_cme_special, decode_cme_trade, decode_ric, encode_cme_quote,
+    encode_cme_special, encode_cme_trade, SlimQuote, SlimTrade, KIND_CME_QUOTE, KIND_CME_SPECIAL,
+    KIND_CME_TRADE, MISSING_PRICE as PRICE_MISSING,
 };
 use lseg_delivery::tasdb::{self, component, Tuning};
 use parquet::{
@@ -43,6 +44,45 @@ enum Readback {
     Sampled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum KindArg {
+    Trade,
+    Special,
+    Quote,
+}
+
+impl KindArg {
+    fn code(self) -> u8 {
+        match self {
+            Self::Trade => KIND_CME_TRADE,
+            Self::Special => KIND_CME_SPECIAL,
+            Self::Quote => KIND_CME_QUOTE,
+        }
+    }
+}
+
+fn is_trade_like(kind: u8) -> bool {
+    kind == KIND_CME_TRADE || kind == KIND_CME_SPECIAL
+}
+
+fn kind_name(kind: u8) -> &'static str {
+    match kind {
+        KIND_CME_TRADE => "trade",
+        KIND_CME_SPECIAL => "special",
+        KIND_CME_QUOTE => "quote",
+        _ => "unknown",
+    }
+}
+
+fn source_kind_tag(kind: u8) -> &'static str {
+    match kind {
+        KIND_CME_TRADE => "lseg_trade",
+        KIND_CME_SPECIAL => "lseg_special",
+        KIND_CME_QUOTE => "lseg_quote",
+        _ => "lseg_unknown",
+    }
+}
+
 #[derive(Parser)]
 struct Args {
     #[arg(long, default_value = DB_PATH)]
@@ -59,6 +99,9 @@ struct Args {
     /// Final daily layout: lseg/<exchange>/<year>/<RIC>/<UTC YYYYMMDD>/<kind>.parquet.
     #[arg(long, value_enum, default_value_t = Layout::Legacy)]
     layout: Layout,
+    /// Record kinds to export (default: trade,quote; supports special for KIND_CME_SPECIAL=2).
+    #[arg(long, value_enum, value_delimiter = ',', default_values_t = [KindArg::Trade, KindArg::Quote])]
+    kinds: Vec<KindArg>,
     /// JSON object mapping each raw RIC to its classified exchange directory.
     #[arg(long)]
     exchange_map: Option<PathBuf>,
@@ -82,6 +125,18 @@ struct Args {
     verify: bool,
 }
 
+impl Args {
+    fn selected_kinds(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for code in [KIND_CME_TRADE, KIND_CME_SPECIAL, KIND_CME_QUOTE] {
+            if self.kinds.iter().any(|k| k.code() == code) {
+                out.push(code);
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Row {
     ric: String,
@@ -96,7 +151,7 @@ struct Row {
     aggressor: u8,
 }
 /// Strict decode through the shared record layout (cme_tas_replay); trades
-/// must also carry price and volume.
+/// must also carry price and volume, while special trades retain their raw sentinels.
 fn decode(b: &[u8], kind: u8) -> Result<Row> {
     if kind == KIND_CME_TRADE {
         let t = decode_cme_trade(b)?;
@@ -115,7 +170,21 @@ fn decode(b: &[u8], kind: u8) -> Result<Row> {
             ask_size: t.ask_size,
             aggressor: t.aggressor,
         })
-    } else {
+    } else if kind == KIND_CME_SPECIAL {
+        let t = decode_cme_special(b)?;
+        Ok(Row {
+            ric: t.ric,
+            ts_utc_ns: t.ts_utc_ns,
+            exch_hms_ns: t.exch_hms_ns,
+            price: t.price,
+            volume: t.volume,
+            bid: t.bid,
+            bid_size: t.bid_size,
+            ask: t.ask,
+            ask_size: t.ask_size,
+            aggressor: t.aggressor,
+        })
+    } else if kind == KIND_CME_QUOTE {
         let q = decode_cme_quote(b)?;
         Ok(Row {
             ric: q.ric,
@@ -129,6 +198,8 @@ fn decode(b: &[u8], kind: u8) -> Result<Row> {
             ask_size: q.ask_size,
             aggressor: 0,
         })
+    } else {
+        bail!("unsupported TAS record kind: {kind}");
     }
 }
 fn encode(r: &Row, kind: u8) -> Result<Vec<u8>> {
@@ -146,7 +217,21 @@ fn encode(r: &Row, kind: u8) -> Result<Vec<u8>> {
             aggressor: r.aggressor,
         })?
         .to_vec()
-    } else {
+    } else if kind == KIND_CME_SPECIAL {
+        encode_cme_special(&SlimTrade {
+            ric: r.ric.clone(),
+            ts_utc_ns: r.ts_utc_ns,
+            exch_hms_ns: r.exch_hms_ns,
+            price: r.price,
+            volume: r.volume,
+            bid: r.bid,
+            bid_size: r.bid_size,
+            ask: r.ask,
+            ask_size: r.ask_size,
+            aggressor: r.aggressor,
+        })?
+        .to_vec()
+    } else if kind == KIND_CME_QUOTE {
         encode_cme_quote(&SlimQuote {
             ric: r.ric.clone(),
             ts_utc_ns: r.ts_utc_ns,
@@ -157,6 +242,8 @@ fn encode(r: &Row, kind: u8) -> Result<Vec<u8>> {
             ask_size: r.ask_size,
         })?
         .to_vec()
+    } else {
+        bail!("unsupported TAS record kind: {kind}");
     })
 }
 fn schema(kind: u8) -> Arc<Schema> {
@@ -165,7 +252,7 @@ fn schema(kind: u8) -> Arc<Schema> {
         Field::new("ts_utc_ns", DataType::UInt64, false),
         Field::new("exch_hms_ns", DataType::UInt64, false),
     ];
-    if kind == 1 {
+    if is_trade_like(kind) {
         fields.extend([
             Field::new("price", DataType::Int64, false),
             Field::new("volume", DataType::UInt32, false),
@@ -177,7 +264,7 @@ fn schema(kind: u8) -> Arc<Schema> {
         Field::new("ask", DataType::Int64, false),
         Field::new("ask_size", DataType::UInt32, false),
     ]);
-    if kind == 1 {
+    if is_trade_like(kind) {
         fields.push(Field::new("aggressor", DataType::UInt8, false));
     }
     let metadata = HashMap::from([
@@ -204,7 +291,7 @@ fn batch(rows: &[Row], kind: u8) -> Result<RecordBatch> {
             rows.iter().map(|r| r.exch_hms_ns),
         )),
     ];
-    if kind == 1 {
+    if is_trade_like(kind) {
         cols.extend([
             Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.price))) as ArrayRef,
             Arc::new(UInt32Array::from_iter_values(rows.iter().map(|r| r.volume))),
@@ -220,7 +307,7 @@ fn batch(rows: &[Row], kind: u8) -> Result<RecordBatch> {
             rows.iter().map(|r| r.ask_size),
         )),
     ]);
-    if kind == 1 {
+    if is_trade_like(kind) {
         cols.push(Arc::new(UInt8Array::from_iter_values(
             rows.iter().map(|r| r.aggressor),
         )));
@@ -257,18 +344,19 @@ fn row_from_batch(b: &RecordBatch, i: usize, kind: u8) -> Row {
             .unwrap()
             .value(i)
     };
-    let n = if kind == 1 { 5 } else { 3 };
+    let trade_like = is_trade_like(kind);
+    let n = if trade_like { 5 } else { 3 };
     Row {
         ric: string(0),
         ts_utc_ns: u64v(1),
         exch_hms_ns: u64v(2),
-        price: if kind == 1 { i64v(3) } else { PRICE_MISSING },
-        volume: if kind == 1 { u32v(4) } else { u32::MAX },
+        price: if trade_like { i64v(3) } else { PRICE_MISSING },
+        volume: if trade_like { u32v(4) } else { u32::MAX },
         bid: i64v(n),
         bid_size: u32v(n + 1),
         ask: i64v(n + 2),
         ask_size: u32v(n + 3),
-        aggressor: if kind == 1 {
+        aggressor: if trade_like {
             b.column(9)
                 .as_any()
                 .downcast_ref::<UInt8Array>()
@@ -302,6 +390,8 @@ fn utc_date(ts_utc_ns: u64) -> Result<String> {
 struct CfReport {
     cf: String,
     trade_rows: u64,
+    #[serde(default)]
+    special_rows: u64,
     quote_rows: u64,
     parts: Vec<Part>,
     verified: bool,
@@ -313,7 +403,7 @@ struct CfReport {
 
 fn sampled_parts(parts: &[Part]) -> Vec<usize> {
     let mut selected = Vec::new();
-    for kind in [1, 3] {
+    for kind in [KIND_CME_TRADE, KIND_CME_SPECIAL, KIND_CME_QUOTE] {
         let mut indices: Vec<usize> = (0..parts.len())
             .filter(|i| parts[*i].kind == kind)
             .collect();
@@ -367,7 +457,7 @@ impl<'a> Sink<'a> {
     }
     fn add(&mut self, row: Row, source: &[u8]) -> Result<()> {
         if self.writer.is_none() {
-            let kind = if self.kind == 1 { "trade" } else { "quote" };
+            let kind = kind_name(self.kind);
             let dir = if self.args.layout == Layout::RicDay {
                 let exchange = self
                     .args
@@ -405,14 +495,7 @@ impl<'a> Sink<'a> {
                 .set_max_row_group_size(self.args.batch_rows)
                 .set_key_value_metadata(Some(vec![KeyValue::new(
                     "source_kind".into(),
-                    Some(
-                        if self.kind == 1 {
-                            "lseg_trade"
-                        } else {
-                            "lseg_quote"
-                        }
-                        .into(),
-                    ),
+                    Some(source_kind_tag(self.kind).into()),
                 )]))
                 .build();
             self.writer = Some(ArrowWriter::try_new(file, schema(self.kind), Some(props))?);
@@ -534,6 +617,7 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
     let mut report = CfReport {
         cf: name.into(),
         trade_rows: 0,
+        special_rows: 0,
         quote_rows: 0,
         parts: vec![],
         verified: false,
@@ -545,7 +629,7 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
         .into(),
         full_readback_paths: vec![],
     };
-    for kind in [1, 3] {
+    for kind in a.selected_kinds() {
         let mut read = ReadOptions::default();
         read.fill_cache(false);
         read.set_readahead_size(4 * 1024 * 1024);
@@ -573,10 +657,10 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
             if row.ric != decode_ric(&key[1..17])? {
                 bail!("key/value RIC mismatch");
             }
-            if kind == 1 && row.ts_utc_ns != u64::from_be_bytes(key[17..25].try_into()?) {
-                bail!("trade key timestamp mismatch");
+            if is_trade_like(kind) && row.ts_utc_ns != u64::from_be_bytes(key[17..25].try_into()?) {
+                bail!("trade/special key timestamp mismatch");
             }
-            if kind == 3
+            if kind == KIND_CME_QUOTE
                 && (u64::from_be_bytes(key[17..25].try_into()?) % 1_000_000_000 != 0
                     || key[25..].iter().any(|v| *v != 0))
             {
@@ -667,8 +751,10 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
                 report.parts.push(p);
             }
         }
-        if kind == 1 {
+        if kind == KIND_CME_TRADE {
             report.trade_rows = seen;
+        } else if kind == KIND_CME_SPECIAL {
+            report.special_rows = seen;
         } else {
             report.quote_rows = seen;
         }
@@ -686,8 +772,9 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
     report.verified = true;
     tasdb::save_json(&report_path, &report)?;
     eprintln!(
-        "complete cf={name} trade={} quote={} files={} seconds={:.1}",
+        "complete cf={name} trade={} special={} quote={} files={} seconds={:.1}",
         report.trade_rows,
+        report.special_rows,
         report.quote_rows,
         report.parts.len(),
         started.elapsed().as_secs_f64()
@@ -722,6 +809,9 @@ fn main() -> Result<()> {
         .context("invalid --period-end")?;
     if !period_start.starts_with(&format!("{}-", a.year)) || start_date >= end_date {
         bail!("source period start must belong to --year and precede its end");
+    }
+    if a.selected_kinds().is_empty() {
+        bail!("--kinds must specify at least one record kind");
     }
     if a.workers == 0
         || a.workers > lseg_delivery::limits::TAS_EXPORT_WORKERS
@@ -779,7 +869,7 @@ fn main() -> Result<()> {
     fs::create_dir_all(a.output.join("_audit"))?;
     tasdb::save_json(
         &a.output.join("_audit/run.json"),
-        &serde_json::json!({"status":"running","source":a.db,"source_current":source_current,"source_period":period,"products":names,"sample":a.sample_rows_per_kind.is_some(),"row_order":"source RocksDB key order; no deduplication","price_scale":1000000000u64,"missing_values":"original sentinels retained","schema_trade":schema(1).fields().iter().map(|f|f.name()).collect::<Vec<_>>(),"schema_quote":schema(3).fields().iter().map(|f|f.name()).collect::<Vec<_>>()}),
+        &serde_json::json!({"status":"running","source":a.db,"source_current":source_current,"source_period":period,"products":names,"kinds":a.selected_kinds().iter().map(|&k| kind_name(k)).collect::<Vec<_>>(),"sample":a.sample_rows_per_kind.is_some(),"row_order":"source RocksDB key order; no deduplication","price_scale":1000000000u64,"missing_values":"original sentinels retained","schema_trade":schema(KIND_CME_TRADE).fields().iter().map(|f|f.name()).collect::<Vec<_>>(),"schema_special":schema(KIND_CME_SPECIAL).fields().iter().map(|f|f.name()).collect::<Vec<_>>(),"schema_quote":schema(KIND_CME_QUOTE).fields().iter().map(|f|f.name()).collect::<Vec<_>>()}),
     )?;
     let progress = AtomicU64::new(0);
     let reports: Vec<CfReport> = pool.install(|| {
@@ -789,10 +879,11 @@ fn main() -> Result<()> {
             .collect::<Result<_>>()
     })?;
     let trades: u64 = reports.iter().map(|r| r.trade_rows).sum();
+    let specials: u64 = reports.iter().map(|r| r.special_rows).sum();
     let quotes: u64 = reports.iter().map(|r| r.quote_rows).sum();
     let files: usize = reports.iter().map(|r| r.parts.len()).sum();
     let checked_files: usize = reports.iter().map(|r| r.full_readback_paths.len()).sum();
-    let summary = serde_json::json!({"status":if a.sample_rows_per_kind.is_some(){"sample_complete"}else{"complete"},"layout":if a.layout == Layout::RicDay {"ric_utc_day_v1"} else {"legacy"},"date_basis":"ts_utc_ns UTC calendar date","readback_mode":if a.readback == Readback::Full {"full"} else {"sampled"},"full_readback_files":checked_files,"readback_sample":"per CF and kind: first, middle, last by UTC date / RIC / path; at most three files per kind","source_period":period,"source_current":source_current,"source_current_after":fs::read_to_string(a.db.join("CURRENT"))?,"product_cfs":names.len(),"trade_rows":trades,"quote_rows":quotes,"files":files,"bytes":reports.iter().flat_map(|r|&r.parts).map(|p|p.bytes).sum::<u64>(),"full_parquet_readback":if a.readback == Readback::Full {"all output files"} else {"selected files only; other files receive metadata checks"},"elapsed_seconds":started.elapsed().as_secs_f64()});
+    let summary = serde_json::json!({"status":if a.sample_rows_per_kind.is_some(){"sample_complete"}else{"complete"},"layout":if a.layout == Layout::RicDay {"ric_utc_day_v1"} else {"legacy"},"date_basis":"ts_utc_ns UTC calendar date","readback_mode":if a.readback == Readback::Full {"full"} else {"sampled"},"full_readback_files":checked_files,"readback_sample":"per CF and kind: first, middle, last by UTC date / RIC / path; at most three files per kind","source_period":period,"source_current":source_current,"source_current_after":fs::read_to_string(a.db.join("CURRENT"))?,"product_cfs":names.len(),"trade_rows":trades,"special_rows":specials,"quote_rows":quotes,"files":files,"bytes":reports.iter().flat_map(|r|&r.parts).map(|p|p.bytes).sum::<u64>(),"full_parquet_readback":if a.readback == Readback::Full {"all output files"} else {"selected files only; other files receive metadata checks"},"elapsed_seconds":started.elapsed().as_secs_f64()});
     tasdb::save_json(&a.output.join("_SUCCESS.json"), &summary)?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
@@ -817,9 +908,13 @@ mod tests {
     }
     #[test]
     fn both_layouts_preserve_sentinels_and_integer_extremes() {
-        for kind in [1, 3] {
+        for kind in [KIND_CME_TRADE, KIND_CME_SPECIAL, KIND_CME_QUOTE] {
             let mut r = row();
-            if kind == 3 {
+            if kind == KIND_CME_SPECIAL {
+                r.price = PRICE_MISSING;
+                r.volume = 17;
+                r.aggressor = 0;
+            } else if kind == KIND_CME_QUOTE {
                 r.price = PRICE_MISSING;
                 r.volume = u32::MAX;
             }
@@ -947,6 +1042,59 @@ mod tests {
         for part in &report.parts {
             verify_part(&output, part).unwrap();
         }
+        // Also verify --kinds special exports KIND_CME_SPECIAL with raw sentinels intact.
+        let mut srow = row();
+        srow.ric = "ESH26".into();
+        srow.ts_utc_ns = day1 + 5;
+        srow.price = PRICE_MISSING;
+        srow.volume = 25;
+        srow.aggressor = 0;
+        let mut skey = vec![KIND_CME_SPECIAL];
+        let mut sslot = [0; 16];
+        sslot[..5].copy_from_slice(b"ESH26");
+        skey.extend_from_slice(&sslot);
+        skey.extend_from_slice(&(day1 + 5).to_be_bytes());
+        skey.extend_from_slice(&0u16.to_be_bytes());
+        skey.extend_from_slice(&0u32.to_be_bytes());
+        db.put_cf(&cf, skey, encode(&srow, KIND_CME_SPECIAL).unwrap())
+            .unwrap();
+        let special_out = folder.join("output_special");
+        fs::create_dir_all(special_out.join("_audit")).unwrap();
+        let mut sargs = Args::parse_from([
+            "export",
+            "--year",
+            "2026",
+            "--period-end",
+            "2026-06-03",
+            "--output",
+            special_out.to_str().unwrap(),
+            "--layout",
+            "ric-day",
+            "--kinds",
+            "special",
+            "--batch-rows",
+            "1",
+            "--file-rows",
+            "2",
+        ]);
+        sargs.exchanges = HashMap::from([("ESH26".into(), "cme".into())]);
+        let srep = export_cf(&db, "p:2026:ES", &sargs, &AtomicU64::new(0)).unwrap();
+        assert_eq!(
+            (
+                srep.trade_rows,
+                srep.special_rows,
+                srep.quote_rows,
+                srep.parts.len()
+            ),
+            (0, 1, 0, 1)
+        );
+        assert_eq!(
+            srep.parts[0].path,
+            Path::new("lseg/cme/2026/ESH26/20260601/special.parquet")
+        );
+        assert_eq!(srep.parts[0].first.price, PRICE_MISSING);
+        assert_eq!(srep.parts[0].first.volume, 25);
+        verify_part(&special_out, &srep.parts[0]).unwrap();
         drop(db);
         fs::remove_dir_all(folder).unwrap();
     }

@@ -140,6 +140,7 @@ fn aggregate(
     minutes: usize,
     day: i64,
     donor: &BTreeMap<(String, i64), i64>,
+    check_donor: bool,
 ) -> Result<(DataFrame, Bars)> {
     let n = df.height();
     if n == 0 {
@@ -322,7 +323,7 @@ fn aggregate(
         let present = r
             .iter()
             .any(|(name, v)| (name.starts_with("bid") || name.starts_with("ask")) && v.is_some());
-        if present != source.is_some() {
+        if check_donor && present != source.is_some() {
             bail!(
                 "book/source mismatch {} {}",
                 ric.get(last).unwrap(),
@@ -371,6 +372,7 @@ fn run(job: &Job, root: &Path) -> Result<serde_json::Value> {
     let df = ParquetReader::new(File::open(&job.input)?)
         .set_low_memory(true)
         .finish()?;
+    let check_donor = job.depth_audit.is_some();
     let donor = donors(job.depth_audit.as_deref())?;
     let mut outputs = Vec::new();
     for &(freq, minutes) in FREQ {
@@ -389,7 +391,7 @@ fn run(job: &Job, root: &Path) -> Result<serde_json::Value> {
         if dest.exists() || meta.exists() {
             bail!("output exists {}", dest.display())
         }
-        let (mut out, bars) = aggregate(&df, freq, minutes, job.day, &donor)?;
+        let (mut out, bars) = aggregate(&df, freq, minutes, job.day, &donor, check_donor)?;
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::create_dir_all(meta.parent().unwrap())?;
         let temp = dest.with_extension("parquet.tmp");

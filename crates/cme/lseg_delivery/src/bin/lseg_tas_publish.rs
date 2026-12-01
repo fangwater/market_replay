@@ -66,7 +66,7 @@ fn collect(root: &Path) -> Result<(Vec<Item>, Value)> {
         reports += 1;
         let parts: Vec<Part> = serde_json::from_value(report["parts"].clone())
             .with_context(|| format!("{name}: parts"))?;
-        for kind in [1u8, 3] {
+        for kind in [1u8, 2, 3] {
             let mut v: Vec<&Part> = parts.iter().filter(|p| p.kind == kind).collect();
             v.sort_by(|a, b| (&a.utc_date, &a.ric, &a.path).cmp(&(&b.utc_date, &b.ric, &b.path)));
             let sample: BTreeSet<&str> = if v.is_empty() {

@@ -963,6 +963,8 @@ fn stage_export(
             out.display().to_string(),
             "--layout".into(),
             "ric-day".into(),
+            "--kinds".into(),
+            "trade,special,quote".into(),
             "--exchange-map".into(),
             dir.join("exchange_map.json").display().to_string(),
             "--readback".into(),
