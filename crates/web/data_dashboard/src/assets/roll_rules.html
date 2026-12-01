@@ -493,6 +493,9 @@ tbody tr.clickable { cursor: pointer; }
       <label style="font-size:12px; color:var(--ink-2); cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
         <input type="checkbox" id="dirOnlyV2" /> 仅看已完成三指标 (OI×Vol×L2)
       </label>
+      <label style="font-size:12px; color:var(--ink-2); cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
+        <input type="checkbox" id="dirHideZero" /> 隐藏无换月品种
+      </label>
     </div>
     <input class="search-input" id="dirSearch" type="text" placeholder="搜索中文名 / 代码 / 交易所，如 黄金、原油、德债、恒指…" />
   </div>
@@ -751,6 +754,7 @@ const state = {
   dirEx: "all",
   dirQuery: "",
   dirOnlyV2: false,
+  dirHideZero: false,
   // Product detail page state
   curProd: "",
   history: null,
@@ -953,10 +957,12 @@ function renderDirectory() {
   `;
 
   const q = state.dirQuery.trim().toLowerCase();
+  const isZeroRoll = (p) => (p.long_market_rolls + p.long_deadline_rolls + p.long_flattens) === 0;
   const filtered = all.filter((p) => {
     if (state.dirEx === "cme_group" && !CME_EX_SET.has(p.exchange)) return false;
     if (state.dirEx !== "all" && state.dirEx !== "cme_group" && p.exchange !== state.dirEx) return false;
     if (state.dirOnlyV2 && !p.has_vol_l2) return false;
+    if (state.dirHideZero && isZeroRoll(p)) return false;
     if (q) {
       const exTitle = (EX_META[p.exchange] && EX_META[p.exchange].title) || "";
       const hay = `${p.product} ${p.name_cn} ${p.category} ${p.exchange} ${exTitle} ${p.latest_long_ric}`.toLowerCase();
@@ -983,8 +989,8 @@ function renderDirectory() {
   let html = "";
   for (const [ex, items] of groups.entries()) {
     if (!items.length) continue;
-    // Sort: 3-indicator ready first, then alphabetical
-    items.sort((a, b) => (b.has_vol_l2 - a.has_vol_l2) || a.product.localeCompare(b.product));
+    // Sort: active rolls first, then 3-indicator ready, then alphabetical
+    items.sort((a, b) => (isZeroRoll(a) - isZeroRoll(b)) || (b.has_vol_l2 - a.has_vol_l2) || a.product.localeCompare(b.product));
     const em = EX_META[ex] || { title: ex.toUpperCase(), desc: "" };
     const v2InEx = items.filter((i) => i.has_vol_l2).length;
     html += `<section class="ex-section">
@@ -994,27 +1000,34 @@ function renderDirectory() {
       </div>
       <div class="prod-grid">
         ${items.map((p) => {
+          const zeroRoll = isZeroRoll(p);
           const totalRolls = p.long_market_rolls + p.long_deadline_rolls;
-          const flatBadge = p.long_flattens > 0
+          const flatBadge = zeroRoll
+            ? `<span class="muted">—</span>`
+            : p.long_flattens > 0
             ? `<span style="color:var(--red);">${p.long_flattens} 次平仓</span>`
             : `<span style="color:var(--green);">0 平仓</span>`;
-          return `<a class="p-card" href="#/product/${encodeURIComponent(p.product)}">
+          const statusBadge = zeroRoll
+            ? `<span class="badge b-amber" title="2020–2026 全期无有效策略换月记录（极低流动性或全程空仓）">无有效换月</span>`
+            : `<span class="badge ${p.has_vol_l2 ? "b-green" : "b-gray"}">${p.has_vol_l2 ? "三指标" : "OI"}</span>`;
+          const curDom = zeroRoll ? "全程空仓" : (p.latest_long_ric || p.latest_mkt_ric || "FLAT");
+          return `<a class="p-card" style="${zeroRoll ? "opacity:0.78; border-style:dashed;" : ""}" href="#/product/${encodeURIComponent(p.product)}">
             <div>
               <div class="p-card-top">
                 <div class="p-code-line">
                   <span class="p-code">${esc(p.product)}</span>
                   <span class="p-name">${esc(p.name_cn || p.product)}</span>
                 </div>
-                <span class="badge ${p.has_vol_l2 ? "b-green" : "b-gray"}">${p.has_vol_l2 ? "三指标" : "OI"}</span>
+                ${statusBadge}
               </div>
               <div class="p-sub">
                 <span>${esc(p.category || "期货")}</span>
                 <span>·</span>
-                <span class="mono">${p.days} 交易日</span>
+                <span class="mono">${p.days} 交易日${zeroRoll ? "（极低流动性/未换月）" : ""}</span>
               </div>
             </div>
             <div class="p-metrics">
-              <div class="p-m"><div class="mk">当前多头主力</div><div class="mv">${esc(p.latest_long_ric || p.latest_mkt_ric || "FLAT")}</div></div>
+              <div class="p-m"><div class="mk">当前多头主力</div><div class="mv">${esc(curDom)}</div></div>
               <div class="p-m"><div class="mk">多头换月</div><div class="mv">${totalRolls} 次</div></div>
               <div class="p-m"><div class="mk">红线平仓</div><div class="mv">${flatBadge}</div></div>
             </div>
@@ -1110,28 +1123,29 @@ function renderProductPage() {
       ? `<span class="badge b-green">完整三指标 OI × Vol × L2</span>`
       : `<span class="badge b-amber">当前 OI 口径（三指标回补中）</span>`,
     `<span class="badge b-blue">${daily.length} 交易日 (${daily.length ? daily[0].day + " ~ " + latest.day : "—"})</span>`,
+    totalAct === 0 ? `<span class="badge b-amber">全期无有效换月（极低流动性/全程空仓）</span>` : "",
   ].join("");
 
   $("dhKpis").innerHTML = `
     <div class="dh-tile">
       <div class="k">当前持有主力（${latest ? esc(latest.day) : "—"}）</div>
-      <div class="v">${latest ? esc(latest.l_ric || "FLAT") : "—"}</div>
-      <div class="s">空头 ${latest ? esc(latest.s_ric || "FLAT") : "—"} · 纯市场 ${latest ? esc(latest.mkt_ric || "—") : "—"}</div>
+      <div class="v">${latest ? esc(latest.l_ric || "空仓 FLAT") : "—"}</div>
+      <div class="s">空头 ${latest ? esc(latest.s_ric || "空仓 FLAT") : "—"} · 纯市场 ${latest ? esc(latest.mkt_ric || "—") : "—"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">市场自然换月（Score &gt; 1.10×）</div>
       <div class="v" style="color:var(--blue);">${mktCnt} 次</div>
-      <div class="s">占全部离场动作 ${totalAct ? ((mktCnt / totalAct) * 100).toFixed(1) : "0.0"}%</div>
+      <div class="s">${totalAct ? `占全部离场动作 ${((mktCnt / totalAct) * 100).toFixed(1)}%` : "全期无换月动作"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">红线触发换月（ExitDay）</div>
       <div class="v" style="color:var(--amber);">${ddlCnt} 次</div>
-      <div class="s">到期前新主力已就绪，安全切换</div>
+      <div class="s">${totalAct ? "到期前新主力已就绪，安全切换" : "全期未触发红线切换"}</div>
     </div>
     <div class="dh-tile">
       <div class="k">强制平仓 Flatten / 重入</div>
-      <div class="v" style="color:${flatCnt > 0 ? "var(--red)" : "var(--green)"};">${flatCnt} 次 / ${reCnt} 次</div>
-      <div class="s">${flatCnt > 0 ? "到期时层1尚未切出，宁空仓不越线" : "全历史均在红线前平滑完成换月"}</div>
+      <div class="v" style="color:${totalAct === 0 ? "var(--ink-3)" : flatCnt > 0 ? "var(--red)" : "var(--green)"};">${flatCnt} 次 / ${reCnt} 次</div>
+      <div class="s">${totalAct === 0 ? `全期仅 ${daily.length} 个观测日，未产生有效持仓与换月` : flatCnt > 0 ? "到期时层1尚未切出，宁空仓不越线" : "全历史均在红线前平滑完成换月"}</div>
     </div>
   `;
 
@@ -1172,7 +1186,10 @@ function renderSequenceChain() {
   const evs = trackEvents();
   $("chainMeta").textContent = `共 ${evs.length} 次换月 / 规则事件（最新在前）`;
   if (!evs.length) {
-    wrap.innerHTML = `<div class="empty-msg">当前轨道下暂无换月事件</div>`;
+    const h = state.history || {};
+    const daily = h.daily || [];
+    const span = daily.length ? `${daily[0].day} ~ ${daily[daily.length - 1].day}，共 ${daily.length} 个观测日` : "0 个观测日";
+    wrap.innerHTML = `<div class="empty-msg">本品种在当前轨道下全期（${esc(span)}）<strong>未发生有效换月</strong>（极低流动性或合约全程空仓），因此无换月箭头序列。</div>`;
     return;
   }
 
@@ -1556,7 +1573,10 @@ function renderEventsTable() {
   const h = state.history || {};
   $("eventsTitle").textContent = `${h.product || ""} · ${h.name_cn || ""} 主力换月顺序与触发依据明细（共 ${evs.length} 次，从最近倒序）`;
   if (!evs.length) {
-    wrap.innerHTML = `<div class="empty-msg">当前轨道下暂无换月事件</div>`;
+    const h = state.history || {};
+    const daily = h.daily || [];
+    const span = daily.length ? `${daily[0].day} ~ ${daily[daily.length - 1].day}，共 ${daily.length} 个观测日` : "0 个观测日";
+    wrap.innerHTML = `<div class="empty-msg">本品种在当前轨道下全期（${esc(span)}）<strong>未发生有效换月</strong>（极低流动性或合约全程空仓），因此无换月箭头序列。</div>`;
     return;
   }
   const rev = evs.map((ev, i) => ({ ev, seq: i + 1 })).reverse();
@@ -1676,6 +1696,7 @@ function bindSeg(id, onPick) {
 
 $("dirSearch").addEventListener("input", (e) => { state.dirQuery = e.target.value; renderDirectory(); });
 $("dirOnlyV2").addEventListener("change", (e) => { state.dirOnlyV2 = e.target.checked; renderDirectory(); });
+$("dirHideZero").addEventListener("change", (e) => { state.dirHideZero = e.target.checked; renderDirectory(); });
 
 $("prodJumpSel").addEventListener("change", (e) => {
   if (e.target.value) location.hash = `#/product/${encodeURIComponent(e.target.value)}`;
