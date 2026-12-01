@@ -102,6 +102,7 @@ timeout_minutes = 120
 
 [[job]]
 name = "l2-daily"
+enabled = false
 description = "L2 250ms：新的 Normalized LL2 日包 -> 洗库 -> 交付 parquet -> 增量目录索引（只在失败时推钉钉）"
 cwd = "/home/fanghaizhou/market_replay"
 command = "/home/fanghaizhou/market_replay/scripts/lseg/run_l2_daily.sh"
@@ -118,6 +119,7 @@ timeout_minutes = 120
 
 [[job]]
 name = "lseg-daily"
+enabled = false
 description = "LSEG TAS 日包：下载 -> 回放/审计 -> trade/quote/status -> K线（晚到可补正替换）-> catalog（钉钉）"
 cwd = "/home/fanghaizhou/market_replay"
 command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/lseg-daily"
