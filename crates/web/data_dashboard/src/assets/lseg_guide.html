@@ -1,0 +1,1340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>海外期货 LSEG 数据手册与可视化总览</title>
+<link rel="icon" href="data:," />
+<style>
+:root {
+  --bg: #f7f6f2;
+  --surface: #ffffff;
+  --surface-2: #f3f4f6;
+  --paper: #fbfaf7;
+  --border: #e2e5ea;
+  --border-strong: #c5ccd6;
+  --rule-dark: #18202c;
+  --ink: #111827;
+  --ink-2: #4b5563;
+  --ink-3: #6b7280;
+  --blue: #1d4ed8;
+  --blue-bg: #eff6ff;
+  --blue-bd: #bfdbfe;
+  --green: #15803d;
+  --green-bg: #f0fdf4;
+  --green-bd: #bbf7d0;
+  --orange: #ea580c;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+  --amber-bd: #fde68a;
+  --red: #b91c1c;
+  --red-bg: #fef2f2;
+  --red-bd: #fecaca;
+  --purple: #6d28d9;
+  --purple-bg: #f5f3ff;
+  --purple-bd: #ddd6fe;
+  --teal: #0f766e;
+  --teal-bg: #f0fdfa;
+  --teal-bd: #99f6e4;
+  --serif: "Georgia", "Noto Serif SC", "Songti SC", "Source Han Serif SC", "STSong", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--ink);
+  font-family: var(--sans); font-size: 13px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--ink-3); }
+.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* Topbar */
+.topbar {
+  background: var(--surface);
+  border-bottom: 1.5px solid var(--rule-dark);
+  padding: 10px 26px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+  position: sticky; top: 0; z-index: 50;
+}
+.tb-left { display: flex; align-items: center; gap: 12px; text-decoration: none; }
+.tb-badge {
+  width: 34px; height: 34px; border-radius: 5px;
+  background: var(--rule-dark); color: #fff;
+  font-family: var(--serif); font-weight: 700; font-size: 12px;
+  display: grid; place-items: center; flex-shrink: 0;
+}
+.topbar h1 {
+  margin: 0; font-family: var(--serif); font-size: 16.5px; font-weight: 700; line-height: 1.2;
+}
+.tb-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+.tb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.nav-tabs {
+  display: inline-flex; background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: 5px; padding: 2px; gap: 2px; flex-wrap: wrap;
+}
+.nav-tabs button {
+  background: transparent; border: none; color: var(--ink-2);
+  padding: 5px 13px; border-radius: 4px; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; font-family: var(--sans); transition: background 0.12s, color 0.12s;
+}
+.nav-tabs button:hover { color: var(--ink); }
+.nav-tabs button.active { background: var(--rule-dark); color: #fff; }
+.nav-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink-2); text-decoration: none; font-size: 12px; font-weight: 600;
+}
+.nav-btn:hover { color: var(--ink); border-color: var(--rule-dark); background: var(--paper); }
+
+.wrap { max-width: 1400px; margin: 0 auto; padding: 20px 26px 48px; }
+.pane { display: none; }
+.pane.active { display: block; }
+
+/* Cards & Grid */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 12px; margin-bottom: 18px;
+}
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 13px 15px; border-top: 3px solid var(--rule-dark);
+}
+.kpi.blue { border-top-color: var(--blue); }
+.kpi.green { border-top-color: var(--green); }
+.kpi.amber { border-top-color: var(--amber); }
+.kpi.purple { border-top-color: var(--purple); }
+.kpi.teal { border-top-color: var(--teal); }
+.kpi-label { font-size: 11.5px; color: var(--ink-3); font-weight: 600; }
+.kpi-val { font-family: var(--mono); font-size: 21px; font-weight: 700; margin: 3px 0 2px; letter-spacing: -0.02em; }
+.kpi-sub { font-size: 11px; color: var(--ink-2); }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 16px 20px; margin-bottom: 16px;
+}
+.card-hd {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--border);
+  padding-bottom: 9px; margin-bottom: 13px;
+}
+.card-hd h2 {
+  margin: 0; font-family: var(--serif); font-size: 15.5px; font-weight: 700;
+}
+.card-hd .sub { font-size: 12px; color: var(--ink-3); }
+
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-family: var(--mono); font-size: 10.8px; font-weight: 600;
+  padding: 1.5px 6.5px; border-radius: 3px; white-space: nowrap;
+}
+.b-blue { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+.b-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+.b-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+.b-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+.b-purple { background: var(--purple-bg); color: var(--purple); border: 1px solid var(--purple-bd); }
+.b-teal { background: var(--teal-bg); color: var(--teal); border: 1px solid var(--teal-bd); }
+.b-gray { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border-strong); }
+
+/* Callout */
+.callout {
+  background: var(--paper); border: 1px solid var(--border);
+  border-left: 3.5px solid var(--blue); border-radius: 5px;
+  padding: 12px 15px; margin: 10px 0 14px; font-size: 12.6px;
+}
+.callout.amber { border-left-color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+.callout.purple { border-left-color: var(--purple); background: var(--purple-bg); border-color: var(--purple-bd); }
+.callout.green { border-left-color: var(--green); background: var(--green-bg); border-color: var(--green-bd); }
+.callout h3 { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; }
+.callout ul { margin: 4px 0 0 18px; padding: 0; }
+.callout li { margin: 3px 0; }
+
+/* Tables */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 5px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+thead th {
+  background: var(--surface-2); color: var(--ink-2); font-weight: 700;
+  text-align: left; padding: 7px 10px; border-bottom: 1.5px solid var(--border-strong);
+  white-space: nowrap; position: sticky; top: 0;
+}
+tbody td { padding: 6.5px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: #fafaf7; }
+tbody tr.clickable { cursor: pointer; }
+tbody tr.clickable.selected { background: var(--blue-bg); }
+
+/* Filters & Pills */
+.toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.pills { display: inline-flex; gap: 5px; flex-wrap: wrap; }
+.pill {
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink-2); padding: 4px 11px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; cursor: pointer; font-family: var(--sans);
+}
+.pill:hover { border-color: var(--rule-dark); color: var(--ink); }
+.pill.active { background: var(--rule-dark); color: #fff; border-color: var(--rule-dark); }
+input[type="search"], input[type="text"], select {
+  padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 4px;
+  font-size: 12.5px; font-family: var(--sans); background: var(--surface); color: var(--ink);
+}
+input[type="search"]:focus, select:focus { outline: 2px solid var(--blue-bd); border-color: var(--blue); }
+
+/* Code block */
+pre.code {
+  background: #18202c; color: #e5e7eb; padding: 12px 14px; border-radius: 5px;
+  font-family: var(--mono); font-size: 11.8px; line-height: 1.55; overflow-x: auto; margin: 8px 0;
+}
+code {
+  font-family: var(--mono); font-size: 11.6px; background: var(--surface-2);
+  padding: 1px 4.5px; border-radius: 3px; color: #1f2937;
+}
+pre.code code { background: transparent; color: inherit; padding: 0; }
+
+/* Heat cell */
+.heat {
+  display: inline-block; min-width: 72px; padding: 2px 6px; border-radius: 3px;
+  text-align: right; font-family: var(--mono); font-size: 11.2px;
+}
+
+/* SVG chart containers */
+.svg-box {
+  width: 100%; overflow-x: auto; background: var(--paper);
+  border: 1px solid var(--border); border-radius: 5px; padding: 10px;
+}
+.svg-box svg { display: block; max-width: 100%; height: auto; }
+
+.formula {
+  font-family: var(--mono); font-size: 12.2px; background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 4px;
+  padding: 8px 12px; margin: 8px 0; color: var(--rule-dark);
+}
+.prod-chips {
+  display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 12px;
+}
+.prod-chip {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+  padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink-2); cursor: pointer;
+}
+.prod-chip:hover { border-color: var(--blue); color: var(--blue); }
+.prod-chip.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+.tooltip {
+  position: fixed; pointer-events: none; z-index: 200;
+  background: rgba(17, 24, 39, 0.94); color: #fff;
+  padding: 6px 10px; border-radius: 5px; font-size: 11.5px; font-family: var(--mono);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.22); display: none; white-space: pre;
+}
+.copy-btn {
+  padding: 3px 9px; font-size: 11.5px; border: 1px solid var(--border-strong);
+  background: var(--surface); border-radius: 4px; cursor: pointer; color: var(--ink-2);
+}
+.copy-btn:hover { color: var(--ink); border-color: var(--rule-dark); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="tb-left">
+    <div class="tb-badge">LSEG</div>
+    <div>
+      <h1>海外期货 LSEG 数据手册与可视化总览</h1>
+      <div class="tb-sub">Trade · Quote · Special · K线 · 250ms L2 · 数据来源与缺口 · 严格因果 HFQ 复权（实时只读）</div>
+    </div>
+  </div>
+  <div class="tb-right">
+    <div class="nav-tabs" id="mainTabs">
+      <button data-tab="overview" class="active">1. 全景与来源</button>
+      <button data-tab="schema">2. 字段字典与 Special</button>
+      <button data-tab="gaps">3. 缺口与补齐浏览器</button>
+      <button data-tab="hfq">4. HFQ 复权做法与曲线</button>
+    </div>
+    <a class="nav-btn" href="roll-rules">换月规则 ↗</a>
+    <a class="nav-btn" href="./">← 数据看板</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="loadBanner" class="muted" style="margin-bottom:10px;font-size:12px;">正在从只读索引与元数据加载实时统计…</div>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 1: OVERVIEW & DATA LINEAGE                                        -->
+  <!-- ===================================================================== -->
+  <section id="pane-overview" class="pane active">
+    <div class="kpi-grid" id="kpiGrid"></div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>端到端数据源与交付层架构图</h2>
+        <span class="sub">交付根：<code>/mnt/nfs/30.100_cta_data/lseg/&lt;交易所小写&gt;/&lt;UTC年&gt;/&lt;原始RIC&gt;/&lt;UTC YYYYMMDD&gt;/</code></span>
+      </div>
+      <div class="svg-box">
+        <svg viewBox="0 0 1240 315" width="1240" height="315" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,PingFang SC,sans-serif">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#64748b"/>
+            </marker>
+          </defs>
+          <!-- Column headers -->
+          <text x="150" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#4b5563">一、原始上游数据源（只读）</text>
+          <text x="530" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#4b5563">二、清洗引擎与索引库</text>
+          <text x="990" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#4b5563">三、NFS 统一交付盘 &amp; PostgreSQL 元数据</text>
+
+          <!-- Source boxes -->
+          <rect x="18" y="34" width="265" height="52" rx="6" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.3"/>
+          <text x="30" y="54" font-size="12.5" font-weight="700" fill="#1e3a8a">LSEG TAS (normalised CSV.gz)</text>
+          <text x="30" y="72" font-size="10.8" fill="#475569">2010–2026 历史包 + 日包 · 成交/报价/状态/OI/改撤</text>
+
+          <rect x="18" y="96" width="265" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" stroke-width="1.3"/>
+          <text x="30" y="116" font-size="12.5" font-weight="700" fill="#14532d">LSEG Normalized LL2 + 补充包</text>
+          <text x="30" y="134" font-size="10.8" fill="#475569">2020 起 · 18 主包 + 28 补充包 + 21,036 日文件</text>
+
+          <rect x="18" y="158" width="265" height="52" rx="6" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.3"/>
+          <text x="30" y="178" font-size="12.5" font-weight="700" fill="#4c1d95">LSEG Raw LL2 + COMEX 1* 别名</text>
+          <text x="30" y="196" font-size="10.8" fill="#475569">20 段 Raw 增量槽还原 + 1GC/1SI/1HG/1ALI 核验</text>
+
+          <rect x="18" y="220" width="265" height="44" rx="6" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.3"/>
+          <text x="30" y="239" font-size="12.5" font-weight="700" fill="#78350f">LSEG HRD + IBKR 期限 / IB MySQL</text>
+          <text x="30" y="255" font-size="10.8" fill="#475569">交易所归属/乘数/到期日（零 Databento）+ IB 1m对照</text>
+
+          <!-- Middle engine boxes -->
+          <rect x="355" y="34" width="330" height="72" rx="6" fill="#ffffff" stroke="#18202c" stroke-width="1.4"/>
+          <text x="368" y="54" font-size="12.5" font-weight="700" fill="#111827">TAS RocksDB + 净额改撤见证库</text>
+          <text x="368" y="72" font-size="10.8" fill="#475569">lseg_tas_parquet (trade/quote/special) · lseg_kline</text>
+          <text x="368" y="89" font-size="10.8" fill="#475569">correction_policy_version=1 · tas_open_interest</text>
+
+          <rect x="355" y="118" width="330" height="72" rx="6" fill="#ffffff" stroke="#18202c" stroke-width="1.4"/>
+          <text x="368" y="138" font-size="12.5" font-weight="700" fill="#111827">L2 清洗 RocksDB (3.22 TB) + 切片器</text>
+          <text x="368" y="156" font-size="10.8" fill="#475569">lseg_l2_slice (250ms 右闭稀疏变化写 + anchor)</text>
+          <text x="368" y="173" font-size="10.8" fill="#475569">lseg_l2_alias (TAS 负对照校验补正规目录)</text>
+
+          <rect x="355" y="202" width="330" height="74" rx="6" fill="#ffffff" stroke="#18202c" stroke-width="1.4"/>
+          <text x="368" y="222" font-size="12.5" font-weight="700" fill="#111827">三层换月引擎 &amp; 因果 HFQ 偏移引擎</text>
+          <text x="368" y="240" font-size="10.8" fill="#475569">cme-roll-build（Score&gt;1.10 + 硬期限 + 3d Top2Geo≥0.5）</text>
+          <text x="368" y="257" font-size="10.8" fill="#475569">cme-roll-hfq-offsets（严格因果前向累加，自有 Parquet 收盘）</text>
+
+          <!-- Output boxes -->
+          <rect x="755" y="34" width="465" height="96" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.4"/>
+          <text x="768" y="54" font-size="12.5" font-weight="700" fill="#0f172a">NFS 统一交付目录 /mnt/nfs/30.100_cta_data/lseg/</text>
+          <text x="768" y="73" font-size="11" font-family="monospace" fill="#1d4ed8">trade.parquet · quote.parquet · special.parquet (2020–2026)</text>
+          <text x="768" y="91" font-size="11" font-family="monospace" fill="#15803d">l2_250ms.parquet (340.9万文件, 2020–2026) · kline_ib.parquet</text>
+          <text x="768" y="109" font-size="11" font-family="monospace" fill="#7c3aed">kline.parquet · session_status.parquet · status.parquet (2010–2026)</text>
+
+          <rect x="755" y="142" width="465" height="62" rx="6" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.3"/>
+          <text x="768" y="162" font-size="12.5" font-weight="700" fill="#115e59">SQLite 只读元数据索引 (lseg/meta/)</text>
+          <text x="768" y="180" font-size="10.8" fill="#334155">catalog.sqlite (合约/目录/L2来源) · l2_sources.sqlite · l2_gaps.sqlite</text>
+          <text x="768" y="196" font-size="10.8" fill="#334155">不可覆盖硬链接发布 + 首/中/末 SHA-256 抽样读回校验</text>
+
+          <rect x="755" y="216" width="465" height="68" rx="6" fill="#fff7ed" stroke="#fdba74" stroke-width="1.3"/>
+          <text x="768" y="236" font-size="12.5" font-weight="700" fill="#9a3412">PostgreSQL market_metadata（研究元数据与复权）</text>
+          <text x="768" y="254" font-size="10.8" fill="#334155">lseg_open_interest (2,670万 OI 观测) · cme_roll.roll_daily</text>
+          <text x="768" y="270" font-size="10.8" fill="#334155">cme_roll.hfq_offsets (53品种/82,000行) · cme_research_product_multipliers</text>
+
+          <!-- Arrows -->
+          <line x1="283" y1="60" x2="352" y2="60" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="283" y1="122" x2="352" y2="140" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="283" y1="184" x2="352" y2="165" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="283" y1="242" x2="352" y2="242" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="685" y1="68" x2="752" y2="72" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="685" y1="150" x2="752" y2="104" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="685" y1="168" x2="752" y2="170" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+          <line x1="685" y1="242" x2="752" y2="248" stroke="#64748b" stroke-width="1.5" marker-end="url(#arr)"/>
+
+          <!-- Footer note -->
+          <text x="18" y="303" font-size="11" fill="#6b7280">注：本页聚焦原始/清洗 Tick（trade / quote / special）、K线、250ms L2、数据源缺口与因果 HFQ 复权体系。</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-hd">
+          <h2>L2 数据来源结构与 2020–2026 年度规模</h2>
+          <span class="sub">实时读自 <code>catalog.sqlite</code> &amp; <code>l2_gaps.sqlite</code></span>
+        </div>
+        <div id="l2SourceChart" class="svg-box"></div>
+        <div id="l2SourceTable" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>已洗源包与上游停更提示</h2>
+          <span class="sub">实时读自 <code>l2_sources.sqlite</code> &amp; <code>l2_package_inventory</code></span>
+        </div>
+        <div id="washedUnitsBox"></div>
+        <div class="callout amber" style="margin-top:12px;">
+          <h3>上游 10.61.20.12 停更于 2026-11-23 的 23 个品种</h3>
+          <div style="font-size:12px;margin-bottom:6px;">其余 ~80 个品种已更新至 <code>2026-11-29</code>，以下 23 个品种（含全部 CBOT 活跃品种及 NG/PA/PL 等）上游最新包停在 <code>2026-11-23</code>：</div>
+          <div id="paused23List" class="mono" style="font-size:11.5px;line-height:1.8;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>交易所 × 年份（2020–2026）实时覆盖矩阵</h2>
+        <span class="sub">每格显示 <code>L2文件数</code>（上）与 <code>TAS合约数</code>（下）；按 L2 交付总量排序</span>
+      </div>
+      <div class="tbl-wrap" id="exchangeMatrixWrap"></div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 2: FIELD DICTIONARY & SPECIAL DEFINITION                          -->
+  <!-- ===================================================================== -->
+  <section id="pane-schema" class="pane">
+    <div class="callout purple">
+      <h3>核心专题：<code>special.parquet</code>（<code>KIND_CME_SPECIAL = 2</code>）究竟是如何定义的？</h3>
+      <ul>
+        <li><b>源码精确判定</b>（<code>crates/cme/cme_tas_replay/src/lib.rs::classify()</code>）：LSEG TAS 原始 CSV 中 <code>Type == "Trade"</code> 且 <code>Qualifiers == "Special Trades[USER]"</code> 且 <code>Volume</code> 非空的行，归类为 <code>KIND_CME_SPECIAL = 2</code>（若 <code>Volume</code> 也为空则判为 <code>SpecialMissingVolume</code> 丢弃）。</li>
+        <li><b>交易所业务含义</b>：代表 CME 场外/非连续竞价撮合的特殊报单成交（如 <b>Block Trade 大宗交易</b>、<b>EFP 期转现</b>、<b>EFS 期转掉</b>、<b>TAS 收盘价交易</b>等），LSEG 推送其真实成交量但不附带公开撮合价。</li>
+        <li><b>硬编码字段约束（与 <code>trade.parquet</code> 的严格边界）</b>：复用 80 字节 <code>SlimTrade</code> 结构（与 <code>trade.parquet</code> 完全相同的 10 列），但编码器强制校验 <code>price == i64::MIN</code>（缺失哨兵）且 <code>aggressor == 0</code>；因此它<b>绝不混入连续竞价 <code>trade.parquet</code> 污染 OHLC 价格</b>，而是独立交付为 <code>special.parquet</code> 完整保留真实成交量。</li>
+        <li><b>2020–2026 实测规模</b>：CME Group 53 品种共交付 <b>614,852 个文件、816,240,541 行</b>（如 <code>CL/NG/RB/GC/C/S</code> 2020 年起持续高活跃；<code>ES</code> 在 2020 年源无 Special 标记、2021 年起出现 100 万+/年）。</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>各层 Parquet 字段对应总表（原始 LSEG 列 → 二进制/逻辑 → Parquet 列与哨兵）</h2>
+        <span class="sub">按文件层筛选或搜索任意字段名</span>
+      </div>
+      <div class="toolbar">
+        <div class="pills" id="schemaPills">
+          <button class="pill active" data-ds="all">全部层</button>
+          <button class="pill" data-ds="trade">trade.parquet (10列)</button>
+          <button class="pill" data-ds="quote">quote.parquet (7列)</button>
+          <button class="pill" data-ds="special">special.parquet (10列)</button>
+          <button class="pill" data-ds="kline">kline.parquet (10列)</button>
+          <button class="pill" data-ds="l2">l2_250ms.parquet (64列)</button>
+          <button class="pill" data-ds="status">状态与 IB 对照</button>
+        </div>
+        <input id="schemaSearch" type="search" placeholder="搜索列名 / 原始列 / 哨兵 / 语义…" style="min-width:240px;" />
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:130px;">文件层</th>
+              <th style="width:155px;">Parquet 列名</th>
+              <th style="width:95px;">Arrow 类型</th>
+              <th style="width:185px;">LSEG 原始源列 / 来源</th>
+              <th>缩放、哨兵值与核心语义</th>
+            </tr>
+          </thead>
+          <tbody id="schemaTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-hd">
+          <h2>核心口径与哨兵值速查</h2>
+          <span class="sub">消费 <code>trade / quote / special</code> 必须先过滤哨兵</span>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr><th>约定项</th><th>值 / 规则</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><b>价格缩放</b></td><td class="mono">Int64 ÷ 1,000,000,000</td><td>仅 <code>trade / quote / special</code>；<code>kline / l2_250ms</code> 为 Float64 实际价</td></tr>
+              <tr><td><b>缺失价格哨兵</b></td><td class="mono">-9223372036854775808 (i64::MIN)</td><td>须先过滤再缩放；<code>special.parquet</code> 的 <code>price</code> 恒为此哨兵</td></tr>
+              <tr><td><b>缺失数量哨兵</b></td><td class="mono">4294967295 (u32::MAX)</td><td><code>bid_size / ask_size / volume</code> 缺失标记</td></tr>
+              <tr><td><b>缺失日内时间</b></td><td class="mono">18446744073709551615 (u64::MAX)</td><td><code>exch_hms_ns</code> 缺失时回退用 <code>ts_utc_ns</code></td></tr>
+              <tr><td><b>Aggressor 编码</b></td><td class="mono">0=IMPLIED · 1=BUY · 2=SELL</td><td>解析自 <code>Qualifiers</code> 内 <code>[AGGRS_SID1]</code>（<code>"BID"→1</code>、<code>"ASK"→2</code>）</td></tr>
+              <tr><td><b>Quote 采样规则</b></td><td>每秒最后完整侧 BBO</td><td>买卖双侧各自保留最新完整 (价,量)；<code>ts_utc_ns</code> 为源更新时间；无报价秒不补行</td></tr>
+              <tr><td><b>改撤净额冲销</b></td><td class="mono">correction_policy_version=1</td><td>原 <code>trade.parquet</code> 不可变；历史改/撤/补单存于本地见证库 <code>tas_trade_witnesses_20261110</code>，<code>kline</code> 已自动冲销</td></tr>
+              <tr><td><b>250ms L2 规则</b></td><td>右闭 as-of + 变化才写行</td><td>绝不前向填充；<code>anchor=true</code> 为当日首行或静默 ≥30 分钟后会话首行</td></tr>
+              <tr><td><b>kline 交易状态</b></td><td class="mono">TRADING / PARTIAL / SCHEDULED_CLOSED / HALTED / UNKNOWN</td><td>仅用 LSEG 自身状态与 HRD；无成交分钟沿用前收盘并标 <code>is_ffill=true</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>PyArrow 快速读取示例（过滤哨兵 + 解析 L2）</h2>
+          <button class="copy-btn" id="copyCodeBtn">复制代码</button>
+        </div>
+        <pre class="code" id="pySnippet"><code>import pyarrow.parquet as pq
+import pyarrow.compute as pc
+
+BASE = "/mnt/nfs/30.100_cta_data/lseg/cme/2025/ESH25/20250102"
+MISSING_PRICE = -(1 &lt;&lt; 63)
+MISSING_QTY = (1 &lt;&lt; 32) - 1
+
+# 1. Trade：过滤哨兵并缩放到实际价格
+tr = pq.read_table(f"{BASE}/trade.parquet")
+valid = pc.and_(pc.not_equal(tr["price"], MISSING_PRICE),
+                pc.not_equal(tr["volume"], MISSING_QTY))
+tr_clean = tr.filter(valid)
+prices = pc.divide(pc.cast(tr_clean["price"], "float64"), 1e9)
+
+# 2. Special：KIND_CME_SPECIAL=2（price 恒为 i64::MIN，只取 volume）
+sp = pq.read_table(f"{BASE}/special.parquet")
+sp_vol = pc.sum(sp.filter(pc.not_equal(sp["volume"], MISSING_QTY))["volume"])
+
+# 3. 250ms L2：稀疏变化存储，anchor=True 重置会话状态
+l2 = pq.read_table(f"{BASE}/l2_250ms.parquet")
+# 4. K线：Float64 实际价，status 标识 TRADING / PARTIAL / CLOSED
+kl = pq.read_table(f"{BASE}/kline.parquet")</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 3: DATA SOURCES & GAPS EXPLORER                                   -->
+  <!-- ===================================================================== -->
+  <section id="pane-gaps" class="pane">
+    <div class="two-col">
+      <div class="card">
+        <div class="card-hd">
+          <h2>L2 缺口归因分布（实时读自 <code>l2_gaps.sqlite</code>）</h2>
+          <span class="sub">按 RIC-年统计不可补缺口原因</span>
+        </div>
+        <div id="gapCausesChart" class="svg-box"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>重点已知不可补缺口 &amp; COMEX 别名补齐核验</h2>
+          <span class="sub">所有结论均经采购目录、包 Report 与 TAS 负对照实证</span>
+        </div>
+        <div class="callout amber" style="margin-top:0;">
+          <h3>确认不可补的源级缺口</h3>
+          <ul>
+            <li><b>CBOT 美债 6 品种（<code>TU / FV / TY / TN / US / AUL</code>）2020–2024</b>：采购目录仅订购 <code>tas / summarised</code>，从未订购 L2 层（2025 起有完整 L2）。</li>
+            <li><b>CBOT 道指期货（<code>YM</code>）2020–2024</b>：虽在订购单内，但 Normalized 与 Raw 包 Report 均为 <code>Count = 0</code>，LSEG 源端无盘口消息（2025 起完整）。</li>
+            <li><b>2010–2019 历史区间</b>：按 2026-11-21 用户决定，2020 以前仅交付 TAS K 线与状态，不做 L2（<code>out_of_scope_before_2020</code>）。</li>
+          </ul>
+        </div>
+        <div id="aliasSummaryWrap"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>交互式缺口 / 别名 / Raw LL2 明细浏览器</h2>
+        <span class="sub" id="gapsResultMeta">加载中…</span>
+      </div>
+      <div class="toolbar">
+        <div class="pills" id="gapsTabPills">
+          <button class="pill active" data-gtab="unfillable">不可补缺口 (l2_unfillable)</button>
+          <button class="pill" data-gtab="aliases">COMEX 别名核验 (l2_aliases)</button>
+          <button class="pill" data-gtab="raw">Raw LL2 补缺 (l2_raw_versions)</button>
+        </div>
+        <input id="gapsQ" type="search" placeholder="搜品种 / RIC / 交易所 / 原因…" style="min-width:210px;" />
+        <select id="gapsYear">
+          <option value="">全部年份</option>
+          <option value="2026">2026</option>
+          <option value="2025">2025</option>
+          <option value="2024">2024</option>
+          <option value="2023">2023</option>
+          <option value="2022">2022</option>
+          <option value="2021">2021</option>
+          <option value="2020">2020</option>
+        </select>
+        <select id="gapsKind">
+          <option value="">全部类型</option>
+          <option value="none">完全无 L2 (none)</option>
+          <option value="partial">部分缺口 (partial)</option>
+          <option value="out_of_scope">范围外 (&lt;2020)</option>
+        </select>
+        <button class="pill" id="gapsSearchBtn">查询</button>
+      </div>
+      <div class="tbl-wrap" style="max-height:520px;overflow-y:auto;">
+        <table>
+          <thead id="gapsThead"></thead>
+          <tbody id="gapsTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- TAB 4: HFQ ADJUSTMENT METHODOLOGY & INTERACTIVE CURVE                 -->
+  <!-- ===================================================================== -->
+  <section id="pane-hfq" class="pane">
+    <div class="two-col">
+      <div class="card">
+        <div class="card-hd">
+          <h2>HFQ 严格因果前向加法复权做法</h2>
+          <span class="sub">唯一官方换月规则 + 自有 Parquet 收盘价（零 Databento）</span>
+        </div>
+        <div class="callout green" style="margin-top:0;">
+          <h3>1. 唯一换月规则输入（<code>cme_roll.roll_daily</code>）</h3>
+          <ul>
+            <li><b>常态换月</b>：三指标几何平均 <code>Score &gt; 1.10</code>（OI + 成交量 + L2 深度，只向后月切换不回头）。</li>
+            <li><b>硬期限守卫</b>：交易所风险日（LTD / FND / FPD）与 IBKR 强平截点取较早者；<code>ExitDay = DL - 1</code>。</li>
+            <li><b>到期前 3 交易日软窗口</b>（<code>DL - 3d .. DL - 1d</code>）：候选次月满足 <code>Top2Geo = √(v1·v2) ≥ 0.50</code> 且 <code>v2 ≥ 0.20</code> 即提前平滑移仓；否则 <code>ExitDay</code> 平仓（<code>Flatten</code>）兜底。</li>
+          </ul>
+        </div>
+        <div class="formula">
+段 0（首日 seed）：segment_id = 0，offset_e9 = 0
+换月生效日 E（old → new）：回溯 E 之前最近共同交易日 d_ref &lt; E，取双方自有 Parquet 收盘价：
+  gap_delta_e9 = round(Close_old(d_ref) × 10⁹) − round(Close_new(d_ref) × 10⁹)
+  segment_id  += 1
+  offset_e9   += gap_delta_e9
+复权价格：P_hfq = P_raw + offset_e9 / 10⁹（覆盖 OHLC / VWAP / TWAP / mid / 10档盘口价）
+        </div>
+        <ul style="margin:6px 0 0 18px;padding:0;font-size:12.4px;color:var(--ink-2);">
+          <li><b>100% 严格因果</b>：每日 <code>offset_e9</code> 仅依赖历史已发生换月，未来新换月<b>绝不回改历史价格</b>，可直接用于实盘与无未来函数回测。</li>
+          <li><b>为何选加法而非乘法</b>：保留真实合约点差收益与 Tick 结构，允许深度贴水品种复权价跨零（不出现乘法比例爆炸或负价崩溃）。</li>
+          <li><b>参考价来源</b>：100% 来自我们自有交付 Parquet 收盘价（不回读 RocksDB settlement）；若发生 <code>Flatten → Reenter</code> 空仓重入，仍按先前持仓合约与新合约的最近先验共同日平滑桥接；极薄品种无先验共同价时开启新无桥接分段（绝不偷看未来）。</li>
+          <li><b>附加元数据列</b>：HFQ 序列额外携带 <code>segment_id</code>（整型分段号）与 <code>offset_e9</code>（定点数累计偏移），乘数来自零 Databento 核验的 <code>public.cme_research_product_multipliers</code>。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>交互式品种 HFQ 偏移走势图</h2>
+          <span class="sub" id="hfqChartMeta">加载中…</span>
+        </div>
+        <div class="toolbar" style="margin-bottom:6px;">
+          <input id="hfqProdFilter" type="search" placeholder="筛选 53 品种 (如 ES, GC, CL, TU)…" style="width:220px;" />
+          <span class="muted" style="font-size:11.5px;">点击下方品种标签切换实时曲线：</span>
+        </div>
+        <div class="prod-chips" id="hfqChips"></div>
+        <div id="hfqSvgBox" class="svg-box" style="min-height:260px;"></div>
+        <div id="hfqProdMeta" style="margin-top:8px;font-size:12px;color:var(--ink-2);"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2 id="hfqEventsTitle">换月桥接事件明细（<code>cme_roll.hfq_offsets</code>）</h2>
+        <span class="sub" id="hfqEventsMeta"></span>
+      </div>
+      <div class="tbl-wrap" style="max-height:360px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>生效交易日</th>
+              <th>动作</th>
+              <th>合约切换 (old → new)</th>
+              <th>RIC</th>
+              <th class="num">段号 seg</th>
+              <th>参考日 ref_day</th>
+              <th class="num">旧合约收盘</th>
+              <th class="num">新合约收盘</th>
+              <th class="num">单次价差 Δ</th>
+              <th class="num">累计 offset</th>
+              <th>参考价来源</th>
+            </tr>
+          </thead>
+          <tbody id="hfqEventsTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>CME Group 53 品种 HFQ 偏移与乘数总表</h2>
+        <span class="sub">实时读自 <code>cme_roll.hfq_offsets</code> × <code>public.cme_research_product_multipliers</code>（点击任意行切换上方曲线）</span>
+      </div>
+      <div class="tbl-wrap" style="max-height:420px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>交易所</th>
+              <th>品种</th>
+              <th class="num">乘数 (零Databento)</th>
+              <th>合约单位</th>
+              <th>覆盖区间</th>
+              <th class="num">活跃日</th>
+              <th class="num">桥接换月</th>
+              <th class="num">未桥接</th>
+              <th>最新主力</th>
+              <th class="num">最新累计 offset</th>
+            </tr>
+          </thead>
+          <tbody id="hfqSummaryTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="tooltip" id="svgTip"></div>
+
+<script>
+const API_BASE = (() => {
+  const p = location.pathname.replace(/\/lseg-data\/?$/, "/");
+  return p.endsWith("/") ? p : p + "/";
+})();
+
+const $ = (id) => document.getElementById(id);
+const fmtInt = (n) => (n == null || Number.isNaN(Number(n))) ? "—" : Number(n).toLocaleString("en-US");
+const fmtNum = (n, d = 4) => (n == null || Number.isNaN(Number(n))) ? "—" : Number(n).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: d });
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function fetchJson(path) {
+  const r = await fetch(API_BASE + path);
+  if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+// ===========================================================================
+// Static Ground-Truth Schema Dictionary (Tick / Special / K-line / 250ms L2 / Aux)
+// ===========================================================================
+const SCHEMA_ROWS = [
+  // trade.parquet (10)
+  { ds:"trade", file:"trade.parquet", col:"ric", type:"Utf8", src:"#RIC (TAS CSV)", desc:"原始大小写敏感 RIC（如 ESH25、ESH0、CLG26），不改写、不展开年份" },
+  { ds:"trade", file:"trade.parquet", col:"ts_utc_ns", type:"UInt64", src:"Date-Time (UTC 纳秒)", desc:"LSEG 源发布时间戳（UTC 纳秒）；目录 UTC 自然日由此字段决定" },
+  { ds:"trade", file:"trade.parquet", col:"exch_hms_ns", type:"UInt64", src:"Exch Time (日内纳秒)", desc:"交易所日内撮合时钟纳秒；缺失哨兵 u64::MAX (18446744073709551615)" },
+  { ds:"trade", file:"trade.parquet", col:"price", type:"Int64", src:"Price × 1e9", desc:"定点整数价格（÷ 1e9 还原）；缺失哨兵 i64::MIN；普通 trade 强制非缺失" },
+  { ds:"trade", file:"trade.parquet", col:"volume", type:"UInt32", src:"Volume (手数)", desc:"单笔成交手数；缺失哨兵 u32::MAX；普通 trade 强制非缺失" },
+  { ds:"trade", file:"trade.parquet", col:"bid", type:"Int64", src:"Bid Price × 1e9", desc:"成交附带买一价（÷ 1e9）；缺失哨兵 i64::MIN" },
+  { ds:"trade", file:"trade.parquet", col:"bid_size", type:"UInt32", src:"Bid Size", desc:"成交附带买一量；缺失哨兵 u32::MAX" },
+  { ds:"trade", file:"trade.parquet", col:"ask", type:"Int64", src:"Ask Price × 1e9", desc:"成交附带卖一价（÷ 1e9）；缺失哨兵 i64::MIN" },
+  { ds:"trade", file:"trade.parquet", col:"ask_size", type:"UInt32", src:"Ask Size", desc:"成交附带卖一量；缺失哨兵 u32::MAX" },
+  { ds:"trade", file:"trade.parquet", col:"aggressor", type:"UInt8", src:"Qualifiers [AGGRS_SID1]", desc:"主动方向：0=IMPLIED/未知、1=BUY (\"BID\")、2=SELL (\"ASK\")" },
+
+  // quote.parquet (7)
+  { ds:"quote", file:"quote.parquet", col:"ric", type:"Utf8", src:"#RIC (TAS Quote)", desc:"原始大小写敏感 RIC" },
+  { ds:"quote", file:"quote.parquet", col:"ts_utc_ns", type:"UInt64", src:"Date-Time (最后更新时间)", desc:"该秒内最后一次完整侧 BBO 更新的真实 UTC 纳秒（不取整秒，无报价秒不补行）" },
+  { ds:"quote", file:"quote.parquet", col:"exch_hms_ns", type:"UInt64", src:"Exch Time", desc:"交易所日内纳秒；缺失哨兵 u64::MAX" },
+  { ds:"quote", file:"quote.parquet", col:"bid", type:"Int64", src:"Bid Price × 1e9", desc:"该秒最后完整买一价（买卖两侧独立保鲜，单侧缺失不覆盖另一侧）；哨兵 i64::MIN" },
+  { ds:"quote", file:"quote.parquet", col:"bid_size", type:"UInt32", src:"Bid Size", desc:"该秒最后完整买一量；哨兵 u32::MAX" },
+  { ds:"quote", file:"quote.parquet", col:"ask", type:"Int64", src:"Ask Price × 1e9", desc:"该秒最后完整卖一价；哨兵 i64::MIN" },
+  { ds:"quote", file:"quote.parquet", col:"ask_size", type:"UInt32", src:"Ask Size", desc:"该秒最后完整卖一量；哨兵 u32::MAX" },
+
+  // special.parquet (10)
+  { ds:"special", file:"special.parquet", col:"ric", type:"Utf8", src:"#RIC (KIND_CME_SPECIAL=2)", desc:"原始 RIC；来源为 Type='Trade' 且 Qualifiers=='Special Trades[USER]' 且有量" },
+  { ds:"special", file:"special.parquet", col:"ts_utc_ns", type:"UInt64", src:"Date-Time (UTC 纳秒)", desc:"特殊成交发布时间（UTC 纳秒）" },
+  { ds:"special", file:"special.parquet", col:"exch_hms_ns", type:"UInt64", src:"Exch Time", desc:"交易所日内纳秒；缺失哨兵 u64::MAX" },
+  { ds:"special", file:"special.parquet", col:"price", type:"Int64", src:"固定哨兵 i64::MIN", desc:"Special Trades（大宗/EFP/EFS/TAS）无公开撮合价，编码器强制校验为 i64::MIN" },
+  { ds:"special", file:"special.parquet", col:"volume", type:"UInt32", src:"Volume (手数)", desc:"特殊成交真实手数（空量行在清洗期丢弃为 SpecialMissingVolume）" },
+  { ds:"special", file:"special.parquet", col:"bid / bid_size / ask / ask_size", type:"Int64 / UInt32", src:"Bid/Ask (同 SlimTrade)", desc:"复用 80B SlimTrade 布局，保留源字段或缺失哨兵（i64::MIN / u32::MAX）" },
+  { ds:"special", file:"special.parquet", col:"aggressor", type:"UInt8", src:"固定为 0", desc:"无连续撮合主动方，编码器强制校验 aggressor == 0 (AGGRESSOR_IMPLIED)" },
+
+  // kline.parquet (10)
+  { ds:"kline", file:"kline.parquet", col:"ric", type:"Utf8", src:"LSEG TAS 合约 RIC", desc:"原始合约 RIC" },
+  { ds:"kline", file:"kline.parquet", col:"ts_utc_ns", type:"UInt64", src:"UTC 分钟起点纳秒", desc:"左端点 UTC 分钟时间戳（整 60s），有效存续期内连续出分钟" },
+  { ds:"kline", file:"kline.parquet", col:"open / high / low / close", type:"Float64 (可空)", src:"净额后成交价", desc:"实际价格（无需 ×1e9 缩放），已按 correction_policy_version=1 冲销历史改撤补单" },
+  { ds:"kline", file:"kline.parquet", col:"volume / trade_count", type:"UInt64", src:"净额后手数与笔数", desc:"分钟内净成交量与笔数；无成交分钟为 0" },
+  { ds:"kline", file:"kline.parquet", col:"is_ffill", type:"Boolean", src:"引擎派生", desc:"true 表示该分钟无成交、OHLC 沿用上一有效收盘价前向填充" },
+  { ds:"kline", file:"kline.parquet", col:"status", type:"Utf8", src:"session_status + HRD", desc:"五态交易状态：TRADING / PARTIAL / SCHEDULED_CLOSED / HALTED / UNKNOWN" },
+
+  // l2_250ms.parquet (64)
+  { ds:"l2", file:"l2_250ms.parquet", col:"ric", type:"Utf8", src:"LL2 / Raw LL2 / 别名改名", desc:"正规合约 RIC（COMEX 1GC 等别名补交付时改名为正规 RIC 并在 footer 标 l2_alias_of）" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"ts_utc_ns", type:"UInt64", src:"250ms 网格右闭点", desc:"250ms 对齐网格时间点（右闭 as-of）；盘口相对上一输出行无变化时不写行" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"last_update_ts_ns", type:"UInt64", src:"最新盘口事件时间", desc:"生成该快照所见最新一笔 L2 消息的原始 UTC 纳秒" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"anchor", type:"Boolean", src:"切片状态机", desc:"true 表示当日首行或静默 ≥30 分钟后的会话首行（无变化也强制输出，消费端遇 true 重置盘口）" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"l1_bid .. l10_bid", type:"Float64 (可空)", src:"L1–L10 买价", desc:"十档买方实际价格（Float64，无需缩放）；空档为 null" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"l1_bid_size .. l10_bid_size", type:"UInt32 (可空)", src:"L1–L10 买量", desc:"十档买方挂单总量" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"l1_bid_orders .. l10_bid_orders", type:"UInt32 (可空)", src:"L1–L10 买笔数", desc:"十档买方挂单订单数（Raw LL2 缺笔数时为 null）" },
+  { ds:"l2", file:"l2_250ms.parquet", col:"l1_ask .. l10_ask_orders", type:"Float64 / UInt32", src:"L1–L10 卖价/量/笔数", desc:"与买方对称的 30 列卖方十档深度（共 4 + 60 = 64 列）" },
+
+  // status & IB
+  { ds:"status", file:"status.parquet", col:"ric / ts_utc_ns / exch_hms_ns / qualifiers / ...", type:"Mixed", src:"TAS Type='Mkt. Condition'", desc:"原始市场状态消息留存，含 is_explicit_halt (true/false/null)" },
+  { ds:"status", file:"session_status.parquet", col:"ric / ts_utc_ns / action / session_state / ...", type:"Mixed", src:"发布时间解析引擎", desc:"按发布时间因果解析的交易时段状态（OPEN / TRADING / CLOSED / HALTED / EXPIRED），驱动 kline.status" },
+  { ds:"status", file:"kline_ib.parquet", col:"ric / ts_utc_ns / open..volume / con_id / flags", type:"23 列", src:"IB MySQL minute_data", desc:"纯导出对照层（不补行、不改写、不对齐），含 time/ohlcv 质量位标与 46 个 IB-only 合约" },
+];
+
+const state = {
+  overview: null,
+  schemaDs: "all",
+  schemaQ: "",
+  gapsTab: "unfillable",
+  hfqProd: "ES",
+  hfqCache: {},
+};
+
+// ===========================================================================
+// Tab Navigation
+// ===========================================================================
+document.querySelectorAll("#mainTabs button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll("#mainTabs button").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${tab}`));
+    if (tab === "gaps" && !state.gapsLoaded) {
+      state.gapsLoaded = true;
+      loadGapsTable();
+    }
+    if (tab === "hfq" && !state.hfqLoaded) {
+      state.hfqLoaded = true;
+      loadHfqProduct(state.hfqProd);
+    }
+  });
+});
+
+// ===========================================================================
+// Render Overview (Tab 1)
+// ===========================================================================
+function renderOverview(d) {
+  const cat = d.catalog || {};
+  const gaps = d.l2_gaps || {};
+  const srcs = d.l2_sources || {};
+  const oi = d.open_interest || {};
+  const sp = d.special_stats || {};
+  const hfq = d.hfq_products || [];
+  const totalHfqRows = hfq.reduce((a, x) => a + (x.total_days || 0), 0);
+  const totalBridged = hfq.reduce((a, x) => a + (x.bridged_rolls || 0), 0);
+
+  $("kpiGrid").innerHTML = `
+    <div class="kpi blue">
+      <div class="kpi-label">TAS 合约目录 (catalog.sqlite)</div>
+      <div class="kpi-val">${fmtInt(cat.contracts)}</div>
+      <div class="kpi-sub">活跃合约 ${fmtInt(cat.active_contracts)} · IB 对照 ${fmtInt(cat.ib_contracts)} (独有 ${fmtInt(cat.ib_only_contracts)})</div>
+    </div>
+    <div class="kpi green">
+      <div class="kpi-label">250ms L2 已交付文件</div>
+      <div class="kpi-val">${fmtInt(cat.l2_files)}</div>
+      <div class="kpi-sub">${fmtInt(cat.l2_directories)} RIC-年 · ${esc(cat.l2_first_day || "")} ~ ${esc(cat.l2_last_day || "")}</div>
+    </div>
+    <div class="kpi purple">
+      <div class="kpi-label">Special 特殊成交 (KIND=2)</div>
+      <div class="kpi-val">${fmtInt(sp.files)} 文件</div>
+      <div class="kpi-sub">${(sp.rows / 1e8).toFixed(2)} 亿行 · CME ${sp.products} 品种 (${esc(sp.period)})</div>
+    </div>
+    <div class="kpi teal">
+      <div class="kpi-label">持仓量 OI (PG lseg_open_interest)</div>
+      <div class="kpi-val">${oi.approx_observations ? (oi.approx_observations / 1e6).toFixed(1) + "M" : "—"}</div>
+      <div class="kpi-sub">${esc(oi.min_day || "")} ~ ${esc(oi.max_day || "")} · 源文件 ${fmtInt(oi.sources)}</div>
+    </div>
+    <div class="kpi amber">
+      <div class="kpi-label">L2 缺口记录 &amp; 别名补齐</div>
+      <div class="kpi-val">${fmtInt(gaps.unfillable_rows)}</div>
+      <div class="kpi-sub">Raw LL2 补缺 ${fmtInt(gaps.raw_versions_count)} RIC-年 · Raw 天数 ${fmtInt(cat.l2_raw_days)}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">因果 HFQ 偏移表 (cme_roll)</div>
+      <div class="kpi-val">${hfq.length} 品种</div>
+      <div class="kpi-sub">${fmtInt(totalHfqRows)} 交易日 · ${fmtInt(totalBridged)} 次换月桥接</div>
+    </div>
+  `;
+
+  // L2 source stacked horizontal bar + 2020-2026 annual bar chart
+  const bySrc = cat.l2_by_source || [];
+  const totalFiles = bySrc.reduce((a, x) => a + x.files, 0) || 1;
+  const srcColors = { normalized: "#15803d", raw: "#6d28d9", mixed: "#ea580c" };
+  let xOff = 0;
+  let barRects = "";
+  bySrc.forEach((s) => {
+    const w = Math.max(4, (s.files / totalFiles) * 520);
+    barRects += `<rect x="${xOff.toFixed(1)}" y="14" width="${w.toFixed(1)}" height="24" fill="${srcColors[s.source] || "#64748b"}"/>`;
+    xOff += w;
+  });
+
+  const yrs = (gaps.year_summary || []).filter((y) => y.year >= 2020);
+  const maxRics = Math.max(1, ...yrs.map((y) => y.l2_rics_total || 0));
+  let yrBars = "";
+  yrs.forEach((y, i) => {
+    const bx = 35 + i * 72;
+    const h = Math.round(((y.l2_rics_total || 0) / maxRics) * 95);
+    const by = 165 - h;
+    yrBars += `
+      <rect x="${bx}" y="${by}" width="44" height="${h}" rx="3" fill="#1d4ed8" opacity="0.86"/>
+      <text x="${bx + 22}" y="${by - 5}" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#1e3a8a">${fmtInt(y.l2_rics_total)}</text>
+      <text x="${bx + 22}" y="182" text-anchor="middle" font-size="11" font-weight="600" fill="#374151">${y.year}</text>
+      <text x="${bx + 22}" y="196" text-anchor="middle" font-size="9.5" fill="#6b7280">${Math.round((y.main_gb || 0) + (y.supplement_gb || 0))}GB</text>
+    `;
+  });
+
+  $("l2SourceChart").innerHTML = `
+    <svg viewBox="0 0 560 208" width="560" height="208" xmlns="http://www.w3.org/2000/svg">
+      <text x="0" y="10" font-size="11" font-weight="700" fill="#374151">L2 已交付文件来源占比（总计 ${fmtInt(totalFiles)} 文件）</text>
+      <g transform="translate(0, 4)">${barRects}</g>
+      <text x="0" y="60" font-size="11" font-weight="700" fill="#374151">2020–2026 各年已交付 L2 合约数（RIC）与原始包体量</text>
+      ${yrBars}
+    </svg>
+  `;
+
+  $("l2SourceTable").innerHTML = `
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>L2 来源</th><th class="num">RIC-年目录</th><th class="num">日文件数</th><th class="num">占比</th><th>覆盖日期</th></tr></thead>
+      <tbody>
+        ${bySrc.map((s) => `
+          <tr>
+            <td><span class="badge ${s.source === "normalized" ? "b-green" : s.source === "raw" ? "b-purple" : "b-amber"}">${esc(s.source)}</span></td>
+            <td class="num">${fmtInt(s.directories)}</td>
+            <td class="num">${fmtInt(s.files)}</td>
+            <td class="num">${((s.files / totalFiles) * 100).toFixed(2)}%</td>
+            <td class="mono">${esc(s.first_day || "")} ~ ${esc(s.last_day || "")}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table></div>
+  `;
+
+  // Washed units
+  const units = (srcs && srcs.units_by_kind) || [];
+  const wd = srcs && srcs.washed_daily;
+  $("washedUnitsBox").innerHTML = `
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>已洗源类型 (l2_sources.sqlite)</th><th class="num">单元数</th><th class="num">RIC 累计</th><th class="num">原始 GZ 体量</th></tr></thead>
+      <tbody>
+        ${units.map((u) => `
+          <tr>
+            <td><span class="badge b-gray">${esc(u.kind)}</span></td>
+            <td class="num">${fmtInt(u.count)}</td>
+            <td class="num">${fmtInt(u.rics)}</td>
+            <td class="num">${(u.gz_bytes / 1e9).toFixed(1)} GB</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table></div>
+    ${wd ? `<div class="muted" style="margin-top:8px;font-size:11.8px;">每日 L2 日包（<code>washed_daily</code>）：共 <b>${fmtInt(wd.files)}</b> 文件、<b>${fmtInt(wd.products)}</b> 品种，覆盖 <code>${esc(wd.min_day)} ~ ${esc(wd.max_day)}</code>。</div>` : ""}
+  `;
+
+  $("paused23List").innerHTML = (d.paused_20261123_products || [])
+    .map((p) => `<span class="badge b-amber" style="margin:2px 4px 2px 0;">${esc(p)}</span>`)
+    .join("");
+
+  // Exchange x Year matrix
+  const years = [2020, 2021, 2022, 2023, 2024, 2025, 2026];
+  const exRows = cat.exchange_matrix || [];
+  const maxCell = Math.max(1, ...exRows.flatMap((r) => years.map((y) => (r.years[y]?.l2_files) || 0)));
+  const heatBg = (v) => {
+    if (!v) return "background:#f3f4f6;color:#9ca3af;";
+    const ratio = Math.min(1, Math.log10(v + 1) / Math.log10(maxCell + 1));
+    const alpha = (0.10 + ratio * 0.50).toFixed(2);
+    return `background:rgba(29, 78, 216, ${alpha});color:${ratio > 0.65 ? "#fff" : "#1e3a8a"};`;
+  };
+  $("exchangeMatrixWrap").innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>交易所目录</th>
+          ${years.map((y) => `<th class="num">${y}</th>`).join("")}
+          <th class="num">2020–26 L2总文件</th>
+          <th class="num">TAS总合约</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${exRows.map((r) => `
+          <tr>
+            <td class="mono" style="font-weight:700;">${esc(r.exchange)}</td>
+            ${years.map((y) => {
+              const cell = r.years[y];
+              if (!cell) return `<td class="num muted">—</td>`;
+              return `<td class="num">
+                <div class="heat" style="${heatBg(cell.l2_files)}" title="L2文件:${fmtInt(cell.l2_files)} / L2合约:${fmtInt(cell.l2_rics)} / TAS合约:${fmtInt(cell.tas_rics)}">
+                  ${fmtInt(cell.l2_files)}
+                </div>
+                <div style="font-size:10px;color:#6b7280;">TAS ${fmtInt(cell.tas_rics)}</div>
+              </td>`;
+            }).join("")}
+            <td class="num" style="font-weight:700;">${fmtInt(r.total_l2_files)}</td>
+            <td class="num">${fmtInt(r.total_tas_rics)}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+// ===========================================================================
+// Render Schema Dictionary (Tab 2)
+// ===========================================================================
+function renderSchema() {
+  const q = state.schemaQ.trim().toLowerCase();
+  const ds = state.schemaDs;
+  const badgeMap = {
+    trade: "b-blue",
+    quote: "b-teal",
+    special: "b-purple",
+    kline: "b-amber",
+    l2: "b-green",
+    status: "b-gray",
+  };
+  const filtered = SCHEMA_ROWS.filter((r) => {
+    if (ds !== "all" && r.ds !== ds) return false;
+    if (!q) return true;
+    return `${r.file} ${r.col} ${r.type} ${r.src} ${r.desc}`.toLowerCase().includes(q);
+  });
+  $("schemaTbody").innerHTML = filtered.map((r) => `
+    <tr>
+      <td><span class="badge ${badgeMap[r.ds] || "b-gray"}">${esc(r.file)}</span></td>
+      <td class="mono" style="font-weight:600;">${esc(r.col)}</td>
+      <td class="mono muted">${esc(r.type)}</td>
+      <td class="mono" style="font-size:11.5px;">${esc(r.src)}</td>
+      <td>${esc(r.desc)}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="5" class="muted">无匹配字段</td></tr>`;
+}
+
+document.querySelectorAll("#schemaPills .pill").forEach((p) => {
+  p.addEventListener("click", () => {
+    state.schemaDs = p.dataset.ds;
+    document.querySelectorAll("#schemaPills .pill").forEach((x) => x.classList.toggle("active", x === p));
+    renderSchema();
+  });
+});
+$("schemaSearch").addEventListener("input", (e) => {
+  state.schemaQ = e.target.value;
+  renderSchema();
+});
+$("copyCodeBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText($("pySnippet").innerText).then(() => {
+    $("copyCodeBtn").textContent = "已复制 ✓";
+    setTimeout(() => ($("copyCodeBtn").textContent = "复制代码"), 1500);
+  });
+});
+
+// ===========================================================================
+// Render Gaps Summary & Explorer (Tab 3)
+// ===========================================================================
+function shortCauseLabel(c) {
+  if (c.reason === "out_of_scope_before_2020") return "2010–2019 范围外（战略仅做 K 线）";
+  if (c.cause.includes("only tas")) return "未订购 L2（采购目录仅 tas 层）";
+  if (c.cause.includes("only summarised+tas")) return "未订购 L2（仅 summarised+tas）";
+  if (c.cause.includes("Raw LL2 package lists it with Count 0")) return "Normalized & Raw 均 Count=0";
+  if (c.reason === "report_count_zero") return "Normalized Report Count=0（无 Raw）";
+  if (c.cause.includes("no entry for it")) return "采购目录无记录（仅 TAS）";
+  if (c.reason === "outside_package_window") return "部分缺口：超出包时间窗口";
+  if (c.reason === "in_package_not_delivered") return "包内有数据待核查";
+  return `${c.kind}: ${c.reason}`;
+}
+
+function renderGapsOverview(d) {
+  const gaps = d.l2_gaps || {};
+  const rawCauses = gaps.causes || [];
+  // Aggregate by readable Chinese bucket
+  const buckets = new Map();
+  for (const c of rawCauses) {
+    const lbl = shortCauseLabel(c);
+    const prev = buckets.get(lbl) || { label: lbl, ric_years: 0, kind: c.kind };
+    prev.ric_years += c.ric_years || 0;
+    buckets.set(lbl, prev);
+  }
+  const items = Array.from(buckets.values()).sort((a, b) => b.ric_years - a.ric_years).slice(0, 8);
+  const maxVal = Math.max(1, ...items.map((x) => x.ric_years));
+  const rowH = 29;
+  const svgH = 22 + items.length * rowH;
+  const bars = items.map((it, idx) => {
+    const y = 14 + idx * rowH;
+    const w = Math.max(3, (it.ric_years / maxVal) * 250);
+    const fill = it.kind === "out_of_scope" ? "#94a3b8" : it.kind === "partial" ? "#ea580c" : "#b91c1c";
+    return `
+      <text x="0" y="${y + 13}" font-size="11.2" fill="#374151">${esc(it.label)}</text>
+      <rect x="235" y="${y + 2}" width="${w.toFixed(1)}" height="15" rx="3" fill="${fill}" opacity="0.86"/>
+      <text x="${(242 + w).toFixed(1)}" y="${y + 13}" font-size="11" font-family="monospace" font-weight="600" fill="#111827">${fmtInt(it.ric_years)}</text>
+    `;
+  }).join("");
+  $("gapCausesChart").innerHTML = `
+    <svg viewBox="0 0 560 ${svgH}" width="560" height="${svgH}" xmlns="http://www.w3.org/2000/svg">${bars}</svg>
+  `;
+
+  // COMEX Alias verification summary
+  const aliases = (gaps.aliases || []).filter((a) => a.verdict === "pass");
+  const totalDeliv = aliases.reduce((acc, x) => acc + (x.delivered_days || 0), 0);
+  $("aliasSummaryWrap").innerHTML = `
+    <div style="font-size:12px;font-weight:700;margin-bottom:6px;">COMEX 金属 <code>1*</code> 别名 L2 核验补齐（总计交付 <b>${fmtInt(totalDeliv)}</b> 合约日）</div>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>品种</th><th>别名</th><th>核验状态</th><th class="num">通过 RIC-年</th><th class="num">补齐天数</th></tr></thead>
+      <tbody>
+        ${aliases.map((a) => `
+          <tr>
+            <td class="mono" style="font-weight:700;">${esc(a.product)}</td>
+            <td class="mono">1${esc(a.product)}* → ${esc(a.product)}*</td>
+            <td><span class="badge b-green">${esc(a.verdict)}</span></td>
+            <td class="num">${fmtInt(a.ric_years)}</td>
+            <td class="num" style="font-weight:700;">${fmtInt(a.delivered_days)}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table></div>
+  `;
+}
+
+async function loadGapsTable() {
+  const tab = state.gapsTab;
+  const q = $("gapsQ").value.trim();
+  const yr = $("gapsYear").value;
+  const kind = $("gapsKind").value;
+  const params = new URLSearchParams({ tab, limit: "250" });
+  if (q) params.set("q", q);
+  if (yr) params.set("year", yr);
+  if (kind) params.set("kind", kind);
+  $("gapsResultMeta").textContent = "查询中…";
+  try {
+    const res = await fetchJson(`api/dashboard/lseg-guide/gaps?${params}`);
+    $("gapsResultMeta").textContent = `返回 ${fmtInt(res.count)} 条（上限 ${res.limit}）`;
+    if (tab === "aliases") {
+      $("gapsThead").innerHTML = `<tr><th>年份</th><th>品种</th><th>别名 RIC</th><th>正规 RIC</th><th>判定</th><th class="num">别名天数</th><th class="num">缺口天数</th><th class="num">已补交付</th><th>正/负对照一致率</th></tr>`;
+      $("gapsTbody").innerHTML = res.rows.map((r) => `
+        <tr>
+          <td class="mono">${r.utc_year}</td>
+          <td class="mono" style="font-weight:700;">${esc(r.product)}</td>
+          <td class="mono">${esc(r.alias)}</td>
+          <td class="mono">${esc(r.standard)}</td>
+          <td><span class="badge ${r.verdict === "pass" ? "b-green" : "b-amber"}">${esc(r.verdict)}</span></td>
+          <td class="num">${fmtInt(r.alias_days)}</td>
+          <td class="num">${fmtInt(r.missing_days)}</td>
+          <td class="num" style="font-weight:700;">${fmtInt(r.delivered_days)}</td>
+          <td class="mono" style="font-size:11px;">${esc(r.alias_rates || "—")}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="9" class="muted">无匹配记录</td></tr>`;
+    } else if (tab === "raw") {
+      $("gapsThead").innerHTML = `<tr><th>年份</th><th>品种</th><th>RIC</th><th>来源</th><th>起止日期</th><th class="num">天数</th><th>交付目录</th></tr>`;
+      $("gapsTbody").innerHTML = res.rows.map((r) => `
+        <tr>
+          <td class="mono">${r.utc_year}</td>
+          <td class="mono" style="font-weight:700;">${esc(r.product || "—")}</td>
+          <td class="mono">${esc(r.ric)}</td>
+          <td><span class="badge ${r.source === "raw" ? "b-purple" : "b-amber"}">${esc(r.source)}</span></td>
+          <td class="mono">${esc(r.first_day)} ~ ${esc(r.last_day)}</td>
+          <td class="num">${fmtInt(r.days)}</td>
+          <td class="mono" style="font-size:11px;color:#6b7280;">${esc(r.directory)}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="7" class="muted">无匹配记录</td></tr>`;
+    } else {
+      $("gapsThead").innerHTML = `<tr><th>年份</th><th>交易所</th><th>品种</th><th>RIC / 合约数</th><th class="num">TAS天</th><th class="num">L2天</th><th>类型</th><th>采购层</th><th>归因说明 (cause)</th></tr>`;
+      $("gapsTbody").innerHTML = res.rows.map((r) => `
+        <tr>
+          <td class="mono">${r.utc_year}</td>
+          <td class="mono">${esc(r.exchange || "—")}</td>
+          <td class="mono" style="font-weight:700;">${esc(r.product)}</td>
+          <td class="mono">${esc(r.ric || `(${r.n_rics} RICs)`)}</td>
+          <td class="num">${fmtInt(r.tas_days)}</td>
+          <td class="num">${fmtInt(r.l2_days)}</td>
+          <td><span class="badge ${r.kind === "partial" ? "b-amber" : r.kind === "out_of_scope" ? "b-gray" : "b-red"}">${esc(r.kind)}</span></td>
+          <td class="mono" style="font-size:11px;">${esc(r.purchase_layers || "—")}</td>
+          <td style="font-size:11.8px;">${esc(r.cause)}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="9" class="muted">无匹配记录</td></tr>`;
+    }
+  } catch (e) {
+    $("gapsResultMeta").textContent = `查询失败: ${e.message}`;
+  }
+}
+
+document.querySelectorAll("#gapsTabPills .pill").forEach((p) => {
+  p.addEventListener("click", () => {
+    state.gapsTab = p.dataset.gtab;
+    document.querySelectorAll("#gapsTabPills .pill").forEach((x) => x.classList.toggle("active", x === p));
+    const kindSel = $("gapsKind");
+    if (state.gapsTab === "aliases") {
+      kindSel.innerHTML = `<option value="">全部判定</option><option value="pass">pass</option><option value="fail">fail</option><option value="no_comparable_day">no_comparable_day</option>`;
+    } else if (state.gapsTab === "raw") {
+      kindSel.innerHTML = `<option value="">全部来源</option><option value="raw">raw</option><option value="mixed">mixed</option>`;
+    } else {
+      kindSel.innerHTML = `<option value="">全部类型</option><option value="none">完全无 L2 (none)</option><option value="partial">部分缺口 (partial)</option><option value="out_of_scope">范围外 (&lt;2020)</option>`;
+    }
+    loadGapsTable();
+  });
+});
+$("gapsSearchBtn").addEventListener("click", loadGapsTable);
+$("gapsQ").addEventListener("keydown", (e) => { if (e.key === "Enter") loadGapsTable(); });
+$("gapsYear").addEventListener("change", loadGapsTable);
+$("gapsKind").addEventListener("change", loadGapsTable);
+
+// ===========================================================================
+// Render HFQ Summary & Interactive Curve (Tab 4)
+// ===========================================================================
+function renderHfqSummary(d) {
+  const prods = d.hfq_products || [];
+  const q = ($("hfqProdFilter").value || "").trim().toUpperCase();
+  const filtered = prods.filter((p) => !q || p.product.includes(q) || (p.exchange || "").toUpperCase().includes(q));
+
+  $("hfqChips").innerHTML = filtered.map((p) => `
+    <button class="prod-chip ${p.product === state.hfqProd ? "active" : ""}" data-p="${esc(p.product)}">${esc(p.product)}</button>
+  `).join("");
+  document.querySelectorAll("#hfqChips .prod-chip").forEach((btn) => {
+    btn.addEventListener("click", () => loadHfqProduct(btn.dataset.p));
+  });
+
+  $("hfqSummaryTbody").innerHTML = filtered.map((p) => `
+    <tr class="clickable ${p.product === state.hfqProd ? "selected" : ""}" data-p="${esc(p.product)}">
+      <td class="mono">${esc(p.exchange)}</td>
+      <td class="mono" style="font-weight:700;">${esc(p.product)}</td>
+      <td class="num">${p.volume_multiple != null ? fmtNum(p.volume_multiple, 2) : "—"}</td>
+      <td style="font-size:11.5px;">${esc(p.contract_unit || "—")}</td>
+      <td class="mono" style="font-size:11.5px;">${esc(p.first_day)} ~ ${esc(p.last_day)}</td>
+      <td class="num">${fmtInt(p.active_days)}</td>
+      <td class="num">${fmtInt(p.bridged_rolls)}</td>
+      <td class="num">${p.unbridged_rolls > 0 ? `<span class="badge b-amber">${p.unbridged_rolls}</span>` : `<span class="muted">0</span>`}</td>
+      <td class="mono">${esc(p.latest_ric || p.latest_contract || "—")}</td>
+      <td class="num" style="font-weight:700;color:${p.latest_offset >= 0 ? "var(--green)" : "var(--red)"};">${p.latest_offset >= 0 ? "+" : ""}${fmtNum(p.latest_offset, 4)}</td>
+    </tr>
+  `).join("");
+  document.querySelectorAll("#hfqSummaryTbody tr.clickable").forEach((tr) => {
+    tr.addEventListener("click", () => loadHfqProduct(tr.dataset.p));
+  });
+}
+
+$("hfqProdFilter").addEventListener("input", () => {
+  if (state.overview) renderHfqSummary(state.overview);
+});
+
+async function loadHfqProduct(prod) {
+  state.hfqProd = prod;
+  if (state.overview) renderHfqSummary(state.overview);
+  $("hfqChartMeta").textContent = `加载 ${prod} 中…`;
+  try {
+    let data = state.hfqCache[prod];
+    if (!data) {
+      data = await fetchJson(`api/dashboard/lseg-guide/hfq?product=${encodeURIComponent(prod)}`);
+      state.hfqCache[prod] = data;
+    }
+    renderHfqDetail(data);
+  } catch (e) {
+    $("hfqChartMeta").textContent = `加载失败: ${e.message}`;
+  }
+}
+
+function renderHfqDetail(data) {
+  const s = data.series || [];
+  const evs = data.events || [];
+  const meta = data.meta || {};
+  $("hfqChartMeta").textContent = `${data.product} · ${fmtInt(data.total_days)} 交易日 · ${fmtInt(evs.length)} 事件 · 平仓 ${data.flat_days} 天`;
+  $("hfqEventsTitle").innerHTML = `${esc(data.product)} 换月桥接事件明细（<code>cme_roll.hfq_offsets</code>）`;
+  $("hfqEventsMeta").textContent = `交易所 ${meta.exchange || "—"} · 乘数 ${meta.volume_multiple != null ? fmtNum(meta.volume_multiple, 2) : "—"} (${meta.contract_unit || "—"})`;
+
+  if (!s.length) {
+    $("hfqSvgBox").innerHTML = `<div class="muted">该品种无 HFQ 偏移数据</div>`;
+  } else {
+    const W = 600, H = 245, PL = 62, PR = 18, PT = 18, PB = 30;
+    const iw = W - PL - PR, ih = H - PT - PB;
+    const vals = s.map((r) => r[3]);
+    let minV = Math.min(0, ...vals), maxV = Math.max(0, ...vals);
+    if (maxV - minV < 1e-9) { minV -= 1; maxV += 1; }
+    const pad = (maxV - minV) * 0.08;
+    minV -= pad; maxV += pad;
+    const xOf = (i) => PL + (s.length <= 1 ? 0 : (i / (s.length - 1)) * iw);
+    const yOf = (v) => PT + ih - ((v - minV) / (maxV - minV)) * ih;
+
+    // Build step polyline
+    let dPath = "";
+    for (let i = 0; i < s.length; i++) {
+      const x = xOf(i), y = yOf(s[i][3]);
+      if (i === 0) dPath += `M${x.toFixed(1)},${y.toFixed(1)}`;
+      else dPath += ` H${x.toFixed(1)} V${y.toFixed(1)}`;
+    }
+    const yZero = yOf(0);
+
+    // Y ticks (5)
+    let yTicks = "";
+    for (let k = 0; k <= 4; k++) {
+      const v = minV + (k / 4) * (maxV - minV);
+      const y = yOf(v);
+      yTicks += `
+        <line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-dasharray="2,2"/>
+        <text x="${PL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10" font-family="monospace" fill="#6b7280">${fmtNum(v, 2)}</text>
+      `;
+    }
+    // X ticks (years)
+    let xTicks = "";
+    let lastYr = "";
+    for (let i = 0; i < s.length; i++) {
+      const yr = s[i][0].slice(0, 4);
+      if (yr !== lastYr) {
+        lastYr = yr;
+        const x = xOf(i);
+        xTicks += `
+          <line x1="${x.toFixed(1)}" y1="${PT}" x2="${x.toFixed(1)}" y2="${H - PB}" stroke="#f1f5f9"/>
+          <text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10.5" font-family="monospace" fill="#4b5563">${yr}</text>
+        `;
+      }
+    }
+    // Roll dots
+    const dayToIdx = new Map(s.map((r, i) => [r[0], i]));
+    let dots = "";
+    for (const ev of evs) {
+      if (ev.roll_event === "seed" || ev.gap_delta == null) continue;
+      const idx = dayToIdx.get(ev.trading_day);
+      if (idx == null) continue;
+      const cx = xOf(idx), cy = yOf(ev.cumulative_offset);
+      dots += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.2" fill="#ea580c" stroke="#fff" stroke-width="1"/>`;
+    }
+
+    $("hfqSvgBox").innerHTML = `
+      <svg id="hfqSvg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" style="cursor:crosshair;">
+        ${yTicks}
+        ${xTicks}
+        <line x1="${PL}" y1="${yZero.toFixed(1)}" x2="${W - PR}" y2="${yZero.toFixed(1)}" stroke="#94a3b8" stroke-width="1"/>
+        <path d="${dPath}" fill="none" stroke="#1d4ed8" stroke-width="2"/>
+        ${dots}
+        <line id="hfqCross" x1="0" y1="${PT}" x2="0" y2="${H - PB}" stroke="#18202c" stroke-dasharray="3,2" visibility="hidden"/>
+        <rect id="hfqOverlay" x="${PL}" y="${PT}" width="${iw}" height="${ih}" fill="transparent"/>
+      </svg>
+    `;
+
+    const svg = $("hfqSvg");
+    const overlay = $("hfqOverlay");
+    const cross = $("hfqCross");
+    const tip = $("svgTip");
+    overlay.addEventListener("mousemove", (e) => {
+      const rect = svg.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / rect.width) * W;
+      const ratio = Math.max(0, Math.min(1, (sx - PL) / iw));
+      const idx = Math.round(ratio * (s.length - 1));
+      const pt = s[idx];
+      const cx = xOf(idx);
+      cross.setAttribute("x1", cx.toFixed(1));
+      cross.setAttribute("x2", cx.toFixed(1));
+      cross.setAttribute("visibility", "visible");
+      tip.textContent = `${data.product}  ${pt[0]}\n合约: ${pt[1] || "FLAT"}\n段号: seg ${pt[2]}\n累计偏移: ${pt[3] >= 0 ? "+" : ""}${fmtNum(pt[3], 5)}`;
+      tip.style.left = `${e.clientX + 14}px`;
+      tip.style.top = `${e.clientY - 12}px`;
+      tip.style.display = "block";
+    });
+    overlay.addEventListener("mouseleave", () => {
+      cross.setAttribute("visibility", "hidden");
+      tip.style.display = "none";
+    });
+  }
+
+  $("hfqProdMeta").innerHTML = `乘数来源：<code>${esc(meta.source_reference || "—")}</code>（严格零 Databento）`;
+
+  const evBadge = (ev) => {
+    if (ev === "roll_market") return "b-blue";
+    if (ev === "roll_window") return "b-purple";
+    if (ev === "roll_deadline") return "b-amber";
+    if (ev === "flatten" || ev === "flat") return "b-red";
+    if (ev === "reenter" || ev === "reenter_same") return "b-teal";
+    return "b-green";
+  };
+  $("hfqEventsTbody").innerHTML = evs.slice().reverse().map((e) => `
+    <tr>
+      <td class="mono">${esc(e.trading_day)}</td>
+      <td><span class="badge ${evBadge(e.roll_event)}">${esc(e.roll_event)}</span></td>
+      <td class="mono">${e.from_contract ? `${esc(e.from_contract)} → ` : ""}${esc(e.to_contract || "FLAT")}</td>
+      <td class="mono">${esc(e.ric || "—")}</td>
+      <td class="num">${e.segment_id}</td>
+      <td class="mono">${esc(e.ref_day || "—")}</td>
+      <td class="num">${e.ref_price_old != null ? fmtNum(e.ref_price_old, 5) : "—"}</td>
+      <td class="num">${e.ref_price_new != null ? fmtNum(e.ref_price_new, 5) : "—"}</td>
+      <td class="num" style="color:${(e.gap_delta || 0) >= 0 ? "var(--green)" : "var(--red)"};">${e.gap_delta != null ? `${e.gap_delta >= 0 ? "+" : ""}${fmtNum(e.gap_delta, 5)}` : "—"}</td>
+      <td class="num" style="font-weight:700;">${e.cumulative_offset >= 0 ? "+" : ""}${fmtNum(e.cumulative_offset, 5)}</td>
+      <td class="mono" style="font-size:11px;">${esc(e.ref_source || "—")}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="11" class="muted">无事件记录</td></tr>`;
+}
+
+// ===========================================================================
+// Init
+// ===========================================================================
+async function init() {
+  renderSchema();
+  try {
+    const ov = await fetchJson("api/dashboard/lseg-guide/overview");
+    state.overview = ov;
+    $("loadBanner").textContent = `数据实时加载自只读 SQLite 索引与 PostgreSQL 元数据 · 刷新于 ${ov.generated_at}`;
+    renderOverview(ov);
+    renderGapsOverview(ov);
+    renderHfqSummary(ov);
+  } catch (e) {
+    $("loadBanner").textContent = `加载失败: ${e.message}`;
+  }
+}
+init();
+</script>
+</body>
+</html>

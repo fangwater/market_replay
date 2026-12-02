@@ -17,6 +17,7 @@
 pub mod catalog;
 pub mod config;
 mod drill;
+pub mod lseg_guide;
 pub mod names;
 pub mod progress;
 pub mod roll_rules;
@@ -41,6 +42,7 @@ pub use config::Config;
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const ROLL_RULES_HTML: &str = include_str!("assets/roll_rules.html");
+const LSEG_GUIDE_HTML: &str = include_str!("assets/lseg_guide.html");
 
 #[derive(Clone, Serialize)]
 pub struct Section {
@@ -195,6 +197,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/", get(index_page))
         .route("/index.html", get(index_page))
         .route("/roll-rules", get(roll_rules_page))
+        .route("/lseg-data", get(lseg_guide_page))
         .route("/api/dashboard/healthz", get(|| async { "ok" }))
         .route("/api/dashboard/progress", get(progress_api))
         .route("/api/dashboard/search", get(search_api))
@@ -216,6 +219,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/dashboard/roll-rules/history",
             get(roll_rules_history_api),
         )
+        .route(
+            "/api/dashboard/lseg-guide/overview",
+            get(lseg_guide_overview_api),
+        )
+        .route("/api/dashboard/lseg-guide/gaps", get(lseg_guide_gaps_api))
+        .route("/api/dashboard/lseg-guide/hfq", get(lseg_guide_hfq_api))
         .with_state(state)
 }
 
@@ -239,6 +248,67 @@ async fn roll_rules_page() -> Response {
         ROLL_RULES_HTML,
     )
         .into_response()
+}
+
+async fn lseg_guide_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        LSEG_GUIDE_HTML,
+    )
+        .into_response()
+}
+
+async fn lseg_guide_overview_api(State(st): State<Arc<AppState>>) -> Response {
+    match lseg_guide::overview(&st).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LsegGapsQ {
+    tab: Option<String>,
+    q: Option<String>,
+    year: Option<i64>,
+    kind: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn lseg_guide_gaps_api(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<LsegGapsQ>,
+) -> Response {
+    match lseg_guide::gaps_query(
+        &st,
+        q.tab.as_deref().unwrap_or("unfillable"),
+        q.q.as_deref(),
+        q.year,
+        q.kind.as_deref(),
+        q.limit.unwrap_or(200),
+    )
+    .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LsegHfqQ {
+    product: String,
+}
+
+async fn lseg_guide_hfq_api(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<LsegHfqQ>,
+) -> Response {
+    match lseg_guide::hfq_product(&st, &q.product).await {
+        Ok(v) => Json(v).into_response(),
+        Err((c, e)) => err(c, &e),
+    }
 }
 
 async fn roll_rules_overview_api(State(st): State<Arc<AppState>>) -> Response {
