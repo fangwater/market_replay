@@ -273,6 +273,8 @@ function jobDataUpTo(name) {
     case "ibkr-delivery-daily": { const dv = d(sec("ib")).delivery; return dv && (dv.source_date_utc || dv.updated_at_utc) ? localTime(dv.source_date_utc || dv.updated_at_utc) : "–"; }
     case "cn-reference-daily": return esc(d(sec("reference")).as_of || "–");
     case "size-thresholds-monthly": return esc(d(sec("size_thresholds")).latest_month || "–");
+    case "cn-warrants-daily": { const f = (d(sec("fundamentals")).sources || {}).eastmoney_warrant; return esc((f && f.latest_obs_date) || "–"); }
+    case "global-fundamentals-daily": { const srcs = d(sec("fundamentals")).sources || {}; const ds = ["westmetall_lme", "fred", "eia_petroleum", "usda_psd"].map((k) => srcs[k] && srcs[k].latest_obs_date).filter(Boolean).sort(); return esc(ds.length ? ds[ds.length - 1] : (d(sec("fundamentals")).latest_obs_date || "–")); }
     default: return "–";
   }
 }

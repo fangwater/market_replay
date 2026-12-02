@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// Root output directory: `<out_root>/{exchange}/{PRODUCT}/{YYYYMMDD}.parquet`
     pub out_root: PathBuf,
-    /// Historical zip HTTP root (ends with `/`), e.g. `.../future_opt_pricemin/`
+    /// Historical commodity option zip HTTP root (ends with `/`), e.g. `.../future_opt_pricemin/`
     pub hist_base_url: String,
+    /// Optional historical stock-index option zip HTTP root (ends with `/`), e.g. `.../idx_opt_pricemin/`
+    #[serde(default)]
+    pub idx_hist_base_url: Option<String>,
     /// Daily MDL HTTP root (ends with `/`), e.g. `http://10.61.20.11/users/el01/public/tonglian/data/`
     pub daily_base_url: String,
     /// Hard layer cutoff: `TradDay <= cutoff_day` uses historical zip; `> cutoff_day` uses daily MDL.

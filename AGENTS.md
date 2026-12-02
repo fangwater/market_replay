@@ -36,25 +36,26 @@
 
 字段级定义以 `/home/fanghaizhou/preprocess/data_format/cn_source_msg_map.md` 和各交易所页面为准。
 
-## 国内商品期权 1 分钟源数据（2026-11-26 实测）
+## 国内商品与股指期权 1 分钟源数据（2026-12-01 更新）
 
-后续规划在本仓库支持国内商品期权（`XDCE`、`XGFE`、`XSGE`、`XSIE`、`XZCE` 五家商品交易所）的数据清洗。两层源数据都来自公司内网通联 HTTP 归档（未挂 NFS，访问时绕开本地代理，`--noproxy '*'`）：
+本仓库清洗国内六家交易所——五家商品交易所（`XDCE`、`XGFE`、`XSGE`、`XSIE`、`XZCE`）与中金所股指期权（`CCFX`：`IO`/`MO`/`HO`）——的 1 分钟期权底表。两层源数据都来自公司内网通联 HTTP 归档（未挂 NFS，访问时绕开本地代理，`--noproxy '*'`）：
 
 | 层 | 获取路径 | DataMart UID | 覆盖 | 是否更新 |
 | --- | --- | --- | --- | --- |
-| 历史日包 | `http://10.61.20.12/public/data/massive/future-data/tonglian-opt-etf-2009-2025/future_opt_pricemin/future_opt_priceminYYYYMM/future_opt_priceminYYYYMMDD.zip` | `option-tonglian-min-2009-2025` | `2017-03-31` 至 `2026-08-03`（`202608` 仅含 `20260803` 一天） | **不更新**，已冻结 |
-| 每日 MDL 落盘 | `http://10.61.20.11/users/el01/public/tonglian/data/YYYYMMDD/mdl_13_<id>_0.csv` | `tonglian-idc-pj-deploy` | `2026-07-01` 起（实测已到 `2026-11-26`） | **每日更新** |
+| 历史日包（商品） | `http://10.61.20.12/public/data/massive/future-data/tonglian-opt-etf-2009-2025/future_opt_pricemin/future_opt_priceminYYYYMM/future_opt_priceminYYYYMMDD.zip` | `option-tonglian-min-2009-2025` | `2017-03-31` 至 `2026-08-03`（`202608` 仅含 `20260803` 一天） | **不更新**，已冻结 |
+| 历史日包（股指） | `http://10.61.20.12/public/data/massive/future-data/tonglian-opt-etf-2009-2025/idx_opt_pricemin/idx_opt_priceminYYYYMM/idx_opt_priceminYYYYMMDD.zip` | `option-tonglian-min-2009-2025` | `2019-12-23` 至 `2026-08-03`（`202608` 仅含 `20260803` 一天） | **不更新**，已冻结 |
+| 每日 MDL 落盘 | `http://10.61.20.11/users/el01/public/tonglian/data/YYYYMMDD/mdl_13_<id>_0.csv` | `tonglian-idc-pj-deploy` | `2026-07-01` 起（实测已到 `2026-12-01`） | **每日更新** |
 
-- **重叠窗口与切层（2026-11-27 已落地）：** 硬切层 `cutoff_day = 2026-07-31`（`<= 2026-07-31` 仅读历史日包，`>= 2026-08-01` 仅读每日 MDL）。重叠日 `2026-08-03` 全 5 所对账显示 `xdce`/`xgfe`/`xsge`/`xsie` 共 671 万行键 100% 一致且 OHLCVA 0 差异，`xzce` 历史日包在 `15:00` 存在负成交额异常而每日 MDL 正常。
+- **重叠窗口与切层（2026-11-27 落地商品，2026-12-01 扩展中金所股指）：** 硬切层 `cutoff_day = 2026-07-31`（`<= 2026-07-31` 仅读历史日包，`>= 2026-08-01` 仅读每日 MDL）。重叠日 `2026-08-03` 全 6 所对账显示 `xdce`/`xgfe`/`xsge`/`xsie` 共 671 万行键 100% 一致且 OHLCVA 0 差异，`ccfx` `09:31..=14:57` 全 0 差异（`HO`/`MO` `14:58–14:59` 集合竞价占位行及 `15:00` 收盘撮合价/持仓存在源差异），`xzce` 历史日包在 `15:00` 存在负成交额异常而每日 MDL 正常。
 - **清洗二进制与产物（`crates/cn/cn_options_1min`，bin `cn-options-1min`，配置 `config/cn_options_1min.toml`，文档 [docs/cn_options_1min.md](docs/cn_options_1min.md)）：**
   - 输出目录：`/mnt/hdd-raid5-72t/liang_torch/cn_futures_option_data/baseline_data_1min/{exchange}/{PRODUCT}/{TradDay:%Y%m%d}.parquet`（ZSTD、单 Row Group、按 `(contract_id, ts)` 严格升序去重保留最后一条）。
-  - 严格 **9 列**（零衍生列）：`contract_id, ts, open, high, low, close, volume, amount, open_interest`；`ts` 为通联右端点 `- 60s`（对齐期货 `baseline_data_1min` 左端点）；剔除 `09:00`/`21:00` 集合竞价分钟，保留连续段内 `volume=0` 行；统一 `XSIE` 历史日包品种前缀为小写以对齐每日 MDL。
-  - 状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。2026-11-27 已完成全量回补：`2017-03-31`–`2026-11-26` 共 2,345 个交易日、69 品种、61,461 文件、79.17 亿行、7.1 GB。待提交并通过 `scripts/deploy-release.sh` 部署后，再将 `cn-options-1min-daily` 写入 `config/market_replay_server.toml`。
-- **历史日包格式：** 每个 `.zip` 内含单个 UTF-8 TSV `future_opt_priceminYYYYMMDD.txt`，按 `CLEARINGDAY`（交易日）打包，列为 `CLEARINGDAY, TDATE, CONTRACTID, MARKET, Offset, bartime, closeprice, openprice, highprice, lowprice, volume, value, vwap, OPENINTS`（注意 `closeprice` 在 `openprice` 前面）。
-- **每日 MDL 文件与交易所对应（仅商品期权 1 分钟）：**
+  - 严格 **9 列**（零衍生列）：`contract_id, ts, open, high, low, close, volume, amount, open_interest`；`ts` 为通联右端点 `- 60s`（对齐期货 `baseline_data_1min` 左端点）；商品剔除 `09:00`/`21:00` 集合竞价分钟，中金所股指保留 `09:31..=11:30`、`13:01..=15:00`（剔除 `09:30` 集合竞价分钟，与期货 `ccfx/IF` 240 根 bar 完全对齐），保留连续段内 `volume=0` 行；统一 `XSIE` 历史日包品种前缀为小写以对齐每日 MDL。
+  - 状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。2026-12-01 已完成全 6 所回补与增量追平：`2017-03-31`–`2026-11-30` 共 2,347 个交易日、73 品种（含 `ccfx` `HO`/`IO`/`MO` 1,681 天、3,693 文件、2.10 亿行）、65,293 文件、81.44 亿行、7.8 GB。待提交并通过 `scripts/deploy-release.sh` 部署后，再将 `cn-options-1min-daily` 写入 `config/market_replay_server.toml`。
+- **历史日包格式：** 商品 `.zip` 内含 `future_opt_priceminYYYYMMDD.txt`（14 列，`CLEARINGDAY, TDATE, CONTRACTID, MARKET, Offset, bartime, closeprice, openprice, highprice, lowprice, volume, value, vwap, OPENINTS`）；股指 `.zip` 内含 `idx_opt_priceminYYYYMMDD.txt`（12 列，`tdate, instrumentid, market, bartime, openprice, highprice, lowprice, closeprice, totalvolume, totalvalue, openinterest, vwap`）。
+- **每日 MDL 文件与交易所对应（商品与股指期权 1 分钟）：**
   - `mdl_13_40_0.csv`（郑商所 `XZCE`）、`mdl_13_42_0.csv`（大商所 `XDCE`）、`mdl_13_61_0.csv`（上期所 `XSGE`）：纯 1 分钟线，13 列（无 `Unit` 列）；对应的 `_41`、`_43`、`_62` 是 3/5/15 分钟等多周期文件，1 分钟清洗不读。
-  - `mdl_13_94_0.csv`（能源中心 `XSIE`）、`mdl_13_100_0.csv`（广期所 `XGFE`）：14 列（含 `Unit` 列），1 分钟与多周期混在同一文件，**必须过滤 `Unit == 1`**。
-  - `mdl_13_8_0`（上交所 ETF）、`mdl_13_79_0`（深交所 ETF）、`mdl_13_78_0`（中金所股指）不属于商品期权。
+  - `mdl_13_78_0.csv`（中金所股指 `CCFX`，无夜盘）、`mdl_13_94_0.csv`（能源中心 `XSIE`）、`mdl_13_100_0.csv`（广期所 `XGFE`）：14 列（含 `Unit` 列），1 分钟与多周期混在同一文件，**必须过滤 `Unit == 1`**。
+  - `mdl_13_8_0`（上交所 ETF）、`mdl_13_79_0`（深交所 ETF）不在本清洗范围内。
   - **目录日期不是 `TradDay`：** 周六目录（如 `20261121`）包含周五夜盘过零点的 `mdl_13_61_0.csv` 和 `mdl_13_94_0.csv`，归属必须按行内 `TradDay` 与 `ActionDay`/`BarTime` 处理，与期货 `tonglian_msg` 同理。
 - **MySQL 实时表（备查）：** DataMart `options-1minute-data` 对应 `172.16.30.20:3307` `quotes.options_minute`（标注“实时更新”，未提供起始日期与保留策略，且页面对 OpenPrice/ClosePrice 的文字描述反了；清洗历史与盘后增量以上面两份 HTTP 归档为准）。
 
@@ -294,3 +295,16 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
   - 已入库：2020-01 起的全部历史包和 2026-06-01 起的日包，发布时间到 2026-11-23，共 2,668 万条观测，0 条 reject。2020 年以前的包没有入库。
   - `lseg-daily` 配置有 `[open_interest]` 段时，每天增量入库。这个配置段要等新二进制部署之后才能加，因为旧二进制的配置解析带 `deny_unknown_fields`，遇到它会报错。
   - 详见 [docs/lseg/open_interest.md](docs/lseg/open_interest.md)。
+
+## 数据目录、表与口径命名规范（2026-12-01，用户硬性要求）
+
+- **严禁使用 `v1` / `v2` / `v3` / `vxxx` 等版本号后缀**命名任何正式数据目录、数据库表、口径标识、配置或产物路径（例如不得创建 `baseline_data_1min_v2`、`baseline_data_1min_hfq_v2`，也不得在口径名或 JSON 字段中附加 `_v1` / `_v2` 后缀，如大小单唯一口径直接用 `prev_calendar_month_dominant_by_day`）。
+- CME 期货底表统一使用唯一规范目录名：`/mnt/hdd-raid5-72t/liang_torch/lseg_data/baseline_data_{1min,5min,15min,1h,1day}` 与 `baseline_data_{1min,5min,15min,1h,1day}_hfq`。
+- 全量重建时若需先核验再切换，临时构建目录一律放独立中转目录（如 `_staging/`），核验通过后直接原子切换到唯一规范目录名并清理中转目录，不得在正式路径下留下任何 `v2` / `vxxx` 命名。
+- **CME 53 品种底表唯一口径（2026-12-01 确认）：**
+  - **零 Databento 依赖**：合约乘数全部来自 LSEG `hrd.csv`（`Tick Value / Tick Size`）+ 真实 `trade.parquet` + CME Group 官网规格，已写入 `public.cme_research_product_multipliers`（53/53 核验完毕）。
+  - **唯一官方换月规则**：三层叠加规则（常态 `Score > 1.10` + 交易所/IBKR 硬期限 + 到期前 3 交易日软窗口 `Top2Geo >= 0.50` 且 `v2 >= 0.20` + `ExitDay` 平仓兜底），已移除旧 `market_v2` 轨与空头切换器。
+  - **100% 读取已交付 NFS Parquet**：从 `/mnt/nfs/30.100_cta_data/lseg/` 读取 `kline.parquet`、`trade.parquet`（叠加 `correction_policy_version=1` 净额修订）、`special.parquet`（`KIND_CME_SPECIAL = 2` 实导不填 0）与 `l2_250ms.parquet`。
+  - **大小单分桶唯一口径（口径 B）**：上自然月主力合约按日合并可打印成交额的线性 P50/P90，月度阈值 JSON 持久化至 `/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/size_thresholds/dominant_by_day/<YYYYMM>/<PRODUCT>.json`。
+  - **HFQ 复权**：`cme-roll-hfq-offsets` 直接读取自有 `baseline_data_1min` Parquet 换月前最近共同交易日收盘价计算严格因果前向累加 `offset_e9`/`segment_id`（`cme_roll.hfq_offsets`）；不做 `ylabel` 与因子表。
+

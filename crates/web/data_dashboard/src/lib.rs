@@ -146,7 +146,7 @@ impl AppState {
 }
 
 /// Background refresh schedule (seconds).
-const SCHEDULE: [(&str, u64); 10] = [
+const SCHEDULE: [(&str, u64); 11] = [
     ("dominant", 60),
     ("baseline", 600),
     ("catalog", 60),
@@ -157,6 +157,7 @@ const SCHEDULE: [(&str, u64); 10] = [
     ("reference", 300),
     ("rolls", 60),
     ("size_thresholds", 600),
+    ("fundamentals", 120),
 ];
 
 /// Starts the single refresher task. Must be called inside a tokio runtime.

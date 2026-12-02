@@ -2,13 +2,14 @@ use anyhow::{ensure, Context, Result};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use cn_options_1min::config::Config;
+use cn_options_1min::parse::Exchange;
 use cn_options_1min::pipeline::{backfill_daily, backfill_hist, run_daily, verify_overlap};
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
     name = "cn-options-1min",
-    about = "Clean domestic commodity option 1-min data into baseline_data_1min parquet layout"
+    about = "Clean domestic commodity & stock-index option 1-min data into baseline_data_1min parquet layout"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,6 +30,10 @@ enum Command {
         workers: Option<usize>,
         #[arg(long)]
         overwrite: bool,
+        /// Optional single-exchange filter (e.g. ccfx, xdce, xgfe, xsge, xsie, xzce).
+        /// Does not modify state_file when set.
+        #[arg(long)]
+        exchange: Option<String>,
     },
     /// Backfill daily MDL days (TradDay > cutoff_day)
     BackfillDaily {
@@ -42,6 +47,10 @@ enum Command {
         workers: Option<usize>,
         #[arg(long)]
         overwrite: bool,
+        /// Optional single-exchange filter (e.g. ccfx, xdce, xgfe, xsge, xsie, xzce).
+        /// Does not modify state_file when set.
+        #[arg(long)]
+        exchange: Option<String>,
     },
     /// Incremental daily job (for market-replay-server schedule)
     Run {
@@ -67,6 +76,15 @@ fn parse_opt_date(raw: Option<String>) -> Result<Option<NaiveDate>> {
     .transpose()
 }
 
+fn parse_opt_exchange(raw: Option<String>) -> Result<Option<Exchange>> {
+    raw.map(|s| {
+        Exchange::from_hist_market(&s).with_context(|| {
+            format!("invalid --exchange {s:?}, expected one of ccfx/xdce/xgfe/xsge/xsie/xzce")
+        })
+    })
+    .transpose()
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -76,6 +94,7 @@ fn main() -> Result<()> {
             end,
             workers,
             overwrite,
+            exchange,
         } => {
             let cfg = Config::load(&config)?;
             let w = workers.unwrap_or(cfg.default_workers);
@@ -86,6 +105,7 @@ fn main() -> Result<()> {
                 parse_opt_date(end)?,
                 w,
                 overwrite,
+                parse_opt_exchange(exchange)?,
             )
         }
         Command::BackfillDaily {
@@ -94,6 +114,7 @@ fn main() -> Result<()> {
             end,
             workers,
             overwrite,
+            exchange,
         } => {
             let cfg = Config::load(&config)?;
             let w = workers.unwrap_or(cfg.default_workers);
@@ -104,6 +125,7 @@ fn main() -> Result<()> {
                 parse_opt_date(end)?,
                 w,
                 overwrite,
+                parse_opt_exchange(exchange)?,
             )?;
             Ok(())
         }

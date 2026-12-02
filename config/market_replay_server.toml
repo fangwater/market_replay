@@ -165,3 +165,27 @@ args = [
 ]
 schedule = { tz = "Asia/Shanghai", at = ["00:30"] }
 timeout_minutes = 10
+
+[[job]]
+name = "cn-warrants-daily"
+description = "国内五大商品交易所日度注册仓单（东财 RPT_FUTU_STOCKDATA，直连 no_proxy）-> PostgreSQL commodity_fundamentals（失败发钉钉）"
+cwd = "/home/fanghaizhou/market_replay"
+command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/commodity-fundamentals-sync"
+args = [
+  "--sources", "eastmoney",
+  "--state-dir", "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/fundamentals_runtime",
+]
+schedule = { tz = "Asia/Shanghai", at = ["17:30"] }
+timeout_minutes = 15
+
+[[job]]
+name = "global-fundamentals-daily"
+description = "海外商品客观基本面：Westmetall LME 六金属、FRED 宏观、EIA 石油周报、USDA PSD -> PostgreSQL commodity_fundamentals（失败发钉钉）"
+cwd = "/home/fanghaizhou/market_replay"
+command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/commodity-fundamentals-sync"
+args = [
+  "--sources", "westmetall,fred,eia,usda",
+  "--state-dir", "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/fundamentals_runtime",
+]
+schedule = { tz = "Asia/Shanghai", at = ["07:30"] }
+timeout_minutes = 30

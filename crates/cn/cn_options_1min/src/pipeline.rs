@@ -77,17 +77,23 @@ fn extract_hrefs(html: &str) -> Vec<String> {
     out
 }
 
-/// Discover all historical `(TradDay, full_zip_url)` pairs sorted chronologically.
-pub fn list_hist_zips(client: &Client, hist_base_url: &str) -> Result<Vec<(NaiveDate, String)>> {
+/// Discover all historical `(TradDay, full_zip_url)` pairs for a given archive prefix
+/// (`future_opt_pricemin` or `idx_opt_pricemin`), sorted chronologically.
+pub fn list_hist_zips(
+    client: &Client,
+    hist_base_url: &str,
+    prefix: &str,
+) -> Result<Vec<(NaiveDate, String)>> {
     let base = hist_base_url.trim_end_matches('/');
     let root_html = fetch_text_retry(client, &format!("{base}/"))?;
+    let plen = prefix.len();
     let mut month_dirs: Vec<String> = extract_hrefs(&root_html)
         .into_iter()
         .filter(|h| {
-            h.starts_with("future_opt_pricemin")
+            h.starts_with(prefix)
                 && h.ends_with('/')
-                && h.len() == "future_opt_priceminYYYYMM/".len()
-                && h[19..25].bytes().all(|b| b.is_ascii_digit())
+                && h.len() == plen + 6 + 1
+                && h[plen..plen + 6].bytes().all(|b| b.is_ascii_digit())
         })
         .collect();
     month_dirs.sort();
@@ -98,11 +104,8 @@ pub fn list_hist_zips(client: &Client, hist_base_url: &str) -> Result<Vec<(Naive
         let m_url = format!("{base}/{mdir}");
         let m_html = fetch_text_retry(client, &m_url)?;
         for href in extract_hrefs(&m_html) {
-            if href.starts_with("future_opt_pricemin")
-                && href.ends_with(".zip")
-                && href.len() == "future_opt_priceminYYYYMMDD.zip".len()
-            {
-                let dstr = &href[19..27];
+            if href.starts_with(prefix) && href.ends_with(".zip") && href.len() == plen + 8 + 4 {
+                let dstr = &href[plen..plen + 8];
                 if let Ok(day) = NaiveDate::parse_from_str(dstr, "%Y%m%d") {
                     all.push((day, format!("{m_url}{href}")));
                 }
@@ -141,40 +144,49 @@ fn is_trading_day_dir(client: &Client, daily_base_url: &str, cal_day: NaiveDate)
     let url = format!("{base}/{}/", cal_day.format("%Y%m%d"));
     let html = fetch_text_retry(client, &url)?;
     // Saturday directories only contain mdl_13_61_0 / mdl_13_94_0 (Friday post-midnight night session);
-    // every real trading day has mdl_13_40_0 (XZCE), mdl_13_42_0 (XDCE), or mdl_13_100_0 (XGFE).
+    // every real trading day has day-session channels (XZCE/XDCE/XGFE/CCFX).
     Ok(html.contains("mdl_13_40_0.csv")
         || html.contains("mdl_13_42_0.csv")
-        || html.contains("mdl_13_100_0.csv"))
+        || html.contains("mdl_13_100_0.csv")
+        || html.contains("mdl_13_78_0.csv"))
 }
 
-/// Load one historical day into partitioned bars (in memory).
-pub fn load_hist_day(client: &Client, day: NaiveDate, url: &str) -> Result<PartitionedBars> {
-    let zip_bytes = fetch_bytes_retry(client, url)?;
-    let mut archive =
-        ZipArchive::new(Cursor::new(zip_bytes)).with_context(|| format!("open zip {url}"))?;
-    if archive.is_empty() {
-        bail!("empty zip archive {url}");
-    }
+/// Load one or more historical zip URLs for the same `TradDay` into partitioned bars (in memory).
+pub fn load_hist_day(
+    client: &Client,
+    day: NaiveDate,
+    urls: &[String],
+    only_exchange: Option<Exchange>,
+) -> Result<PartitionedBars> {
     let mut out = PartitionedBars::new();
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
-        if entry.is_dir() {
-            continue;
+    for url in urls {
+        let zip_bytes = fetch_bytes_retry(client, url)?;
+        let mut archive =
+            ZipArchive::new(Cursor::new(zip_bytes)).with_context(|| format!("open zip {url}"))?;
+        if archive.is_empty() {
+            bail!("empty zip archive {url}");
         }
-        let reader = BufReader::with_capacity(256 * 1024, entry);
-        parse_hist_tsv(reader, day, &mut out)?;
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let reader = BufReader::with_capacity(256 * 1024, entry);
+            parse_hist_tsv(reader, day, only_exchange, &mut out)?;
+        }
     }
     Ok(out)
 }
 
 /// Load one daily MDL `TradDay` by streaming its preceding calendar dirs (up to 2 existing dirs
 /// strictly before `trad_day`, covering previous evening + Saturday post-midnight night session)
-/// plus `trad_day` itself.
+/// plus `trad_day` itself. Channels without a night session (e.g. `CCFX`) only read `trad_day`.
 pub fn load_daily_trad_day(
     client: &Client,
     daily_base_url: &str,
     all_cal_dirs: &[NaiveDate],
     trad_day: NaiveDate,
+    only_exchange: Option<Exchange>,
 ) -> Result<PartitionedBars> {
     let base = daily_base_url.trim_end_matches('/');
     // Pick up to 2 existing calendar directories strictly before trad_day, plus trad_day itself.
@@ -196,6 +208,14 @@ pub fn load_daily_trad_day(
     for cal_day in src_dirs {
         let dir_str = cal_day.format("%Y%m%d");
         for ch in MDL_CHANNELS {
+            if let Some(target_ex) = only_exchange {
+                if ch.exchange != target_ex {
+                    continue;
+                }
+            }
+            if !ch.has_night_session && cal_day != trad_day {
+                continue;
+            }
             let url = format!("{base}/{dir_str}/{}", ch.filename);
             let mut last_err = None;
             let mut handled = false;
@@ -264,7 +284,7 @@ fn publish_day(
     }
 
     if files == 0 {
-        bail!("no commodity option rows produced for TradDay {day} ({source_tag})");
+        bail!("no option rows produced for TradDay {day} ({source_tag})");
     }
 
     Ok(DaySummary {
@@ -282,6 +302,7 @@ pub fn backfill_hist(
     end: Option<NaiveDate>,
     workers: usize,
     overwrite: bool,
+    only_exchange: Option<Exchange>,
 ) -> Result<()> {
     let cutoff = cfg.cutoff_date()?;
     let eff_end = match end {
@@ -289,12 +310,29 @@ pub fn backfill_hist(
         None => cutoff,
     };
     let client = build_http_client()?;
-    let all_zips = list_hist_zips(&client, &cfg.hist_base_url)?;
-    let state = Arc::new(Mutex::new(State::load(&cfg.state_file)?));
+    let mut by_day: BTreeMap<NaiveDate, Vec<String>> = BTreeMap::new();
 
-    let todo: Vec<(NaiveDate, String)> = {
+    if only_exchange != Some(Exchange::Ccfx) {
+        for (d, u) in list_hist_zips(&client, &cfg.hist_base_url, "future_opt_pricemin")? {
+            by_day.entry(d).or_default().push(u);
+        }
+    }
+    if only_exchange.is_none() || only_exchange == Some(Exchange::Ccfx) {
+        if let Some(idx_base) = cfg.idx_hist_base_url.as_deref() {
+            for (d, u) in list_hist_zips(&client, idx_base, "idx_opt_pricemin")? {
+                by_day.entry(d).or_default().push(u);
+            }
+        } else if only_exchange == Some(Exchange::Ccfx) {
+            bail!("idx_hist_base_url is not configured in config");
+        }
+    }
+
+    let state = Arc::new(Mutex::new(State::load(&cfg.state_file)?));
+    let update_state = only_exchange.is_none();
+
+    let todo: Vec<(NaiveDate, Vec<String>)> = {
         let st = state.lock().unwrap();
-        all_zips
+        by_day
             .into_iter()
             .filter(|(d, _)| {
                 if let Some(s) = start {
@@ -305,15 +343,15 @@ pub fn backfill_hist(
                 if *d > eff_end {
                     return false;
                 }
-                overwrite || !st.is_done(*d)
+                !update_state || overwrite || !st.is_done(*d)
             })
             .collect()
     };
 
     let total = todo.len();
     eprintln!(
-        "[backfill-hist] {} days to process (cutoff={}, workers={})",
-        total, cutoff, workers
+        "[backfill-hist] {} days to process (cutoff={}, workers={}, only_exchange={:?})",
+        total, cutoff, workers, only_exchange
     );
     if total == 0 {
         return Ok(());
@@ -325,12 +363,12 @@ pub fn backfill_hist(
     let done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     pool.install(|| -> Result<()> {
-        todo.par_iter().try_for_each(|(day, url)| -> Result<()> {
+        todo.par_iter().try_for_each(|(day, urls)| -> Result<()> {
             let c = build_http_client()?;
-            let bars = load_hist_day(&c, *day, url)?;
+            let bars = load_hist_day(&c, *day, urls, only_exchange)?;
             let summary = publish_day(&cfg.out_root, *day, "hist_zip", bars)?;
             let idx = done_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            {
+            if update_state {
                 let mut st = state.lock().unwrap();
                 st.mark_done(*day, summary.clone());
                 if idx.is_multiple_of(20) || idx == total {
@@ -347,7 +385,9 @@ pub fn backfill_hist(
         })
     })?;
 
-    state.lock().unwrap().save(&cfg.state_file)?;
+    if update_state {
+        state.lock().unwrap().save(&cfg.state_file)?;
+    }
     eprintln!("[backfill-hist] completed {} days.", total);
     Ok(())
 }
@@ -371,6 +411,7 @@ pub fn backfill_daily(
     end: Option<NaiveDate>,
     workers: usize,
     overwrite: bool,
+    only_exchange: Option<Exchange>,
 ) -> Result<Vec<(NaiveDate, DaySummary)>> {
     let cutoff = cfg.cutoff_date()?;
     let ready_max = max_ready_trad_day(&cfg.ready_after)?;
@@ -381,6 +422,7 @@ pub fn backfill_daily(
     let client = build_http_client()?;
     let all_cal_dirs = list_daily_dirs(&client, &cfg.daily_base_url)?;
     let state = Arc::new(Mutex::new(State::load(&cfg.state_file)?));
+    let update_state = only_exchange.is_none();
 
     // Candidate TradDays strictly after cutoff and <= eff_end
     let candidates: Vec<NaiveDate> = {
@@ -397,7 +439,7 @@ pub fn backfill_daily(
                         return false;
                     }
                 }
-                overwrite || !st.is_done(*d)
+                !update_state || overwrite || !st.is_done(*d)
             })
             .collect()
     };
@@ -412,8 +454,8 @@ pub fn backfill_daily(
 
     let total = trad_days.len();
     eprintln!(
-        "[backfill-daily] {} trading days to process (cutoff={}, ready_max={}, workers={})",
-        total, cutoff, ready_max, workers
+        "[backfill-daily] {} trading days to process (cutoff={}, ready_max={}, workers={}, only_exchange={:?})",
+        total, cutoff, ready_max, workers, only_exchange
     );
     if total == 0 {
         return Ok(Vec::new());
@@ -428,10 +470,11 @@ pub fn backfill_daily(
     pool.install(|| -> Result<()> {
         trad_days.par_iter().try_for_each(|day| -> Result<()> {
             let c = build_http_client()?;
-            let bars = load_daily_trad_day(&c, &cfg.daily_base_url, &all_cal_dirs, *day)?;
+            let bars =
+                load_daily_trad_day(&c, &cfg.daily_base_url, &all_cal_dirs, *day, only_exchange)?;
             let summary = publish_day(&cfg.out_root, *day, "daily_mdl", bars)?;
             let idx = done_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            {
+            if update_state {
                 let mut st = state.lock().unwrap();
                 st.mark_done(*day, summary.clone());
                 st.save(&cfg.state_file)?;
@@ -452,7 +495,7 @@ pub fn backfill_daily(
 
 /// Daily scheduled job entry point (`cn-options-1min run --config ...`).
 pub fn run_daily(cfg: &Config, workers: usize) -> Result<()> {
-    let run_res = backfill_daily(cfg, None, None, workers, false);
+    let run_res = backfill_daily(cfg, None, None, workers, false, None);
     let maybe_bot = cfg.dingtalk_webhook_env.as_deref().and_then(|wh_env| {
         let sec_env = cfg.dingtalk_secret_env.as_deref().unwrap_or("");
         dingtalk::DingTalk::from_env(wh_env, sec_env).ok().flatten()
@@ -494,17 +537,25 @@ pub fn run_daily(cfg: &Config, workers: usize) -> Result<()> {
 /// Compare historical zip vs daily MDL on a given overlap `TradDay` (e.g. `2026-08-03`).
 pub fn verify_overlap(cfg: &Config, day: NaiveDate) -> Result<()> {
     let client = build_http_client()?;
-    let hist_url = format!(
+    let mut hist_urls = vec![format!(
         "{}/future_opt_pricemin{}/future_opt_pricemin{}.zip",
         cfg.hist_base_url.trim_end_matches('/'),
         day.format("%Y%m"),
         day.format("%Y%m%d")
-    );
+    )];
+    if let Some(idx_base) = cfg.idx_hist_base_url.as_deref() {
+        hist_urls.push(format!(
+            "{}/idx_opt_pricemin{}/idx_opt_pricemin{}.zip",
+            idx_base.trim_end_matches('/'),
+            day.format("%Y%m"),
+            day.format("%Y%m%d")
+        ));
+    }
     let all_cal_dirs = list_daily_dirs(&client, &cfg.daily_base_url)?;
-    eprintln!("[verify-overlap] loading hist zip: {hist_url}");
-    let mut hist = load_hist_day(&client, day, &hist_url)?;
+    eprintln!("[verify-overlap] loading hist zips: {hist_urls:?}");
+    let mut hist = load_hist_day(&client, day, &hist_urls, None)?;
     eprintln!("[verify-overlap] loading daily MDL for TradDay {day}...");
-    let mut daily = load_daily_trad_day(&client, &cfg.daily_base_url, &all_cal_dirs, day)?;
+    let mut daily = load_daily_trad_day(&client, &cfg.daily_base_url, &all_cal_dirs, day, None)?;
 
     let mut per_ex: BTreeMap<Exchange, (usize, usize, usize, usize, usize)> = BTreeMap::new();
     let mut all_keys: Vec<_> = hist.keys().chain(daily.keys()).cloned().collect();

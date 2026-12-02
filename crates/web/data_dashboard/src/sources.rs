@@ -221,6 +221,17 @@ pub async fn refresh(st: &Arc<AppState>, name: &'static str) -> bool {
             st.set(name, t, r).await;
             false
         }
+        "fundamentals" => {
+            let r = match st.cfg.cn.fundamentals_state.clone() {
+                Some(path) => st
+                    .blocking(move || crate::util::read_json(&path).map_err(|e| format!("{e:#}")))
+                    .await
+                    .and_then(|res| res),
+                None => Err("未配置 fundamentals_state".to_string()),
+            };
+            st.set(name, t, r).await;
+            false
+        }
         _ => false,
     }
 }

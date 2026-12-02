@@ -39,6 +39,9 @@ pub struct CnConfig {
     /// only its directory listing is read, for the 任务进度 table.
     #[serde(default)]
     pub size_thresholds_dir: Option<PathBuf>,
+    /// State JSON written by `commodity-fundamentals-sync` (read-only).
+    #[serde(default)]
+    pub fundamentals_state: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

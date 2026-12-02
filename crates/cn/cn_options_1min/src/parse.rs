@@ -5,9 +5,10 @@ use std::io::BufRead;
 
 const SHANGHAI_UTC_OFFSET_SECS: i64 = 8 * 3600;
 
-/// Supported domestic commodity option exchanges.
+/// Supported domestic futures & stock-index option exchanges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Exchange {
+    Ccfx,
     Xdce,
     Xgfe,
     Xsge,
@@ -18,6 +19,7 @@ pub enum Exchange {
 impl Exchange {
     pub fn dir_name(self) -> &'static str {
         match self {
+            Self::Ccfx => "ccfx",
             Self::Xdce => "xdce",
             Self::Xgfe => "xgfe",
             Self::Xsge => "xsge",
@@ -28,6 +30,7 @@ impl Exchange {
 
     pub fn from_hist_market(s: &str) -> Option<Self> {
         match s.trim() {
+            "CCFX" | "ccfx" | "CFFEX" | "cffex" => Some(Self::Ccfx),
             "XDCE" | "xdce" => Some(Self::Xdce),
             "XGFE" | "xgfe" => Some(Self::Xgfe),
             "XSGE" | "xsge" => Some(Self::Xsge),
@@ -37,7 +40,18 @@ impl Exchange {
         }
     }
 
-    pub const ALL: [Exchange; 5] = [Self::Xdce, Self::Xgfe, Self::Xsge, Self::Xsie, Self::Xzce];
+    pub fn is_stock_index(self) -> bool {
+        self == Self::Ccfx
+    }
+
+    pub const ALL: [Exchange; 6] = [
+        Self::Ccfx,
+        Self::Xdce,
+        Self::Xgfe,
+        Self::Xsge,
+        Self::Xsie,
+        Self::Xzce,
+    ];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -45,34 +59,46 @@ pub struct MdlChannel {
     pub exchange: Exchange,
     pub filename: &'static str,
     pub has_unit_col: bool,
+    pub has_night_session: bool,
 }
 
-/// Commodity option 1-minute MDL channels on `10.61.20.11`.
-pub const MDL_CHANNELS: [MdlChannel; 5] = [
+/// Commodity & stock-index option 1-minute MDL channels on `10.61.20.11`.
+pub const MDL_CHANNELS: [MdlChannel; 6] = [
     MdlChannel {
         exchange: Exchange::Xzce,
         filename: "mdl_13_40_0.csv",
         has_unit_col: false,
+        has_night_session: true,
     },
     MdlChannel {
         exchange: Exchange::Xdce,
         filename: "mdl_13_42_0.csv",
         has_unit_col: false,
+        has_night_session: true,
     },
     MdlChannel {
         exchange: Exchange::Xsge,
         filename: "mdl_13_61_0.csv",
         has_unit_col: false,
+        has_night_session: true,
+    },
+    MdlChannel {
+        exchange: Exchange::Ccfx,
+        filename: "mdl_13_78_0.csv",
+        has_unit_col: true,
+        has_night_session: false,
     },
     MdlChannel {
         exchange: Exchange::Xsie,
         filename: "mdl_13_94_0.csv",
         has_unit_col: true,
+        has_night_session: true,
     },
     MdlChannel {
         exchange: Exchange::Xgfe,
         filename: "mdl_13_100_0.csv",
         has_unit_col: true,
+        has_night_session: true,
     },
 ];
 
@@ -132,25 +158,38 @@ pub fn normalize_contract_id(exchange: Exchange, raw: &str) -> String {
     out
 }
 
-/// Check if a Tonglian right-endpoint `(hour, minute)` belongs to a valid CN commodity
-/// continuous trading minute.
+/// Check if a Tonglian right-endpoint `(hour, minute)` belongs to a valid CN option
+/// continuous trading minute for the given exchange.
 ///
 /// Tonglian option 1-min `bartime`/`BarTime` is the bar right-endpoint:
-/// - `09:00` and `21:00` are call-auction bars -> excluded (matching `baseline_data_1min`).
-/// - Valid continuous right-endpoints:
-///   - `09:01..=10:15` (morning 1, left `09:00..=10:14`)
-///   - `10:31..=11:30` (morning 2, left `10:30..=11:29`)
-///   - `13:31..=15:00` (afternoon, left `13:30..=14:59`)
-///   - `21:01..=23:59` (night pre-midnight, left `21:00..=23:58`)
-///   - `00:00..=02:30` (night post-midnight, left `23:59..=02:29`)
+/// - Commodity exchanges (`XDCE`/`XGFE`/`XSGE`/`XSIE`/`XZCE`):
+///   - `09:00` and `21:00` are call-auction bars -> excluded (matching `baseline_data_1min`).
+///   - Valid continuous right-endpoints:
+///     - `09:01..=10:15` (morning 1, left `09:00..=10:14`)
+///     - `10:31..=11:30` (morning 2, left `10:30..=11:29`)
+///     - `13:31..=15:00` (afternoon, left `13:30..=14:59`)
+///     - `21:01..=23:59` (night pre-midnight, left `21:00..=23:58`)
+///     - `00:00..=02:30` (night post-midnight, left `23:59..=02:29`)
+/// - CFFEX stock-index options (`CCFX`: `IO`/`MO`/`HO`):
+///   - `09:30` is opening call-auction bar -> excluded (matching `baseline_data_1min/ccfx`).
+///   - Valid continuous right-endpoints (240 minutes/day):
+///     - `09:31..=11:30` (morning, left `09:30..=11:29`)
+///     - `13:01..=15:00` (afternoon, left `13:00..=14:59`)
 #[inline]
-pub fn is_valid_continuous_bar_end(hour: u32, minute: u32) -> bool {
+pub fn is_valid_continuous_bar_end(exchange: Exchange, hour: u32, minute: u32) -> bool {
     let mins = hour * 60 + minute;
-    (9 * 60 + 1..=10 * 60 + 15).contains(&mins)
-        || (10 * 60 + 31..=11 * 60 + 30).contains(&mins)
-        || (13 * 60 + 31..=15 * 60).contains(&mins)
-        || (21 * 60 + 1..=23 * 60 + 59).contains(&mins)
-        || mins <= 2 * 60 + 30
+    match exchange {
+        Exchange::Ccfx => {
+            (9 * 60 + 31..=11 * 60 + 30).contains(&mins) || (13 * 60 + 1..=15 * 60).contains(&mins)
+        }
+        Exchange::Xdce | Exchange::Xgfe | Exchange::Xsge | Exchange::Xsie | Exchange::Xzce => {
+            (9 * 60 + 1..=10 * 60 + 15).contains(&mins)
+                || (10 * 60 + 31..=11 * 60 + 30).contains(&mins)
+                || (13 * 60 + 31..=15 * 60).contains(&mins)
+                || (21 * 60 + 1..=23 * 60 + 59).contains(&mins)
+                || mins <= 2 * 60 + 30
+        }
+    }
 }
 
 /// Convert Shanghai `(action_date, right_endpoint HH:MM)` to UTC left-endpoint Unix seconds (`-60s`).
@@ -205,10 +244,14 @@ pub struct ParseStats {
     pub skipped_unknown_market: usize,
 }
 
-/// Stream-parse a historical TSV (`future_opt_priceminYYYYMMDD.txt`) into partitioned bars.
+/// Stream-parse a historical TSV (`future_opt_priceminYYYYMMDD.txt` or
+/// `idx_opt_priceminYYYYMMDD.txt`) into partitioned bars.
+///
+/// When `only_exchange` is `Some(ex)`, rows from other exchanges are skipped.
 pub fn parse_hist_tsv<R: BufRead>(
     mut reader: R,
     expected_trad_day: NaiveDate,
+    only_exchange: Option<Exchange>,
     out: &mut PartitionedBars,
 ) -> Result<ParseStats> {
     let mut header_line = String::new();
@@ -221,23 +264,27 @@ pub fn parse_hist_tsv<R: BufRead>(
         .trim_start_matches('\u{feff}')
         .split('\t')
         .collect();
-    let idx = |name: &str| -> Result<usize> {
+    let idx_any = |names: &[&str]| -> Result<usize> {
         cols.iter()
-            .position(|c| c.eq_ignore_ascii_case(name))
-            .with_context(|| format!("missing column {name:?} in historical TSV header {cols:?}"))
+            .position(|c| names.iter().any(|n| c.eq_ignore_ascii_case(n)))
+            .with_context(|| format!("missing column {names:?} in historical TSV header {cols:?}"))
     };
-    let i_cday = idx("CLEARINGDAY")?;
-    let i_tdate = idx("TDATE")?;
-    let i_cid = idx("CONTRACTID")?;
-    let i_mkt = idx("MARKET")?;
-    let i_bt = idx("bartime")?;
-    let i_open = idx("openprice")?;
-    let i_high = idx("highprice")?;
-    let i_low = idx("lowprice")?;
-    let i_close = idx("closeprice")?;
-    let i_vol = idx("volume")?;
-    let i_val = idx("value")?;
-    let i_oi = idx("OPENINTS")?;
+    let i_tdate = idx_any(&["TDATE"])?;
+    // `idx_opt_pricemin` (CCFX, no night session) omits `CLEARINGDAY` and uses `tdate` as TradDay.
+    let i_cday = cols
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case("CLEARINGDAY"))
+        .unwrap_or(i_tdate);
+    let i_cid = idx_any(&["CONTRACTID", "instrumentid"])?;
+    let i_mkt = idx_any(&["MARKET"])?;
+    let i_bt = idx_any(&["bartime"])?;
+    let i_open = idx_any(&["openprice"])?;
+    let i_high = idx_any(&["highprice"])?;
+    let i_low = idx_any(&["lowprice"])?;
+    let i_close = idx_any(&["closeprice"])?;
+    let i_vol = idx_any(&["volume", "totalvolume"])?;
+    let i_val = idx_any(&["value", "totalvalue"])?;
+    let i_oi = idx_any(&["OPENINTS", "openinterest"])?;
     let min_cols = [
         i_cday, i_tdate, i_cid, i_mkt, i_bt, i_open, i_high, i_low, i_close, i_vol, i_val, i_oi,
     ]
@@ -275,8 +322,13 @@ pub fn parse_hist_tsv<R: BufRead>(
             stats.skipped_unknown_market += 1;
             continue;
         };
+        if let Some(target_ex) = only_exchange {
+            if exchange != target_ex {
+                continue;
+            }
+        }
         let cday = parse_yyyymmdd(parts[i_cday])
-            .with_context(|| format!("bad CLEARINGDAY {:?}", parts[i_cday]))?;
+            .with_context(|| format!("bad CLEARINGDAY/tdate {:?}", parts[i_cday]))?;
         if cday != expected_trad_day {
             stats.skipped_other_tradday += 1;
             continue;
@@ -284,7 +336,7 @@ pub fn parse_hist_tsv<R: BufRead>(
         let Some((hour, minute)) = parse_hh_mm(parts[i_bt]) else {
             bail!("bad bartime {:?}", parts[i_bt]);
         };
-        if !is_valid_continuous_bar_end(hour, minute) {
+        if !is_valid_continuous_bar_end(exchange, hour, minute) {
             stats.skipped_non_continuous += 1;
             continue;
         }
@@ -438,7 +490,7 @@ pub fn parse_mdl_csv<R: BufRead>(
         let Some((hour, minute)) = parse_hh_mm(parts[i_bt]) else {
             bail!("bad BarTime {:?} in {}", parts[i_bt], channel.filename);
         };
-        if !is_valid_continuous_bar_end(hour, minute) {
+        if !is_valid_continuous_bar_end(channel.exchange, hour, minute) {
             stats.skipped_non_continuous += 1;
             continue;
         }
@@ -540,27 +592,49 @@ mod tests {
             normalize_contract_id(Exchange::Xdce, "m2609-C-3000"),
             "m2609-C-3000"
         );
+        assert_eq!(
+            normalize_contract_id(Exchange::Ccfx, "IO2608-C-4000"),
+            "IO2608-C-4000"
+        );
         assert_eq!(extract_product("bc2609C100000").as_deref(), Some("BC"));
         assert_eq!(extract_product("AP610C8000").as_deref(), Some("AP"));
         assert_eq!(extract_product("m2609-C-3000").as_deref(), Some("M"));
+        assert_eq!(extract_product("IO2608-C-4000").as_deref(), Some("IO"));
+        assert_eq!(extract_product("HO2608-P-2800").as_deref(), Some("HO"));
+        assert_eq!(extract_product("MO2608-C-6000").as_deref(), Some("MO"));
     }
 
     #[test]
     fn test_continuous_filter_and_midnight_ts() {
-        assert!(!is_valid_continuous_bar_end(9, 0));
-        assert!(is_valid_continuous_bar_end(9, 1));
-        assert!(is_valid_continuous_bar_end(10, 15));
-        assert!(!is_valid_continuous_bar_end(10, 16));
-        assert!(!is_valid_continuous_bar_end(10, 30));
-        assert!(is_valid_continuous_bar_end(10, 31));
-        assert!(is_valid_continuous_bar_end(15, 0));
-        assert!(!is_valid_continuous_bar_end(15, 1));
-        assert!(!is_valid_continuous_bar_end(21, 0));
-        assert!(is_valid_continuous_bar_end(21, 1));
-        assert!(is_valid_continuous_bar_end(23, 59));
-        assert!(is_valid_continuous_bar_end(0, 0));
-        assert!(is_valid_continuous_bar_end(2, 30));
-        assert!(!is_valid_continuous_bar_end(2, 31));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 9, 0));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 9, 1));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 10, 15));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 10, 16));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 10, 30));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 10, 31));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 13, 15));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 15, 0));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 15, 1));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 21, 0));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 21, 1));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 23, 59));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 0, 0));
+        assert!(is_valid_continuous_bar_end(Exchange::Xdce, 2, 30));
+        assert!(!is_valid_continuous_bar_end(Exchange::Xdce, 2, 31));
+
+        // CFFEX stock-index options: 09:31..=11:30, 13:01..=15:00 (240 mins/day; excludes 09:30 auction)
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 9, 0));
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 9, 30));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 9, 31));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 10, 20));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 11, 30));
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 11, 31));
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 13, 0));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 13, 1));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 13, 15));
+        assert!(is_valid_continuous_bar_end(Exchange::Ccfx, 15, 0));
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 15, 1));
+        assert!(!is_valid_continuous_bar_end(Exchange::Ccfx, 21, 1));
 
         // 2026-07-31 23:59 +08:00 (-60s -> 23:58), 2026-08-01 00:00 +08:00 (-60s -> 23:59), 2026-08-01 00:01 (-60s -> 00:00)
         let d1 = NaiveDate::from_ymd_opt(2026, 7, 31).unwrap();
@@ -590,7 +664,7 @@ bc2609C100000,09:01:00.000,190.0,184.0,192.0,180.0,2,1840.0,59,3,2026-08-03,2026
 ";
         let td = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
         let mut h_map = PartitionedBars::new();
-        let hs = parse_hist_tsv(Cursor::new(hist_tsv), td, &mut h_map).unwrap();
+        let hs = parse_hist_tsv(Cursor::new(hist_tsv), td, None, &mut h_map).unwrap();
         assert_eq!(hs.kept_rows, 1);
         assert_eq!(hs.skipped_non_continuous, 1);
 
@@ -622,5 +696,56 @@ bc2609C100000,09:01:00.000,190.0,184.0,192.0,180.0,2,1840.0,59,3,2026-08-03,2026
         assert_eq!(a.volume, b.volume);
         assert_eq!(a.amount, b.amount);
         assert_eq!(a.open_interest, b.open_interest);
+    }
+
+    #[test]
+    fn test_ccfx_idx_hist_and_mdl_parity() {
+        let hist_tsv = "\
+tdate\tinstrumentid\tmarket\tbartime\topenprice\thighprice\tlowprice\tcloseprice\ttotalvolume\ttotalvalue\topeninterest\tvwap
+20260803\tHO2608-C-2750\tCCFX\t09:30\t171.0\t171.0\t171.0\t171.0\t0\t0.0\t735\t171.0
+20260803\tHO2608-C-2750\tCCFX\t09:31\t171.0\t175.0\t170.0\t174.0\t5\t86500.0\t738\t173.0
+20260803\tHO2608-C-2750\tCCFX\t13:01\t174.0\t176.0\t173.0\t175.0\t2\t34900.0\t740\t174.5
+";
+        let mdl_csv = "\
+SecurityID,BarTime,OpenPrice,ClosePrice,HighPrice,LowPrice,TotalVolume,TotalValue,OpenInterest,Unit,TradDay,ActionDay,LocalTime,SeqNo
+HO2608-C-2750,09:30:00.000,171.0,171.0,171.0,171.0,0,0.0,735,1,2026-08-03,2026-08-03,09:30:00.381,1
+HO2608-C-2750,09:31:00.000,171.0,174.0,175.0,170.0,5,86500.0,738,1,2026-08-03,2026-08-03,09:31:00.381,2
+HO2608-C-2750,09:31:00.000,171.0,174.0,175.0,170.0,5,86500.0,738,5,2026-08-03,2026-08-03,09:31:00.381,3
+HO2608-C-2750,13:01:00.000,174.0,175.0,176.0,173.0,2,34900.0,740,1,2026-08-03,2026-08-03,13:01:00.381,4
+";
+        let td = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+        let mut h_map = PartitionedBars::new();
+        let hs = parse_hist_tsv(Cursor::new(hist_tsv), td, None, &mut h_map).unwrap();
+        assert_eq!(hs.kept_rows, 2);
+        assert_eq!(hs.skipped_non_continuous, 1);
+
+        let mut d_map = PartitionedBars::new();
+        let mut seq = 0u64;
+        let ch = MDL_CHANNELS
+            .iter()
+            .find(|c| c.exchange == Exchange::Ccfx)
+            .unwrap();
+        let ds = parse_mdl_csv(Cursor::new(mdl_csv), *ch, td, &mut seq, &mut d_map).unwrap();
+        assert_eq!(ds.kept_rows, 2);
+        assert_eq!(ds.skipped_non_1min_unit, 1);
+
+        let key = (Exchange::Ccfx, "HO".to_string());
+        let h_rows = h_map.get_mut(&key).unwrap();
+        let d_rows = d_map.get_mut(&key).unwrap();
+        sort_and_dedup_keep_last(h_rows);
+        sort_and_dedup_keep_last(d_rows);
+        assert_eq!(h_rows.len(), 2);
+        assert_eq!(d_rows.len(), 2);
+        for (a, b) in h_rows.iter().zip(d_rows.iter()) {
+            assert_eq!(a.contract_id, b.contract_id);
+            assert_eq!(a.ts, b.ts);
+            assert_eq!(a.open, b.open);
+            assert_eq!(a.high, b.high);
+            assert_eq!(a.low, b.low);
+            assert_eq!(a.close, b.close);
+            assert_eq!(a.volume, b.volume);
+            assert_eq!(a.amount, b.amount);
+            assert_eq!(a.open_interest, b.open_interest);
+        }
     }
 }

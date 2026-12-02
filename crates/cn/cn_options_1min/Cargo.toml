@@ -2,7 +2,7 @@
 name = "cn_options_1min"
 version.workspace = true
 edition.workspace = true
-description = "CN commodity options 1-minute baseline parquet cleaner (historical zip + daily Tonglian MDL)"
+description = "CN commodity & stock-index options 1-minute baseline parquet cleaner (historical zip + daily Tonglian MDL)"
 
 [lib]
 path = "src/lib.rs"
