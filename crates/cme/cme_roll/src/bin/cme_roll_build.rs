@@ -261,7 +261,7 @@ async fn build_product(
         ));
     }
 
-    let mut cfg = RuleConfig::market_v2();
+    let mut cfg = RuleConfig::market_dominant();
     cfg.threshold = threshold;
     cfg.indicators = true; // Geometric mean naturally falls back to OI alone when activity is empty!
     cfg.next_only = product == "CL";

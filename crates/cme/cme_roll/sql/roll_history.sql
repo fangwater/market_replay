@@ -79,7 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_roll_events_prod_track
     ON cme_roll.roll_events (product, track, effective_day);
 
 COMMENT ON TABLE cme_roll.roll_daily IS
-  'Daily causal three-layer roll time series per CME product (Layer 1 market_v2 + raw OI/Vol/Depth & ratios + Layer 2/3 Long/Short strategy actions).';
+  'Daily causal three-layer roll time series per CME product (Layer 1 market dominant + raw OI/Vol/Depth & ratios + Layer 2/3 strategy actions).';
 
 COMMENT ON TABLE cme_roll.roll_events IS
   'Per-roll & flatten event ledger with full indicator attribution and deadline distance.';

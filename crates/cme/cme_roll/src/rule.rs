@@ -30,11 +30,11 @@ pub struct RuleConfig {
     pub guard_days: usize,
     /// When true, enforce the legacy coupled deadline guard inside the dominant engine.
     /// In the three-layer architecture ("三分法"), Layer 1 market dominant sets this to
-    /// `false` (see `RuleConfig::market_v2()`), and deadlines are enforced in Layer 2/3.
+    /// `false` (see `RuleConfig::market_dominant()`), and deadlines are enforced in Layer 2/3.
     pub guard: bool,
     /// When true, contracts without a risk-day entry are excluded from candidates.
     /// Kept true for legacy/counterfactual `cme_roll_evidence` parity; set to `false` in
-    /// `RuleConfig::market_v2()` so Layer 1 works across all 188+ products with no risk table.
+    /// `RuleConfig::market_dominant()` so Layer 1 works across all 188+ products with no risk table.
     pub require_risk_day: bool,
     /// Minutes before the session open at which the decision is taken.
     pub cutoff_minutes: i64,
@@ -67,7 +67,7 @@ impl RuleConfig {
     /// Layer-1 pure market dominant config ("三分法"): three-indicator v2 geometric mean
     /// (> 1.1x, forward-only) with deadline guard stripped out so any product can run
     /// without a risk-day table.
-    pub fn market_v2() -> Self {
+    pub fn market_dominant() -> Self {
         Self {
             threshold: 1.1,
             guard_days: 0,
@@ -298,7 +298,7 @@ impl Engine {
 
     /// Layer-1 pure market dominant decision ("三分法"): needs no `RiskTable` and never
     /// enforces deadline guards. Requires `cfg.guard == false && cfg.require_risk_day == false`
-    /// (as constructed by `RuleConfig::market_v2()`).
+    /// (as constructed by `RuleConfig::market_dominant()`).
     pub fn decide_market(&mut self, cal: &Calendar, e_idx: usize) -> Decision {
         debug_assert!(
             !self.cfg.guard && !self.cfg.require_risk_day,
@@ -834,11 +834,11 @@ mod tests {
     }
 
     #[test]
-    fn layer1_market_v2_runs_without_any_risk_table() {
+    fn layer1_market_dominant_runs_without_any_risk_table() {
         let (cal, _) = setup();
         let (u, z) = (Month::new(2026, 9), Month::new(2026, 12));
         // Arbitrary product with zero risk-day entries (e.g. a product outside the original 16).
-        let mut e = Engine::new("FGBL", RuleConfig::market_v2());
+        let mut e = Engine::new("FGBL", RuleConfig::market_dominant());
         e.observe(u, d("2026-08-20"), 200);
         e.observe(z, d("2026-08-20"), 50);
         let s = e.decide_market(&cal, 2);
@@ -881,7 +881,7 @@ mod tests {
             Month::new(2026, 12),
             Month::new(2027, 3),
         );
-        let mut e = Engine::new("TY", RuleConfig::market_v2());
+        let mut e = Engine::new("TY", RuleConfig::market_dominant());
         e.observe(u, d("2026-08-24"), 1000);
         e.observe(z, d("2026-08-24"), 700); // r_oi = 0.70
         e.observe(h, d("2026-08-24"), 1); // dead far contract r_oi = 0.001
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(cand.activity_date, Some(d("2026-08-24")));
 
         // With next_only = true, ignores higher-ratio farther month H.
-        let mut cfg = RuleConfig::market_v2();
+        let mut cfg = RuleConfig::market_dominant();
         cfg.next_only = true;
         let mut cl = Engine::new("CL", cfg);
         cl.observe(u, d("2026-08-24"), 100);

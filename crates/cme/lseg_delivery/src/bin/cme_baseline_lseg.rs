@@ -1153,7 +1153,7 @@ fn process_product(
                 (None, None, None)
             };
             let rec = ThresholdRecord {
-                rule: "prev_calendar_month_dominant_by_day_v1".to_string(),
+                rule: "prev_calendar_month_dominant_by_day".to_string(),
                 product: product.to_string(),
                 exchange: exchange_upper.to_string(),
                 target_month: target_month_str,
@@ -1407,7 +1407,7 @@ fn process_product(
             (None, None, None)
         };
         let rec = ThresholdRecord {
-            rule: "prev_calendar_month_dominant_by_day_v1".to_string(),
+            rule: "prev_calendar_month_dominant_by_day".to_string(),
             product: product.to_string(),
             exchange: exchange_upper.to_string(),
             target_month: target_month_str,
@@ -1602,7 +1602,7 @@ async fn main() -> Result<()> {
         "start": args.start.to_string(),
         "end": args.end.to_string(),
         "time_basis": format!("{:?}", args.time_basis),
-        "size_bucket_rule": "prev_calendar_month_dominant_by_day_v1",
+        "size_bucket_rule": "prev_calendar_month_dominant_by_day",
         "days_written": total_written,
         "total_rows": total_rows,
         "elapsed_s": started.elapsed().as_secs_f64(),
