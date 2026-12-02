@@ -8,12 +8,12 @@ use polars::prelude::{
     BooleanChunked, DataFrame, NamedFrom, NewChunkedArray, ParquetCompression, ParquetReader,
     ParquetWriter, SerReader, Series,
 };
-use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -716,7 +716,7 @@ fn write_parquet_atomic(path: &Path, mut df: DataFrame) -> Result<()> {
     result
 }
 
-fn process_job(job: &Job, parquet_lock: &Mutex<()>, allow_missing: bool) -> Result<u64> {
+fn process_job(job: &Job, allow_missing: bool) -> Result<u64> {
     let file = File::open(&job.input).with_context(|| format!("open {}", job.input.display()))?;
     let df = ParquetReader::new(file)
         .set_low_memory(true)
@@ -734,23 +734,7 @@ fn process_job(job: &Job, parquet_lock: &Mutex<()>, allow_missing: bool) -> Resu
         Err(err) => return Err(err),
     };
     let rows = df.height() as u64;
-    let _guard = parquet_lock
-        .lock()
-        .map_err(|_| anyhow!("parquet lock poisoned"))?;
-    let result = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("cme-hfq-parquet".to_string())
-            .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, || write_parquet_atomic(&job.output, df))
-            .map_err(anyhow::Error::from)?
-            .join()
-            .map_err(|_| anyhow!("HFQ writer panicked for {}", job.output.display()))
-    })?;
-    result?;
-    eprintln!(
-        "hfq_done product={} day={} ric={} gap={} rows={}",
-        job.product, job.day, job.ric, job.gap, rows
-    );
+    write_parquet_atomic(&job.output, df)?;
     Ok(rows)
 }
 
@@ -785,21 +769,42 @@ fn run() -> Result<()> {
     if jobs.is_empty() {
         return Ok(());
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(args.workers)
-        .stack_size(16 * 1024 * 1024)
-        .build()?;
-    let parquet_lock = Arc::new(Mutex::new(()));
+    // OS workers avoid reentrant rayon work stealing while Polars waits on its own pool.
     let allow_missing = args.allow_missing_dominant;
-    let results = pool.install(|| {
-        jobs.par_iter()
-            .map(|job| process_job(job, &parquet_lock, allow_missing))
-            .collect::<Vec<_>>()
-    });
-    let mut rows = 0u64;
-    for result in results {
-        rows += result?;
-    }
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let total_rows = AtomicU64::new(0);
+    let total_jobs = jobs.len();
+    std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::new();
+        for _ in 0..args.workers {
+            handles.push(
+                std::thread::Builder::new()
+                    .name("cme-hfq-worker".to_string())
+                    .stack_size(32 * 1024 * 1024)
+                    .spawn_scoped(scope, || -> Result<()> {
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= total_jobs {
+                                break;
+                            }
+                            let r = process_job(&jobs[i], allow_missing)?;
+                            total_rows.fetch_add(r, Ordering::Relaxed);
+                            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                            if n.is_multiple_of(2000) {
+                                eprintln!("hfq_progress done={n}/{total_jobs}");
+                            }
+                        }
+                        Ok(())
+                    })?,
+            );
+        }
+        for h in handles {
+            h.join().map_err(|_| anyhow!("HFQ worker panicked"))??;
+        }
+        Ok(())
+    })?;
+    let rows = total_rows.load(Ordering::Relaxed);
     eprintln!("hfq_complete files={} rows={rows}", jobs.len());
     Ok(())
 }

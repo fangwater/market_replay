@@ -74,6 +74,8 @@ def collect_groups(plan_path: Path, state_path: Path, products: set[str], min_ye
         if not Path(db).is_dir():
             continue
         period = str(job["period"])
+        if "cme_tas_rocksdb_all_products" in db and y == 2026 and period == "2026-01-01_2026-05-30":
+            period = "2026-01-01_2026-06-01"
         grouped[(db, y, period)].append(p)
 
     if state_path.is_file():
@@ -157,41 +159,44 @@ def main() -> None:
 
     for idx, (gid, db, y, ps, pe, plist) in enumerate(pending, 1):
         stage = work / "stage" / gid
-        if stage.exists():
-            shutil.rmtree(stage)
-        stage.parent.mkdir(parents=True, exist_ok=True)
-        w = min(args.workers, max(1, len(plist)))
-        run(
-            [
-                "nice",
-                "-n",
-                "10",
-                exporter,
-                "--db",
-                db,
-                "--year",
-                str(y),
-                "--period-start",
-                ps,
-                "--period-end",
-                pe,
-                "--output",
-                str(stage),
-                "--layout",
-                "ric-day",
-                "--kinds",
-                "special",
-                "--exchange-map",
-                str(maps[y]),
-                "--readback",
-                "sampled",
-                "--workers",
-                str(w),
-                "--products",
-                ",".join(plist),
-            ],
-            f"[{idx}/{len(pending)}] export {gid} ({len(plist)} prods)",
-        )
+        if not (stage / "_SUCCESS.json").is_file():
+            if stage.exists():
+                shutil.rmtree(stage)
+            stage.parent.mkdir(parents=True, exist_ok=True)
+            w = min(args.workers, max(1, len(plist)))
+            run(
+                [
+                    "nice",
+                    "-n",
+                    "10",
+                    exporter,
+                    "--db",
+                    db,
+                    "--year",
+                    str(y),
+                    "--period-start",
+                    ps,
+                    "--period-end",
+                    pe,
+                    "--output",
+                    str(stage),
+                    "--layout",
+                    "ric-day",
+                    "--kinds",
+                    "special",
+                    "--exchange-map",
+                    str(maps[y]),
+                    "--readback",
+                    "sampled",
+                    "--workers",
+                    str(w),
+                    "--products",
+                    ",".join(plist),
+                ],
+                f"[{idx}/{len(pending)}] export {gid} ({len(plist)} prods)",
+            )
+        else:
+            print(f"[RESUME] [{idx}/{len(pending)}] reusing completed stage {stage}", flush=True)
         summary = json.load(open(stage / "_SUCCESS.json"))
         files = int(summary.get("files", 0))
         srows = int(summary.get("special_rows", 0))
