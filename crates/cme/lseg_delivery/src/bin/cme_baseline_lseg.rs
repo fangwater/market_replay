@@ -95,6 +95,10 @@ struct Args {
     /// Overwrite existing output Parquets (default: skip existing days cleanly).
     #[arg(long)]
     overwrite: bool,
+    /// Read existing monthly size-bucket thresholds without writing/overwriting threshold JSONs
+    /// (safe for single-day or partial-month targeted repairs).
+    #[arg(long)]
+    no_write_thresholds: bool,
 }
 
 fn resolve_database_url(cli_url: Option<&str>) -> String {
@@ -238,8 +242,21 @@ fn contiguous_segments(minutes: &[i64]) -> Vec<(i64, i64)> {
     segs
 }
 
+/// Minimum distinct traded minutes inside a `standard_session_windows` stuck-status run
+/// (`HALTED` / `SCHEDULED_CLOSED`) required to treat the run as a live session where LSEG
+/// dropped the `RESUME`/`OPEN` status transition (e.g. 2024-10-23 CBOT Treasuries,
+/// 2025-11-28 Black Friday CME outage, 2026-06-01 BTC). Isolated 1–4 minute post-close
+/// settlement prints never trigger recovery.
+const STUCK_STATUS_MIN_TRADED_MINS: usize = 5;
+
+/// Silent gap threshold (seconds) separating distinct trading clusters inside a stuck-status run
+/// so genuine multi-hour halts stay excluded while quiet 0-volume minutes inside an active session
+/// remain continuous.
+const STUCK_STATUS_BREAK_GAP_SEC: i64 = 30 * 60;
+
 /// Derive product-level open minute segments for one Chicago trading day from `kline.parquet`
-/// status observations + standard CME Globex session windows fallback (for 2020 `UNKNOWN` days).
+/// status observations + standard CME Globex session windows fallback (for 2020 `UNKNOWN` days)
+/// + automatic stuck-status self-healing when LSEG misses a `RESUME`/`OPEN` status message.
 fn derive_day_segments(
     product: &str,
     day: NaiveDate,
@@ -256,7 +273,7 @@ fn derive_day_segments(
         return Ok(Vec::new());
     }
 
-    let mut kept = Vec::new();
+    let mut kept_set = BTreeSet::new();
     if any_trading {
         let mut m = day_start_sec;
         while m < day_end_sec {
@@ -269,9 +286,40 @@ fn derive_day_segments(
                 || (!st.has_closed && st.has_trade)
                 || open_edge_unknown;
             if keep {
-                kept.push(m);
+                kept_set.insert(m);
             }
             m += 60;
+        }
+
+        // Self-heal stuck `HALTED`/`SCHEDULED_CLOSED` intervals inside standard session windows
+        // where sustained trading proves the market was open despite a missing LSEG status flip.
+        for &(w_start, w_end) in &std_windows {
+            let mut clusters: Vec<Vec<i64>> = Vec::new();
+            let mut m = w_start.max(day_start_sec);
+            let lim = w_end.min(day_end_sec);
+            while m < lim {
+                if !kept_set.contains(&m) && minute_flags.get(&m).is_some_and(|s| s.has_trade) {
+                    match clusters.last_mut() {
+                        Some(cur) if m - *cur.last().unwrap() < STUCK_STATUS_BREAK_GAP_SEC => {
+                            cur.push(m);
+                        }
+                        _ => clusters.push(vec![m]),
+                    }
+                }
+                m += 60;
+            }
+            let total_unkept_traded: usize = clusters.iter().map(Vec::len).sum();
+            if total_unkept_traded >= STUCK_STATUS_MIN_TRADED_MINS {
+                for cluster in clusters {
+                    let first = *cluster.first().unwrap();
+                    let last = *cluster.last().unwrap();
+                    let mut cm = first;
+                    while cm <= last {
+                        kept_set.insert(cm);
+                        cm += 60;
+                    }
+                }
+            }
         }
     } else {
         // Status-absent day (e.g. 2020 where all kline rows have status='UNKNOWN').
@@ -291,11 +339,12 @@ fn derive_day_segments(
             let st = minute_flags.get(&m).copied().unwrap_or_default();
             let in_active_win = active_windows.iter().any(|&(a, b)| m >= a && m < b);
             if in_active_win || st.has_trade {
-                kept.push(m);
+                kept_set.insert(m);
             }
             m += 60;
         }
     }
+    let kept: Vec<i64> = kept_set.into_iter().collect();
     Ok(contiguous_segments(&kept))
 }
 
@@ -1166,7 +1215,9 @@ fn process_product(
                 p90,
                 carried_from_month: carried_from,
             };
-            save_threshold_file(&threshold_path(&args.thresholds_dir, ny, nm, product), &rec)?;
+            if !args.no_write_thresholds {
+                save_threshold_file(&threshold_path(&args.thresholds_dir, ny, nm, product), &rec)?;
+            }
             month_dom_amounts.clear();
             month_dom_days = 0;
             month_dom_contracts.clear();
@@ -1420,7 +1471,9 @@ fn process_product(
             p90,
             carried_from_month: carried_from,
         };
-        save_threshold_file(&threshold_path(&args.thresholds_dir, ny, nm, product), &rec)?;
+        if !args.no_write_thresholds {
+            save_threshold_file(&threshold_path(&args.thresholds_dir, ny, nm, product), &rec)?;
+        }
     }
 
     let elapsed_s = started.elapsed().as_secs_f64();
@@ -1723,6 +1776,96 @@ mod tests {
         // Second segment starts at 1200; b1 from 630 MUST NOT leak across the break!
         assert!(!sampled.contains_key(&1200));
         assert_eq!(sampled.get(&1260).unwrap().bid_prices[0], Some(105.0));
+    }
+
+    #[test]
+    fn derive_segments_self_heals_stuck_halted_and_ignores_isolated_close_print() {
+        // Black Friday outage pattern (2025-11-28):
+        // - 0..224 min: TRADING
+        // - 225..876 min: HALTED, 0 trades (genuine outage -> must stay excluded)
+        // - 877..1154 min: HALTED, active trades (missed RESUME -> must recover continuously)
+        // - 1155 min: PARTIAL, 0 trades (early close -> connects cleanly)
+        // - 1400 min (outside 23h std window): SCHEDULED_CLOSED with 1 late print -> must stay excluded
+        let day = d(2025, 11, 28);
+        let (s, e) = chicago_trading_day_bounds(day).unwrap();
+        let mut flags = BTreeMap::new();
+        for k in 0..225 {
+            flags.insert(
+                s + k * 60,
+                MinuteStatus {
+                    has_trading: true,
+                    has_trade: true,
+                    ..Default::default()
+                },
+            );
+        }
+        for k in 225..877 {
+            flags.insert(
+                s + k * 60,
+                MinuteStatus {
+                    has_closed: true,
+                    ..Default::default()
+                },
+            );
+        }
+        for k in 877..1155 {
+            // Leave a 2-minute quiet gap at 900..902 to verify quiet minutes stay continuous.
+            let traded = !(900..902).contains(&k);
+            flags.insert(
+                s + k * 60,
+                MinuteStatus {
+                    has_closed: true,
+                    has_trade: traded,
+                    ..Default::default()
+                },
+            );
+        }
+        flags.insert(
+            s + 1155 * 60,
+            MinuteStatus {
+                has_partial: true,
+                ..Default::default()
+            },
+        );
+        // Isolated late print outside standard window (1400 > 1380)
+        flags.insert(
+            s + 1400 * 60,
+            MinuteStatus {
+                has_closed: true,
+                has_trade: true,
+                ..Default::default()
+            },
+        );
+        // On a normal day with NO stuck-status session, an isolated 2-minute print under
+        // SCHEDULED_CLOSED inside the window must NOT trigger recovery.
+        let mut normal_flags = BTreeMap::new();
+        for k in 0..200 {
+            normal_flags.insert(
+                s + k * 60,
+                MinuteStatus {
+                    has_trading: true,
+                    has_trade: true,
+                    ..Default::default()
+                },
+            );
+        }
+        for k in 1200..1202 {
+            normal_flags.insert(
+                s + k * 60,
+                MinuteStatus {
+                    has_closed: true,
+                    has_trade: true,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            derive_day_segments("ES", day, s, e, &normal_flags).unwrap(),
+            vec![(s, s + 199 * 60)]
+        );
+
+        let segs = derive_day_segments("ES", day, s, e, &flags).unwrap();
+        assert_eq!(segs, vec![(s, s + 224 * 60), (s + 877 * 60, s + 1155 * 60)]);
     }
 
     #[test]
