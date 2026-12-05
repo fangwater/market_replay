@@ -140,6 +140,7 @@ class DataBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_request_maps_parameters_and_errors(self):
         async def handler(request):
             self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/cme-reference/definitions")
             self.assertEqual(request.url.params["activeOnly"], "false")
             self.assertEqual(request.url.params["asOf"], "2026-09-02")
             return httpx.Response(500, text="private database details")

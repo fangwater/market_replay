@@ -75,7 +75,7 @@
 用户要求"集中到一个 server 来管理，不要 PM2 启动很多东西"。PM2 里属于本项目的只有 `market-replay-server` 和数据库 `pg-domestic-futures`。说明见 [docs/market_replay_server.md](docs/market_replay_server.md)。
 
 - **对外接口：** gRPC `cn_market.v1` 在 :18312；HTTP 在 :18313，提供主力合约 API、管理 API `/api/admin/*`，以及数据看板“数据处理进度与品种查询”（`crates/web/data_dashboard`，页面在 `/`，接口 `/api/dashboard/*`，配置 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页）。看板严格只读：catalog.sqlite 以 read_only+immutable 打开，PostgreSQL 只走 `default_transaction_read_only` 的 psql，NFS 只做少量 readdir，后台一个任务按固定间隔刷新。页面顶部的“任务进度”表只回答“跑完了没有”（任务、状态、数据到、最近一次结束、下次运行；状态取自 `/api/admin/status`，“数据到”取自各数据集已读取的进度，`size-thresholds-monthly` 另读阈值目录的月份目录列表），“换月”页只读 `/api/v1/dominant`（外加对当天换月品种的一次历史请求，用来取旧合约）；两者都没有新增访问类型。
-- **常驻服务：** 参考数据 API（:8765）、参考数据每日同步、CME 参考数据（:8770）、MCP（:8780），以及默认关闭的 `mdl-replay`，都是这个进程的子进程，退出后自动按退避重启。
+- **常驻服务：** CME 参考数据由主进程在 :18313 提供。MCP（:8780）、国内参考数据 Python 页面和按需启用的 `mdl-replay` 是子进程，退出后按退避重启。
 - **国内盘中分钟缓存：** `cn-minute-cache` 由 Market Replay 托管为独立子进程，消费六家交易所的公司 ZMQ 单腿期货行情，把闭合的 baseline_1min 按 Protobuf 写到 NVMe RocksDB。主进程用只读 secondary 从 `GetMinuteBars` 补齐连续缺口。保留一个原生交易日，盘后归档成功后自动清理。见 [盘中分钟缓存](docs/cn_intraday_cache.md)。
 - **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。以后新的任务（例如 lseg-daily）只在 `config/market_replay_server.toml` 里加 `[[job]]`，**不得再单独注册 PM2 进程**。
 - **生产二进制：** 只从 `/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin` 运行，由 `scripts/deploy-release.sh <commit>` 从干净的 checkout 构建。不得让生产配置指向 `target/release`，因为 worktree 和开发构建共用这个目录。
@@ -128,7 +128,7 @@
 | `crates/usstock/*` | 从 mkt_signal `7b8d96de` 迁入：美股 6 个 crate（TAS/normalised、MBP、RAW、Raw LL2、Nasdaq baseline、聚合）。`usstock_features_1min_hfq` 依赖实盘因子公式，仍留在 mkt_signal 根 crate，等因子公式抽进 core 后再迁 |
 | `config/cme_*`、`config/usstock_*`、`scripts/*cme*`、`scripts/usstock_*`、`scripts/*ll2*`、`tests/scripts/test_cme_*` 等 | 随这些 crate 一起从 mkt_signal 迁入，共 85 个配置、脚本、Python 测试和文档。Python 测试从仓库根目录用 `python3 -m pytest tests/scripts` 运行；`tests/__init__.py` 必须保留，否则 `from scripts.x import ...` 会解析到 `tests/scripts` 上 |
 | `crates/cme/lseg_delivery` | 原 `ly_cme_data` 子项目（2026-11-16 解散并入，见下文"LSEG / CME TAS 交付"）：LSEG/CME TAS tick parquet 导出、只用 LSEG 数据的 K 线与交易状态、改撤回补、SQLite 目录。配套 `scripts/lseg`、`config/lseg`、`docs/lseg` |
-| `reference_cme/` | CME 参考数据服务，原 `cme_exchange_info_summary`（Python，`market-replay-server` 托管的服务 `cme-reference`，0.0.0.0:8770），是 8780 MCP 的 CME 上游 |
+| `crates/ref/cme_reference`、`reference_cme/` | CME 参考数据。Rust crate 提供主站的查询和页面，`reference_cme/` 存放离线获取、解析和数据 |
 | `crates/mdl_replay` | 单日 MDL 回放服务 |
 | `crates/web/data_dashboard` | 只读数据看板（库 + 薄的独立二进制 `data-dashboard`），由 `market-replay-server` 挂载：各数据集处理进度、品种中文名查询与合约下钻 |
 | `reference/` | 参考数据服务（Python） |
@@ -204,7 +204,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 
 - **不进 git 的内容：** Databento 原始下载 `batch_downloads/`（约 2 GB）、解析结果 `parsed/`（服务读取的 parquet）、`*.dbn`、日志和 `.env`（含 Databento key），按它自己的 `.gitignore` 处理，只留在本机磁盘上。
 - **venv：** 按 `requirements.lock`（搬迁前冻结，24 个包）在新路径重建，版本逐个一致。
-- **进程：** 由 `market-replay-server` 托管（服务 `cme-reference`）。搬迁前后共比对 10 个接口（8770 的首页、health、summary、definitions、status，以及 8780 MCP 的 4 个 CME 工具），响应逐字节一致。
+- **运行：** `market-replay-server` 直接提供 `/cme-reference` 页面和 `/api/cme-reference/*`，配置取自 `[cme_reference].parsed_dir`。MCP 的 CME 工具调用同一 HTTP API。Python 虚拟环境用于 Databento 下载、解析和离线核对。
 
 ## 国内期货元数据 PostgreSQL（2026-11-16 起归 fanghaizhou）
 

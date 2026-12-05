@@ -16,6 +16,7 @@ chrono-tz = "0.10"
 clap = { version = "4.5", features = ["derive"] }
 cn_kline_server = { path = "../../cn/cn_kline_server" }
 cn_reference = { path = "../../ref/cn_reference" }
+cme_reference = { path = "../../ref/cme_reference" }
 backtest_workbench = { path = "../../web/backtest_workbench" }
 cn_futures_backtest = { path = "../../backtest/cn_futures_backtest" }
 data_dashboard = { path = "../../web/data_dashboard" }

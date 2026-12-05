@@ -751,6 +751,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cme_reference"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-schema",
+ "axum",
+ "chrono",
+ "parquet",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "cme_roll"
 version = "0.1.0"
 dependencies = [
@@ -2550,6 +2565,7 @@ dependencies = [
  "chrono",
  "chrono-tz 0.10.4",
  "clap",
+ "cme_reference",
  "cn_futures_backtest",
  "cn_kline_server",
  "cn_reference",

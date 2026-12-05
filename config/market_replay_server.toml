@@ -27,6 +27,9 @@ fallback = "http://127.0.0.1:18766"
 # Only CN_FUTURES_REF_DATABASE_URL is read from it; it is never logged.
 env_file = "/home/fanghaizhou/market_replay/reference/.env"
 
+[cme_reference]
+parsed_dir = "/home/fanghaizhou/market_replay/reference_cme/parsed"
+
 # ---- supervised services ----
 [[service]]
 name = "cn-reference-ui"
@@ -35,15 +38,6 @@ cwd = "/home/fanghaizhou/market_replay/reference"
 command = "/home/fanghaizhou/market_replay/reference/scripts/run-api.sh"
 stop_timeout_s = 10
 env = { NODE_ENV = "production", PYTHONUNBUFFERED = "1", TZ = "Asia/Shanghai", CN_FUTURES_REF_HOST = "127.0.0.1", CN_FUTURES_REF_PORT = "18766" }
-
-[[service]]
-name = "cme-reference"
-description = "CME 参考数据服务（:8770，Python）"
-cwd = "/home/fanghaizhou/market_replay/reference_cme"
-command = "/home/fanghaizhou/market_replay/reference_cme/.venv/bin/python"
-args = ["-m", "cme_reference.server"]
-stop_timeout_s = 10
-env = { CME_REFERENCE_HOST = "0.0.0.0", CME_REFERENCE_PORT = "8770", PYTHONUNBUFFERED = "1", TZ = "UTC" }
 
 [[service]]
 name = "exchange-mcp"

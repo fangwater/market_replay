@@ -25,7 +25,7 @@
 
 @font-face {
   font-family: "CME CJK Fallback";
-  src: url("/fonts/wqy-microhei-cjk.woff2") format("woff2");
+  src: url("/cme-reference/fonts/wqy-microhei-cjk.woff2") format("woff2");
   font-display: swap;
   unicode-range: U+2E80-2EFF, U+3000-303F, U+31C0-31EF, U+3400-4DBF,
     U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;

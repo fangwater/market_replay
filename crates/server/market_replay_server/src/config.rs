@@ -20,6 +20,9 @@ pub struct Config {
     /// Omit to leave :8765 to the Python service.
     #[serde(default)]
     pub reference: Option<Reference>,
+    /// CME historical definitions and status on the shared HTTP listener.
+    #[serde(default)]
+    pub cme_reference: Option<CmeReference>,
     /// Read-only dashboard 数据处理进度与品种查询 (`data_dashboard`): UI at
     /// `/`, JSON at `/api/dashboard/*`. Omit to serve without it.
     #[serde(default)]
@@ -58,6 +61,12 @@ pub struct Reference {
     pub env_file: Option<PathBuf>,
     #[serde(default = "d_ref_schema")]
     pub schema: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmeReference {
+    pub parsed_dir: PathBuf,
 }
 
 fn d_ref_schema() -> String {

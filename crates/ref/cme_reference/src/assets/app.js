@@ -1,5 +1,5 @@
 (() => {
-  const API = "/api/v1";
+  const API = "/api/cme-reference";
   const state = {
     summary: null,
     view: "definition",

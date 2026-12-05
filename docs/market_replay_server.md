@@ -26,11 +26,15 @@ scripts/market_replay_server.sh restart --execute   # 有任务在跑时会拒�
 | 部分 | 说明 |
 | --- | --- |
 | gRPC `cn_market.v1` | `0.0.0.0:18312`，配置取自 `config/cn_kline_server.toml`。逻辑在 `cn_kline_server` 库里，独立二进制 `cn-kline-server` 仍可单独运行 |
-| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，`[dashboard]` 段指向 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页，没配看板时仍是内置的简易页） |
-| 常驻服务 `[[service]]` | 子进程，退出后按 2 秒起、最长 60 秒的退避自动重启：`cn-reference-ui`（Python，仅 127.0.0.1:18766，:8765 转发给它）、`cme-reference`（:8770）、`exchange-mcp`（:8780），以及 `mdl-replay`（默认关闭，按需在配置里启用） |
+| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、CME 参考数据 `/cme-reference` 和 `/api/cme-reference/*`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，`[dashboard]` 段指向 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页，没配看板时仍是内置的简易页） |
+| 常驻服务 `[[service]]` | 子进程，退出后按 2 秒起、最长 60 秒的退避自动重启：`cn-reference-ui`（Python，仅 127.0.0.1:18766，:8765 转发给它）、`exchange-mcp`（:8780），以及 `mdl-replay`（默认关闭，按需在配置里启用） |
 | 定时任务 `[[job]]` | 按时区和时刻排程，所有任务走同一个队列依次执行：`cn-daily`（上海 16:30）、`ib-kline-daily`（上海 09:30）、`cn-reference-daily`（上海 18:15）。每个任务各自发钉钉 |
 
 `cn-hfq-daily` 在上海 17:00 排队，随后按国内分钟归档水位更新主力连续 HFQ。见 [国内期货每日处理](cn_daily_and_kline.md#主力连续-hfq)。
+
+## CME 参考数据（`[cme_reference]`）
+
+Market Replay 主站在 `/cme-reference` 提供历史合约定义和交易状态查询，MCP 通过 `/api/cme-reference/*` 查询。`parsed_dir` 指向离线脚本生成的 Parquet 和覆盖范围摘要。查询以 UTC 日期筛选，读取 Parquet 时跳过时间范围外的行组。
 
 ## 参考数据 API（`[reference]` 段，2026-11-17 起 Rust）
 

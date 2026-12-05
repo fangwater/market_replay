@@ -157,6 +157,9 @@ async fn run(cfg: config::Config) -> Result<()> {
         data_dashboard::spawn_background(state.clone());
         http = http.merge(data_dashboard::router(state));
     }
+    if let Some(reference) = &cfg.cme_reference {
+        http = http.merge(cme_reference::router(&reference.parsed_dir));
+    }
     if let Some(b) = &cfg.backtest {
         let state = backtest_workbench::AppState::new(&b.config)?;
         http = http.merge(backtest_workbench::router(state));

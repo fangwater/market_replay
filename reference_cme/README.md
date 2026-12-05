@@ -105,12 +105,7 @@ job ID 保存在 `.core_six_definition_batch.json`，下载结果位于
 
 ## 前端查询
 
-```bash
-.venv/bin/python -m cme_reference.server
-```
-
-默认监听 `0.0.0.0:8770`。可通过 `CME_REFERENCE_HOST` 和
-`CME_REFERENCE_PORT` 调整地址。页面提供：
+从 Market Replay 看板进入「CME 交易参考」，地址为 `http://127.0.0.1:18313/cme-reference`。查询 API 位于 `/api/cme-reference` 下。页面提供：
 
 - 选定历史时点的有效单腿期货定义、合约规格与变更记录
 - 选定 UTC 日期和具体合约的 `status` 状态时间线
@@ -251,4 +246,4 @@ NYBOT、ICE、IPE、LME、EUREX、SGX 和 OSE 共 51 条关联代码。表分开
 
 ### 后台运行
 
-由 market_replay 的统一服务进程 `market-replay-server` 托管（服务 `cme-reference`，`0.0.0.0:8770`，见仓库根目录 `docs/market_replay_server.md`），不再单独注册 PM2。日志在 `/mnt/nvme-raid0-28t/fanghaizhou/market_replay_server/logs/service/cme-reference.log`。更新代码后在 `http://127.0.0.1:18313/admin` 重启该服务即可重载。
+查询模块 `crates/ref/cme_reference` 随 `market-replay-server` 构建和发布。配置项 `[cme_reference].parsed_dir` 指定 Parquet 和覆盖范围摘要的位置。离线下载、解析和核对命令仍在本目录执行。见仓库根目录 `docs/market_replay_server.md`。

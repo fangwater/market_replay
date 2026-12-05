@@ -26,10 +26,9 @@ from . import database, documentation
 
 ROOT = Path(__file__).resolve().parent.parent
 UPSTREAMS = {
-    "cn": os.environ.get("EXCHANGE_MCP_CN_URL", "http://127.0.0.1:8765").rstrip("/"),
-    "cme": os.environ.get("EXCHANGE_MCP_CME_URL", "http://127.0.0.1:8770").rstrip("/"),
-    # market_replay cn-kline-server HTTP (Rust); dominant contracts from the daily roll replay.
-    "cnmarket": os.environ.get("EXCHANGE_MCP_CN_MARKET_URL", "http://127.0.0.1:18313").rstrip("/"),
+    "cn": os.environ.get("EXCHANGE_MCP_CN_URL", "http://127.0.0.1:8765").rstrip("/") + "/api/v1",
+    "cme": os.environ.get("EXCHANGE_MCP_CME_URL", "http://127.0.0.1:18313").rstrip("/") + "/api/cme-reference",
+    "cnmarket": os.environ.get("EXCHANGE_MCP_CN_MARKET_URL", "http://127.0.0.1:18313").rstrip("/") + "/api/v1",
 }
 for _url in UPSTREAMS.values():
     _parts = urlsplit(_url)
@@ -97,7 +96,7 @@ async def get_json(source, path, **params):
     }
     try:
         async with httpx.AsyncClient(timeout=60, trust_env=False, follow_redirects=False) as client:
-            response = await client.get(UPSTREAMS[source] + "/api/v1/" + path, params=params)
+            response = await client.get(UPSTREAMS[source] + "/" + path, params=params)
         response.raise_for_status()
         return response.json()
     except httpx.HTTPStatusError as error:

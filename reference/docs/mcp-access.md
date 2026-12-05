@@ -185,7 +185,7 @@ pm2 stop cn-cme-exchange-mcp
 | `EXCHANGE_MCP_HOST` | `0.0.0.0` |
 | `EXCHANGE_MCP_PORT` | `8780` |
 | `EXCHANGE_MCP_CN_URL` | `http://127.0.0.1:8765` |
-| `EXCHANGE_MCP_CME_URL` | `http://127.0.0.1:8770` |
+| `EXCHANGE_MCP_CME_URL` | `http://127.0.0.1:18313` |
 | `EXCHANGE_MCP_ALLOWED_HOSTS` | 可补充逗号分隔主机名/IP；默认允许 localhost、127.0.0.1、本机主机名及其解析 IP |
 | `EXCHANGE_MCP_PYTHON` | 项目的 `.venv-mcp/bin/python` |
 
@@ -193,10 +193,10 @@ MCP 开启 Host/Origin 校验；使用自定义域名访问时需将该域名加
 
 当前 PM2 配置额外允许 `172.16.30.38`；更换服务器 IP 时同步更新 `ecosystem.mcp.config.cjs`。
 
-网关复用 CN 8765 / CME 8770 的 GET API。CME 官方时段和佣金只读访问指定的 PostgreSQL 16：Unix socket `/mnt/nvme-raid0-28t/fanghaizhou/postgresql/domestic_futures/16/run`、5433、`market_metadata`、`u171` peer 认证；连接 DSN 固定，不接受调用者或环境变量改写实例。连接强制 `default_transaction_read_only=on` 并设置语句超时，不创建、写入或修改任何表。
+网关复用国内参考数据的 `8765` 和 Market Replay 的 `18313/api/cme-reference/*` 查询接口。CME 官方时段和佣金只读访问指定的 PostgreSQL 16：Unix socket `/mnt/nvme-raid0-28t/fanghaizhou/postgresql/domestic_futures/16/run`、5433、`market_metadata`、`u171` peer 认证；连接 DSN 固定，不接受调用者或环境变量改写实例。连接强制 `default_transaction_read_only=on` 并设置语句超时，不创建、写入或修改任何表。
 
 `/health` 只表示网关存活；检查上游可用性用 `exchange_summary`，其中某一市场出现 `error` 时其他市场仍可查询。官方时段及佣金的数据库可用性需实际调用对应工具检查。
 
-原始 Web 看板仍在 CN `http://127.0.0.1:8765/` 和 CME `http://127.0.0.1:8770/`；统一网关仅提供查询工具，不转发同步、导入、审核或任意 URL/SQL 请求。
+Web 看板分别为国内 `http://127.0.0.1:8765/` 和 CME `http://127.0.0.1:18313/cme-reference`；统一网关仅提供查询工具，不转发同步、导入、审核或任意 URL/SQL 请求。
 
 协议实现参考：[官方 Python MCP SDK v1 文档](https://py.sdk.modelcontextprotocol.io/v1/)。网关将依赖固定在 v1，以避免 v2 API 变更影响现有运行。

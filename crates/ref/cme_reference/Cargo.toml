@@ -1,0 +1,16 @@
+[package]
+name = "cme_reference"
+version.workspace = true
+edition.workspace = true
+description = "CME historical contract definitions and trading status queries"
+
+[dependencies]
+anyhow = "1.0"
+arrow-array = "=54.3.1"
+arrow-schema = "=54.3.1"
+axum = "0.8"
+chrono = "0.4"
+parquet = { version = "=54.3.1", default-features = false, features = ["arrow", "zstd", "snap"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "sync"] }
