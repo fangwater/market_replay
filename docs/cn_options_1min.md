@@ -7,7 +7,7 @@
 - **输出根目录：** `/mnt/hdd-raid5-72t/liang_torch/cn_futures_option_data/baseline_data_1min`
 - **目录布局：** `{exchange}/{PRODUCT}/{TradDay:%Y%m%d}.parquet`（`exchange` 为小写 `ccfx`/`xdce`/`xgfe`/`xsge`/`xsie`/`xzce`，`PRODUCT` 为大写品种码）
 - **物理格式：** ZSTD 压缩、单 Row Group、按 `(contract_id, ts)` 严格升序去重（同键保留文件内最后一条 / 最大 `SeqNo`），先写同目录 `.tmp` 并校验 footer 行数后再原子 rename
-- **严格 9 列 Schema（零衍生列）：**
+- **9 列源字段与可空 `vwap`：**
 
 | 列名 | 类型 | 历史日包来源（商品 / 股指） | 每日 MDL 来源 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -20,6 +20,7 @@
 | `volume` | `double` | `volume` / `totalvolume` | `TotalVolume` | 本分钟成交手数 |
 | `amount` | `double` | `value` / `totalvalue` | `TotalValue` | 本分钟成交额（元，已含乘数） |
 | `open_interest` | `double` | `OPENINTS` / `openinterest` | `OpenInterest` | 分钟末持仓量 |
+| `vwap` | `double`，可空 | `value / (volume × 乘数)` | `TotalValue / (TotalVolume × 乘数)` | 零成交或成交额无效时为空。商品乘数取 PostgreSQL 已验证值，股指期权每点 100 元。`ZC` 保留 9 列源字段 |
 
 ## 切层与清洗规则
 
@@ -53,20 +54,16 @@ cn-options-1min run --config config/cn_options_1min.toml
 cn-options-1min verify-overlap --config config/cn_options_1min.toml --day 2026-08-03
 ```
 
-## 接入 `market-replay-server` 每日任务
+## 主力月期权比值底表
 
-提交并通过 `scripts/deploy-release.sh <commit>` 部署后，可在 `config/market_replay_server.toml` 中追加如下 `[[job]]`：
+`scripts/cn_option_ratio_baseline.py` 写入 `/mnt/hdd-raid5-72t/liang_torch/cn_option_factor_1min/futures_guide/{PRODUCT}.parquet`，当前覆盖 72 个期货品种。股指期权 `IO`、`HO`、`MO` 分别按 `IF`、`IH`、`IM` 的主力合约匹配。`ZC` 仅保有期权合约底表。
 
-```toml
-[[job]]
-name = "cn-options-1min-daily"
-description = "国内商品与股指期权 1 分钟底表：每日通联 MDL 增量清洗为 baseline_data_1min Parquet（钉钉）"
-cwd = "/home/fanghaizhou/market_replay"
-command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/cn-options-1min"
-args = ["run", "--config", "/home/fanghaizhou/market_replay/config/cn_options_1min.toml"]
-schedule = { tz = "Asia/Shanghai", at = ["18:30"] }
-timeout_minutes = 90
-```
+- 每个交易日读取 `cn-daily` 已发布的主力表中的 `instrument_id`。价格取该合约原始 1 分钟底表的 `close`，按相同 `ts` 在同月份中分别选看涨、看跌各一张。距离相同时取更低执行价，同执行价优先常规系列。零成交但有有效收盘价的期权可以参与匹配。
+- `dominant_near_atm_premium_ratio` 和 `close` 同为 `(看涨收盘价 + 看跌收盘价) / 期货收盘价`。`open`、`high`、`low` 采用两腿对应分钟价格之和除以同一个期货收盘价。`high`、`low` 是分钟汇总的上下界。成交量、成交额、持仓均取两腿之和。
+- 底表保留主力期货的每个已有分钟及左端点 `ts`。缺任一腿时，期权合约、执行价和数值字段一并为空。整根分钟在 `ts + 60` 秒可用。底表保留原始时点和价格口径。
+- `market-replay-server` 在上海 18:30 运行 `cn-options-1min-daily`，18:45 运行 `cn-option-ratio-daily`，共用每日任务队列。比值日更以上游已完成的交易日为上限。历史输入分区有补写或改写时重建受影响品种，其余品种保留已算结果并追加新交易日。
+
+可从仓库根目录运行 `python3 scripts/cn_option_ratio_baseline.py`。需 NumPy 与 PyArrow。回补或核对指定区间时，使用 `--end`，并可用 `--start`、`--product` 和独立 `--output` 生成样本。
 
 ## 全量回补与验收记录（2026-11-27 首轮商品 + 2026-12-01 接入中金所股指）
 

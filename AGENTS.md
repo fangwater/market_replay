@@ -49,8 +49,9 @@
 - **重叠窗口与切层（2026-11-27 落地商品，2026-12-01 扩展中金所股指）：** 硬切层 `cutoff_day = 2026-07-31`（`<= 2026-07-31` 仅读历史日包，`>= 2026-08-01` 仅读每日 MDL）。重叠日 `2026-08-03` 全 6 所对账显示 `xdce`/`xgfe`/`xsge`/`xsie` 共 671 万行键 100% 一致且 OHLCVA 0 差异，`ccfx` `09:31..=14:57` 全 0 差异（`HO`/`MO` `14:58–14:59` 集合竞价占位行及 `15:00` 收盘撮合价/持仓存在源差异），`xzce` 历史日包在 `15:00` 存在负成交额异常而每日 MDL 正常。
 - **清洗二进制与产物（`crates/cn/cn_options_1min`，bin `cn-options-1min`，配置 `config/cn_options_1min.toml`，文档 [docs/cn_options_1min.md](docs/cn_options_1min.md)）：**
   - 输出目录：`/mnt/hdd-raid5-72t/liang_torch/cn_futures_option_data/baseline_data_1min/{exchange}/{PRODUCT}/{TradDay:%Y%m%d}.parquet`（ZSTD、单 Row Group、按 `(contract_id, ts)` 严格升序去重保留最后一条）。
-  - 严格 **9 列**（零衍生列）：`contract_id, ts, open, high, low, close, volume, amount, open_interest`；`ts` 为通联右端点 `- 60s`（对齐期货 `baseline_data_1min` 左端点）；商品剔除 `09:00`/`21:00` 集合竞价分钟，中金所股指保留 `09:31..=11:30`、`13:01..=15:00`（剔除 `09:30` 集合竞价分钟，与期货 `ccfx/IF` 240 根 bar 完全对齐），保留连续段内 `volume=0` 行；统一 `XSIE` 历史日包品种前缀为小写以对齐每日 MDL。
-  - 状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。2026-12-01 已完成全 6 所回补与增量追平：`2017-03-31`–`2026-11-30` 共 2,347 个交易日、73 品种（含 `ccfx` `HO`/`IO`/`MO` 1,681 天、3,693 文件、2.10 亿行）、65,293 文件、81.44 亿行、7.8 GB。待提交并通过 `scripts/deploy-release.sh` 部署后，再将 `cn-options-1min-daily` 写入 `config/market_replay_server.toml`。
+  - 9 列源字段 `contract_id, ts, open, high, low, close, volume, amount, open_interest`，有乘数的品种追加可空 `vwap`。`ts` 为通联右端点 `- 60s`（对齐期货 `baseline_data_1min` 左端点）；商品剔除 `09:00`/`21:00` 集合竞价分钟，中金所股指保留 `09:31..=11:30`、`13:01..=15:00`（剔除 `09:30` 集合竞价分钟，与期货 `ccfx/IF` 240 根 bar 完全对齐），保留连续段内 `volume=0` 行；统一 `XSIE` 历史日包品种前缀为小写以对齐每日 MDL。
+  - 状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。`cn-options-1min-daily` 由 `market-replay-server` 在上海 18:30 调度。
+- **主力月 1 分钟期权比值：** `cn-option-ratio-daily` 在上海 18:45 读取 `cn-daily` 已发布的主力合约和原始期货分钟线，从同月期权按分钟配最邻近的看涨、看跌，将未 shift 的比值和两腿量额持仓合计写到 `/mnt/hdd-raid5-72t/liang_torch/cn_option_factor_1min/futures_guide/{PRODUCT}.parquet`，缺配对留空。当前 72 个期货品种。口径见 [期权底表文档](docs/cn_options_1min.md#主力月期权比值底表)。
 - **历史日包格式：** 商品 `.zip` 内含 `future_opt_priceminYYYYMMDD.txt`（14 列，`CLEARINGDAY, TDATE, CONTRACTID, MARKET, Offset, bartime, closeprice, openprice, highprice, lowprice, volume, value, vwap, OPENINTS`）；股指 `.zip` 内含 `idx_opt_priceminYYYYMMDD.txt`（12 列，`tdate, instrumentid, market, bartime, openprice, highprice, lowprice, closeprice, totalvolume, totalvalue, openinterest, vwap`）。
 - **每日 MDL 文件与交易所对应（商品与股指期权 1 分钟）：**
   - `mdl_13_40_0.csv`（郑商所 `XZCE`）、`mdl_13_42_0.csv`（大商所 `XDCE`）、`mdl_13_61_0.csv`（上期所 `XSGE`）：纯 1 分钟线，13 列（无 `Unit` 列）；对应的 `_41`、`_43`、`_62` 是 3/5/15 分钟等多周期文件，1 分钟清洗不读。
@@ -120,7 +121,7 @@
 | `crates/cn/cn_futures_l2` | 从 mkt_signal `685896ce` 迁入：通联 → RocksDB 回放，以及 1s / 1min / ylabel / hfq 导出 |
 | `crates/cn/cn_futures_trim` | 从 mkt_signal `eb58eaf4` 迁入：按 reference 服务的交易时段快照裁剪 parquet |
 | `crates/cn/cn_daily` | 每日任务 `cn-daily`：回放、导出、裁剪、分桶、审计、钉钉通知，见 [docs/cn_daily_and_kline.md](docs/cn_daily_and_kline.md) |
-| `crates/cn/cn_options_1min` | 国内商品期权 1 分钟清洗 `cn-options-1min`：历史日包 + 每日 MDL -> 严格 9 列 `baseline_data_1min` Parquet，见 [docs/cn_options_1min.md](docs/cn_options_1min.md) |
+| `crates/cn/cn_options_1min` | 国内商品与股指期权 1 分钟清洗 `cn-options-1min`：历史日包 + 每日 MDL -> `baseline_data_1min` Parquet，见 [docs/cn_options_1min.md](docs/cn_options_1min.md) |
 | `crates/cn/cn_kline_server` + `crates/proto/cn_market_proto` | gRPC `cn_market.v1` 分钟线服务（读 parquet，不做 Binance 兼容） |
 | `crates/common/dingtalk` | 钉钉机器人客户端（凭据只从环境变量读取） |
 | `crates/core/cme_roll_metadata` | 共享：CME 换月元数据（mkt_signal 根 crate 的 `cme_features_1min_hfq` 也在用） |

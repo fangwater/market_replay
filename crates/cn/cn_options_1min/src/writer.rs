@@ -29,7 +29,11 @@ pub fn schema() -> Arc<Schema> {
 /// 1. Write single-row-group ZSTD parquet to a sibling `.tmp` file.
 /// 2. Sync to disk and verify parquet footer row count.
 /// 3. Rename over `target`.
-pub fn write_day_parquet(target: &Path, rows: &[OptionBarRow]) -> Result<()> {
+pub fn write_day_parquet(
+    target: &Path,
+    rows: &[OptionBarRow],
+    multiplier: Option<f64>,
+) -> Result<()> {
     if rows.is_empty() {
         bail!("refusing to write empty parquet {}", target.display());
     }
@@ -62,7 +66,7 @@ pub fn write_day_parquet(target: &Path, rows: &[OptionBarRow]) -> Result<()> {
     }
 
     let sch = schema();
-    let batch = RecordBatch::try_new(
+    let mut batch = RecordBatch::try_new(
         sch.clone(),
         vec![
             Arc::new(StringArray::from(cids)),
@@ -76,6 +80,21 @@ pub fn write_day_parquet(target: &Path, rows: &[OptionBarRow]) -> Result<()> {
             Arc::new(Float64Array::from(ois)),
         ],
     )?;
+    if let Some(multiplier) = multiplier {
+        let prices: Float64Array = rows
+            .iter()
+            .map(|row| {
+                let vwap = row.amount / (row.volume * multiplier);
+                (row.volume.is_finite() && row.volume > 0.0 && row.amount > 0.0 && vwap.is_finite())
+                    .then_some(vwap)
+            })
+            .collect();
+        let mut fields = sch.fields().to_vec();
+        fields.push(Arc::new(Field::new("vwap", DataType::Float64, true)));
+        let mut columns = batch.columns().to_vec();
+        columns.push(Arc::new(prices));
+        batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
+    }
 
     let tid = format!("{:?}", std::thread::current().id())
         .chars()
@@ -90,7 +109,7 @@ pub fn write_day_parquet(target: &Path, rows: &[OptionBarRow]) -> Result<()> {
             .set_compression(Compression::ZSTD(ZstdLevel::default()))
             .set_max_row_group_size(n.max(1))
             .build();
-        let mut writer = ArrowWriter::try_new(file, sch, Some(props))?;
+        let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(props))?;
         writer.write(&batch)?;
         let file = writer.into_inner()?;
         file.sync_all()
@@ -142,10 +161,10 @@ mod tests {
             open_interest: 350.0,
             seq: 0,
         }];
-        write_day_parquet(&out, &rows).unwrap();
+        write_day_parquet(&out, &rows, Some(10.0)).unwrap();
         let reader = SerializedFileReader::new(File::open(&out).unwrap()).unwrap();
         let meta = reader.metadata().file_metadata();
         assert_eq!(meta.num_rows(), 1);
-        assert_eq!(meta.schema_descr().num_columns(), 9);
+        assert_eq!(meta.schema_descr().num_columns(), 10);
     }
 }

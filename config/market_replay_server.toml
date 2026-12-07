@@ -95,6 +95,24 @@ schedule = { tz = "Asia/Shanghai", at = ["18:00"] }
 timeout_minutes = 120
 
 [[job]]
+name = "cn-options-1min-daily"
+description = "国内商品与股指期权：通联期权合约 1 分钟底表增量归档（钉钉）"
+cwd = "/home/fanghaizhou/market_replay"
+command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/cn-options-1min"
+args = ["run", "--config", "/home/fanghaizhou/market_replay/config/cn_options_1min.toml"]
+schedule = { tz = "Asia/Shanghai", at = ["18:30"] }
+timeout_minutes = 90
+
+[[job]]
+name = "cn-option-ratio-daily"
+description = "国内期权：按已发布期货主力月和原价配对看涨、看跌，生成 1 分钟比值底表"
+cwd = "/home/fanghaizhou/market_replay"
+command = "/mnt/nvme-raid0-28t/fanghaizhou/miniforge3/bin/python3"
+args = ["scripts/cn_option_ratio_baseline.py"]
+schedule = { tz = "Asia/Shanghai", at = ["18:45"] }
+timeout_minutes = 90
+
+[[job]]
 name = "l2-daily"
 enabled = false
 description = "L2 250ms：新的 Normalized LL2 日包 -> 洗库 -> 交付 parquet -> 增量目录索引（只在失败时推钉钉）"

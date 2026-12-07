@@ -1,4 +1,5 @@
 use crate::config::{Config, DaySummary, State};
+use crate::multipliers::{load_multipliers, Multipliers};
 use crate::parse::{
     parse_hist_tsv, parse_mdl_csv, sort_and_dedup_keep_last, Exchange, OptionBarRow,
     PartitionedBars, MDL_CHANNELS,
@@ -258,6 +259,7 @@ fn publish_day(
     day: NaiveDate,
     source_tag: &str,
     mut partitioned: PartitionedBars,
+    multipliers: &Multipliers,
 ) -> Result<DaySummary> {
     let day_str = day.format("%Y%m%d").to_string();
     let mut files = 0usize;
@@ -273,12 +275,19 @@ fn publish_day(
             continue;
         }
         dedup_dropped += sort_and_dedup_keep_last(&mut rows);
+        let multiplier = multipliers.get(&key).copied();
         let (exchange, product) = key;
         let target: PathBuf = out_root
             .join(exchange.dir_name())
             .join(&product)
             .join(format!("{day_str}.parquet"));
-        write_day_parquet(&target, &rows)?;
+        if multiplier.is_none() && product != "ZC" {
+            eprintln!(
+                "[VWAP] missing verified multiplier for {}/{product} on {day}",
+                exchange.dir_name()
+            );
+        }
+        write_day_parquet(&target, &rows, multiplier)?;
         files += 1;
         total_rows += rows.len();
     }
@@ -356,6 +365,7 @@ pub fn backfill_hist(
     if total == 0 {
         return Ok(());
     }
+    let multipliers = load_multipliers(only_exchange)?;
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers.clamp(1, 8))
@@ -366,7 +376,7 @@ pub fn backfill_hist(
         todo.par_iter().try_for_each(|(day, urls)| -> Result<()> {
             let c = build_http_client()?;
             let bars = load_hist_day(&c, *day, urls, only_exchange)?;
-            let summary = publish_day(&cfg.out_root, *day, "hist_zip", bars)?;
+            let summary = publish_day(&cfg.out_root, *day, "hist_zip", bars, &multipliers)?;
             let idx = done_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if update_state {
                 let mut st = state.lock().unwrap();
@@ -460,6 +470,7 @@ pub fn backfill_daily(
     if total == 0 {
         return Ok(Vec::new());
     }
+    let multipliers = load_multipliers(only_exchange)?;
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers.clamp(1, 8))
@@ -472,7 +483,7 @@ pub fn backfill_daily(
             let c = build_http_client()?;
             let bars =
                 load_daily_trad_day(&c, &cfg.daily_base_url, &all_cal_dirs, *day, only_exchange)?;
-            let summary = publish_day(&cfg.out_root, *day, "daily_mdl", bars)?;
+            let summary = publish_day(&cfg.out_root, *day, "daily_mdl", bars, &multipliers)?;
             let idx = done_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if update_state {
                 let mut st = state.lock().unwrap();

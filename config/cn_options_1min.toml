@@ -1,7 +1,7 @@
 # Domestic futures & index options 1-minute baseline cleaner (cn-options-1min).
 # Output layout mirrors futures baseline_data_1min:
 #   <out_root>/{ccfx,xdce,xgfe,xsge,xsie,xzce}/{PRODUCT}/{YYYYMMDD}.parquet
-# Exact 9 columns:
+# Source columns followed by nullable vwap for the 72 factor products:
 #   contract_id, ts, open, high, low, close, volume, amount, open_interest
 out_root = "/mnt/hdd-raid5-72t/liang_torch/cn_futures_option_data/baseline_data_1min"
 hist_base_url = "http://10.61.20.12/public/data/massive/future-data/tonglian-opt-etf-2009-2025/future_opt_pricemin/"
