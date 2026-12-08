@@ -35,6 +35,7 @@ else:
     from usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 
 SOURCE = "LSEG Normalized Time and Sales"
+SCHEMA_VERSION = 2
 VENUES = {"O": "NASDAQ", "N": "NYSE", "P": "ARCA", "BAT": "BZX"}
 SOURCE_FIELDS = {"#RIC": pa.string(), "Type": pa.string(), "Date-Time": pa.timestamp("ns", "UTC"),
                  "Price": pa.string(), "Volume": pa.string()}
@@ -166,6 +167,7 @@ class Minute:
 
 def minute_table(path, file, session):
     minutes = {}
+    observed_minutes = set()
     stats = dict(source_rows=0, rth_trade_rows=0, rejected_trade_rows=0, rth_correction_rows=0)
     start, close = (pa.scalar(t, pa.timestamp("s", "UTC")) for t in session)
     convert = arrow_csv.ConvertOptions(include_columns=list(SOURCE_FIELDS), column_types=SOURCE_FIELDS,
@@ -182,6 +184,8 @@ def minute_table(path, file, session):
             if pc.any(pc.fill_null(pc.not_equal(ric, file.ric), True)).as_py():
                 raise ValueError("unexpected RIC in LSEG source file")
             in_session = pc.and_(pc.greater_equal(stamp, start), pc.less(stamp, close))
+            session_ns = pc.cast(pc.filter(stamp, in_session), pa.int64())
+            observed_minutes.update(minute * 60 for minute in pc.unique(pc.divide(session_ns, NS_PER_MINUTE)).to_pylist())
             corrections = pc.filter(types, pc.and_(in_session, pc.equal(types, "Correction")))
             stats["rth_correction_rows"] += len(corrections)
             selected = pc.and_(in_session, pc.equal(types, "Trade"))
@@ -202,15 +206,20 @@ def minute_table(path, file, session):
                 if bar is None:
                     bar = minutes[ts] = Minute(ns, ns, price, price, price, price)
                 bar.add(ns, price, volume)
-    records = [dict(ric=file.ric, venue=file.venue, ts=ts, open=bar.open, high=bar.high, low=bar.low,
-                    close=bar.close, volume=bar.volume, amount=bar.amount, count=bar.count,
-                    vwap=bar.amount / bar.volume, n_seconds=60) for ts, bar in sorted(minutes.items())]
+    records = []
+    for ts in sorted(observed_minutes):
+        bar = minutes.get(ts)
+        values = (dict(open=bar.open, high=bar.high, low=bar.low, close=bar.close, volume=bar.volume,
+                       amount=bar.amount, count=bar.count, vwap=bar.amount / bar.volume) if bar else
+                  dict(volume=0.0, amount=0.0, count=0))
+        records.append(dict(ric=file.ric, venue=file.venue, ts=ts, n_seconds=60, **values))
     return pa.Table.from_pylist(records, schema=SCHEMA), stats
 
 
 def read_manifest(partition):
     try:
-        return json.loads((partition / "manifest.json").read_text())
+        manifest = json.loads((partition / "manifest.json").read_text())
+        return manifest if manifest.get("schema_version") == SCHEMA_VERSION else None
     except FileNotFoundError:
         return None
 
@@ -231,7 +240,8 @@ def publish(root, file, session, table, stats, remote, source_hash):
             pq.write_table(result, stage / name, compression="zstd")
             with (stage / name).open("rb") as saved:
                 hashes[name] = hashlib.file_digest(saved, "sha256").hexdigest()
-        manifest = dict(source=SOURCE, source_url=file.url, remote=remote, listing_stamp=file.listing_stamp,
+        manifest = dict(source=SOURCE, schema_version=SCHEMA_VERSION, source_url=file.url,
+                        remote=remote, listing_stamp=file.listing_stamp,
                         compressed_source_sha256=source_hash, ric=file.ric, venue=file.venue, session=str(file.day),
                         open_ts=session[0], close_ts=session[1], trade_corrections_applied=False,
                         rows={name: len(result) for name, result in tables.items()}, sha256=hashes, **stats)

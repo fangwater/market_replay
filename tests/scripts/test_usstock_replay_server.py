@@ -34,7 +34,7 @@ ABC.N,Quote,2026-11-16T14:30:01Z,105,3
 ABC.N,Correction,2026-11-16T14:30:02Z,100,2
 ABC.N,Trade,2026-11-16T14:31:00Z,99,1
 ABC.N,Trade,2026-11-16T14:32:00Z,,3
-ABC.N,Trade,2026-11-16T14:33:00Z,102,4
+ABC.N,Trade,2026-11-16T14:34:00Z,102,4
 ABC.N,Trade,2026-11-16T21:00:00Z,200,100
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -44,15 +44,16 @@ ABC.N,Trade,2026-11-16T21:00:00Z,200,100
             table, stats = replay.minute_table(source, file, session)
             self.assertEqual(stats, dict(source_rows=9, rth_trade_rows=5, rejected_trade_rows=1,
                                          rth_correction_rows=1))
-            self.assertEqual(table["ts"].to_pylist(), [start, start + 60, start + 180])
-            self.assertEqual(table["open"].to_pylist(), [100, 99, 102])
-            self.assertEqual(table["close"].to_pylist(), [101, 99, 102])
+            self.assertEqual(table["ts"].to_pylist(), [start, start + 60, start + 120, start + 240])
+            self.assertEqual(table["open"].to_pylist(), [100, 99, None, 102])
+            self.assertEqual(table["close"].to_pylist(), [101, 99, None, 102])
+            self.assertEqual(table["count"].to_pylist(), [2, 1, 0, 1])
             manifest = replay.publish(root, file, session, table, stats, {"bytes": 1}, "source hash")
             partition = file.partition(root)
             first = partition.resolve()
             self.assertEqual(manifest, replay.publish(root, file, session, table, stats, {"bytes": 1}, "source hash"))
             self.assertEqual(partition.resolve(), first)
-            self.assertEqual(manifest["rows"], {"1min": 3, "5min": 2, "15min": 2, "1h": 2, "1day": 1})
+            self.assertEqual(manifest["rows"], {"1min": 4, "5min": 2, "15min": 2, "1h": 2, "1day": 1})
             bar, = replay.pq.read_table(partition / "baseline_data_1day.parquet").to_pylist()
             self.assertEqual([bar[key] for key in ("open", "high", "low", "close", "volume", "amount", "count")],
                              [100, 102, 99, 102, 10, 1010, 4])
