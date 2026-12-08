@@ -73,12 +73,12 @@
 
 ## 统一服务进程 market-replay-server（2026-11-16 起）
 
-用户要求"集中到一个 server 来管理，不要 PM2 启动很多东西"。PM2 里属于本项目的只有 `market-replay-server` 和数据库 `pg-domestic-futures`。说明见 [docs/market_replay_server.md](docs/market_replay_server.md)。
+期货、期权及其参考数据由 `market-replay-server` 统一管理，数据库 `pg-domestic-futures` 由 PM2 直接管理。2026-12-08 用户要求美股由独立的 PM2 服务 `usstock-replay-server` 处理。说明见 [期货服务](docs/market_replay_server.md) 和 [美股服务](docs/usstock_replay_server.md)。
 
 - **对外接口：** gRPC `cn_market.v1` 在 :18312；HTTP 在 :18313，提供主力合约 API、管理 API `/api/admin/*`，以及数据看板“数据处理进度与品种查询”（`crates/web/data_dashboard`，页面在 `/`，接口 `/api/dashboard/*`，配置 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页）。看板严格只读：catalog.sqlite 以 read_only+immutable 打开，PostgreSQL 只走 `default_transaction_read_only` 的 psql，NFS 只做少量 readdir，后台一个任务按固定间隔刷新。页面顶部的“任务进度”表只回答“跑完了没有”（任务、状态、数据到、最近一次结束、下次运行；状态取自 `/api/admin/status`，“数据到”取自各数据集已读取的进度，`size-thresholds-monthly` 另读阈值目录的月份目录列表），“换月”页只读 `/api/v1/dominant`（外加对当天换月品种的一次历史请求，用来取旧合约）；两者都没有新增访问类型。
 - **常驻服务：** CME 参考数据由主进程在 :18313 提供。MCP（:8780）、国内参考数据 Python 页面和按需启用的 `mdl-replay` 是子进程，退出后按退避重启。
 - **国内盘中分钟缓存：** `cn-minute-cache` 由 Market Replay 托管为独立子进程，消费六家交易所的公司 ZMQ 单腿期货行情，把闭合的 baseline_1min 按 Protobuf 写到 NVMe RocksDB。主进程用只读 secondary 从 `GetMinuteBars` 补齐连续缺口。保留一个原生交易日，盘后归档成功后自动清理。见 [盘中分钟缓存](docs/cn_intraday_cache.md)。
-- **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。以后新的任务（例如 lseg-daily）只在 `config/market_replay_server.toml` 里加 `[[job]]`，**不得再单独注册 PM2 进程**。
+- **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。期货与期权的新任务继续在 `config/market_replay_server.toml` 里加 `[[job]]`。
 - **生产二进制：** 只从 `/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin` 运行，由 `scripts/deploy-release.sh <commit>` 从干净的 checkout 构建。不得让生产配置指向 `target/release`，因为 worktree 和开发构建共用这个目录。
 - 切换前的 PM2 进程列表保存在 `/mnt/nvme-raid0-28t/fanghaizhou/pm2_jlist_before_unify_20261116.json`（权限 600，内含环境变量）。各项目自己的 `ecosystem*.cjs` 和 `pm2-start.sh` 已删除，以免重复启动。
 
@@ -177,6 +177,10 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 - `crates/usstock/usstock_lseg_raw_replay`：通用 RAW zstd staging、带类型的事件回放、校验器、schema 打印、Python 正确性基准和审计夹具。
 
 数据契约和审计结果文档仍放在 `/home/fanghaizhou/preprocess/data_format/lseg/`。不得把回放实现加回 `preprocess`。
+
+### 美股日更服务（2026-12-08 起）
+
+`usstock-replay-server` 由 PM2 独立管理，从只读 IB MySQL `minute_data_stock` 生成 `1min`、`5min`、`15min`、`1h`、`1day` 底表。按纽约常规交易日发布到 `usstock_data/ib_baseline`，独立于 LSEG RAW 和 Nasdaq 单场所历史表。运行和产物契约见 [美股服务](docs/usstock_replay_server.md)。
 
 ### 新品种接入流程（以 2026-11-15 的 SO 为例）
 

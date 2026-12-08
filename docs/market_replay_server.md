@@ -1,6 +1,6 @@
 # market-replay-server：统一服务进程
 
-2026-11-16 起，本项目只有一个常驻进程 `market-replay-server`（代码 `crates/server/market_replay_server`，配置 `config/market_replay_server.toml`）。PM2 里属于本项目的只剩它和数据库 `pg-domestic-futures`：
+期货、期权和参考数据由 `market-replay-server` 集中管理（代码 `crates/server/market_replay_server`，配置 `config/market_replay_server.toml`）。PM2 还直接管理数据库 `pg-domestic-futures` 和独立的美股盘后服务。 [美股服务](usstock_replay_server.md)
 
 ```bash
 ./scripts/market_replay_server.sh start --execute   # 首次注册

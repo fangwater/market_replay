@@ -1,0 +1,7 @@
+output_root = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/ib_baseline"
+ib_env = "/home/fanghaizhou/.config/market_replay/ib_mysql.env"
+start_date = 2026-12-01
+status_port = 18314
+settle_minutes = 240
+refresh_sessions = 3
+poll_seconds = 900

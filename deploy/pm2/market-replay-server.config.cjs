@@ -1,5 +1,4 @@
-// The single PM2 app of market_replay (besides pg-domestic-futures).
-// It serves gRPC :18312 + HTTP :18313, supervises the reference / CME / MCP
+// market-replay-server serves gRPC :18312 + HTTP :18313 and supervises reference / CME / MCP
 // services and runs the daily jobs; see config/market_replay_server.toml.
 // Start: pm2 start deploy/pm2/market-replay-server.config.cjs && pm2 save
 module.exports = {
