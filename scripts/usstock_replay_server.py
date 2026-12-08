@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import signal
 import tempfile
@@ -224,6 +225,21 @@ def read_manifest(partition):
         return None
 
 
+def publish_frequency_paths(root, file):
+    partition = file.partition(root)
+    for frequency in ("1min", *FREQUENCIES):
+        family = f"baseline_data_{frequency}"
+        source = partition / f"{family}.parquet"
+        path = root / family / file.venue / file.ric / f"{file.label}.parquet"
+        target = Path(os.path.relpath(source, path.parent))
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        if path.is_symlink() and path.readlink() == target:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+
+
 def publish(root, file, session, table, stats, remote, source_hash):
     partition = file.partition(root)
     versions = partition.parent / ".versions"
@@ -258,6 +274,7 @@ def publish(root, file, session, table, stats, remote, source_hash):
                 pending.replace(partition)
             finally:
                 pending.unlink(missing_ok=True)
+    publish_frequency_paths(root, file)
     return manifest
 
 
@@ -309,8 +326,12 @@ def run(config, start, end, rics, stop, status):
         old = None
         try:
             old = read_manifest(file.partition(config.output_root))
-            if stop.is_set() or (old and file.day not in recent and old["listing_stamp"] == file.listing_stamp):
+            if stop.is_set():
                 return file, old, None
+            if old:
+                publish_frequency_paths(config.output_root, file)
+                if file.day not in recent and old["listing_stamp"] == file.listing_stamp:
+                    return file, old, None
             return file, process_file(config.output_root, file, windows[file.day], old, scratch), None
         except Exception as error:
             logging.error("%s %s %s", file.day, file.ric, error)

@@ -4,7 +4,9 @@
 
 ## 底表
 
-输出根为 `/mnt/hdd-raid5-72t/liang_torch/usstock_data/lseg_tas_baseline`。每个 `{venue}/{RIC}/YYYYMMDD/` 内有 `baseline_data_{1min,5min,15min,1h,1day}.parquet` 和 `manifest.json`。`venue` 表示 RIC 市场。清单记录源 URL、HTTP 指纹、gzip SHA-256、逐笔处理计数、五份文件行数和 SHA-256。证券日目录链接在五份文件和清单写全后切换。跨频率读取同一快照时，先解析证券日目录的实际路径，再打开该路径下的文件。
+输出根为 `/mnt/hdd-raid5-72t/liang_torch/usstock_data/lseg_tas_baseline`。按 `baseline_data_{1min,5min,15min,1h,1day}/{venue}/{RIC}/YYYYMMDD.parquet` 读取各频率的非 RAW 底表，`venue` 表示 RIC 市场。各入口用相对链接指向同一证券日分区，源修订发布后随该分区一起更新。
+
+`{venue}/{RIC}/YYYYMMDD/` 包含五份 Parquet 和 `manifest.json`。清单记录源 URL、HTTP 指纹、gzip SHA-256、逐笔处理计数、五份文件行数和 SHA-256。证券日目录链接在五份文件和清单写全后切换。跨频率读取同一快照时，先解析证券日目录的实际路径，再打开该路径下的文件。
 
 - 分钟表从 RTH 内带正价量的 `Trade` 行计算 OHLC、成交量、成交额、成交笔数和 VWAP。同时间戳依源行顺序决定开收价。清单单独计数更正消息，量价按源成交打印口径发布。
 - `ts` 为首个组成分钟的 UTC Unix 秒，`n_seconds` 是实际参与聚合的分钟数乘以 60。有源行情但无有效成交的分钟保留，量额笔数为零，OHLC 和 VWAP 为空。整分钟没有源行情才留缺并断段。盘中从连续段首切分，末尾短 bar 保留。日线从同一交易日的有效分钟直接聚合。NYSE 日历定义夏令时、休市和提前收盘。

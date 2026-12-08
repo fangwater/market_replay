@@ -54,9 +54,18 @@ ABC.N,Trade,2026-11-16T21:00:00Z,200,100
             self.assertEqual(manifest, replay.publish(root, file, session, table, stats, {"bytes": 1}, "source hash"))
             self.assertEqual(partition.resolve(), first)
             self.assertEqual(manifest["rows"], {"1min": 4, "5min": 2, "15min": 2, "1h": 2, "1day": 1})
-            bar, = replay.pq.read_table(partition / "baseline_data_1day.parquet").to_pylist()
+            paths = {frequency: root / f"baseline_data_{frequency}" / "NYSE" / "ABC.N" / "20261116.parquet"
+                     for frequency in manifest["rows"]}
+            for frequency, path in paths.items():
+                self.assertEqual(path.resolve(), first / f"baseline_data_{frequency}.parquet")
+            bar, = replay.pq.read_table(paths["1day"]).to_pylist()
             self.assertEqual([bar[key] for key in ("open", "high", "low", "close", "volume", "amount", "count")],
                              [100, 102, 99, 102, 10, 1010, 4])
             replay.publish(root, file, session, table, stats, {"bytes": 2}, "revised hash")
             self.assertNotEqual(partition.resolve(), first)
             self.assertEqual(json.loads((first / "manifest.json").read_text()), manifest)
+            for frequency, path in paths.items():
+                self.assertEqual(path.resolve(), partition.resolve() / f"baseline_data_{frequency}.parquet")
+            paths["1day"].unlink()
+            replay.publish_frequency_paths(root, file)
+            self.assertTrue(paths["1day"].is_file())
