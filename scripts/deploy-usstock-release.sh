@@ -12,7 +12,7 @@ fi
 if [[ ! -d "$release" ]]; then
   staging=$(mktemp -d "$deploy/releases/.building.XXXXXXXX")
   trap 'rm -r -- "$staging"' EXIT
-  git -C "$repo" archive "$commit" scripts/usstock_replay_server.py deploy/usstock-replay-requirements.txt | tar -x -C "$staging"
+  git -C "$repo" archive "$commit" scripts/usstock_replay_server.py scripts/usstock_aggregate_baseline.py deploy/usstock-replay-requirements.txt | tar -x -C "$staging"
   "$deploy/venv/bin/python" -m pip install -r "$staging/deploy/usstock-replay-requirements.txt"
   mv -T "$staging" "$release"
   trap - EXIT

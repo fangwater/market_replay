@@ -1,88 +1,254 @@
 #!/usr/bin/env python3
-"""Archive the IB US stock and ETF minute feed and serve local job status."""
+"""Build US-stock baselines from LSEG Normalized Time and Sales daily ticks."""
 
 import argparse
-import calendar
 import fcntl
+import gzip
 import hashlib
 import json
 import logging
 import math
-import os
+import re
 import signal
 import tempfile
 import tomllib
-from contextlib import ExitStack, contextmanager
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import groupby
 from pathlib import Path
 from threading import Event, Thread
-from typing import NamedTuple
+from urllib.parse import quote, unquote
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pandas_market_calendars as market_calendars
 import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.csv as arrow_csv
 import pyarrow.parquet as pq
-import pymysql
 
-SOURCE = "ib_data.minute_data_stock"
-FREQUENCIES = {"1min": 1, "5min": 5, "15min": 15, "1h": 60, "1day": None}
+if __package__:
+    from .usstock_aggregate_baseline import FREQUENCIES, aggregate_table
+else:
+    from usstock_aggregate_baseline import FREQUENCIES, aggregate_table
+
+SOURCE = "LSEG Normalized Time and Sales"
+VENUES = {"O": "NASDAQ", "N": "NYSE", "P": "ARCA", "BAT": "BZX"}
+SOURCE_FIELDS = {"#RIC": pa.string(), "Type": pa.string(), "Date-Time": pa.timestamp("ns", "UTC"),
+                 "Price": pa.string(), "Volume": pa.string()}
 SCHEMA = pa.schema([
-    ("con_id", pa.string()), ("symbol", pa.string()), ("exchange", pa.string()),
-    ("ts", pa.int64()), ("end_ts", pa.int64()), ("open", pa.float64()),
-    ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
-    ("volume", pa.float64()), ("source_minutes", pa.int32()),
-], metadata={b"source": SOURCE.encode(), b"session": b"NYSE RTH", b"time_unit": b"UTC Unix seconds",
-             b"baseline_version": b"1"})
+    ("ric", pa.string()), ("venue", pa.string()), ("ts", pa.int64()),
+    ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+    ("volume", pa.float64()), ("amount", pa.float64()), ("count", pa.int64()),
+    ("vwap", pa.float64()), ("n_seconds", pa.int64()),
+], metadata={b"source": SOURCE.encode(), b"session": b"NYSE RTH", b"time_unit": b"UTC Unix seconds"})
+NS_PER_MINUTE = 60_000_000_000
 
 
 @dataclass(frozen=True)
 class Config:
     output_root: Path
-    ib_env: Path
+    source_root: str
+    scratch_root: Path
     start_date: date
     status_port: int
-    settle_minutes: int
     refresh_sessions: int
     poll_seconds: int
 
 
 @dataclass(frozen=True)
-class Session:
+class DailyFile:
+    ric: str
     day: date
-    start: datetime
-    end: datetime
+    url: str
+    listing_stamp: str
 
     @property
-    def partition(self):
+    def venue(self):
+        return VENUES[self.ric.rsplit(".", 1)[1]]
+
+    @property
+    def label(self):
         return self.day.strftime("%Y%m%d")
 
-    @property
-    def minutes(self):
-        return (self.end - self.start) // timedelta(minutes=1)
+    def partition(self, root):
+        return root / self.venue / self.ric / self.label
 
 
-class Bar(NamedTuple):
-    con_id: str
-    symbol: str
-    exchange: str | None
-    ts: int
-    end_ts: int
+def http_client():
+    return build_opener(ProxyHandler({}))
+
+
+def directory_links(client, url):
+    with client.open(url, timeout=30) as response:
+        html = response.read().decode()
+    for href, stamp in re.findall(r'<a href="([^"]+)">[^<]*</a>([^\r\n]*)', html):
+        yield unquote(href), stamp.strip()
+
+
+def inventory(root, start, end, wanted):
+    client = http_client()
+    root = root.rstrip("/") + "/"
+    rics = sorted({name[:-1] for name, _ in directory_links(client, root)
+                   if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.^-]*\.(?:O|N|P|BAT)/", name)})
+    if not rics or wanted.difference(rics):
+        raise ValueError(f"LSEG listing does not contain requested RICs {sorted(wanted.difference(rics))}")
+    files = {}
+    for ric in rics:
+        if wanted and ric not in wanted:
+            continue
+        folder = root + quote(ric) + "/"
+        for name, stamp in directory_links(client, folder):
+            match = re.fullmatch(re.escape(ric) + r"_(\d{4}-\d{2}-\d{2})_tick\.csv\.gz", name)
+            if match:
+                day = date.fromisoformat(match[1])
+                if start <= day <= end:
+                    files[(day, ric)] = DailyFile(ric, day, folder + quote(name), stamp)
+    return sorted(files.values(), key=lambda file: (file.day, file.ric)), len(wanted or rics)
+
+
+def sessions(start, end, now):
+    if start > end:
+        return {}
+    schedule = market_calendars.get_calendar("NYSE").schedule(start, end)
+    return {day.date(): (int(row.market_open.timestamp()), int(row.market_close.timestamp()))
+            for day, row in schedule.iterrows() if row.market_close <= now}
+
+
+def fingerprint(response):
+    return {"bytes": int(response.headers["Content-Length"]), "etag": response.headers.get("ETag"),
+            "last_modified": response.headers.get("Last-Modified")}
+
+
+def remote_head(client, url):
+    with client.open(Request(url, method="HEAD"), timeout=30) as response:
+        return fingerprint(response)
+
+
+def download(client, url, dest, remote):
+    digest = hashlib.sha256()
+    with client.open(url, timeout=60) as response, dest.open("wb") as output:
+        if fingerprint(response) != remote:
+            raise ValueError("source changed after HEAD")
+        while chunk := response.read(1024 * 1024):
+            output.write(chunk)
+            digest.update(chunk)
+    if dest.stat().st_size != remote["bytes"] or remote_head(client, url) != remote:
+        raise ValueError("source changed during download")
+    return digest.hexdigest()
+
+
+@dataclass
+class Minute:
+    first_ns: int
+    last_ns: int
     open: float
     high: float
     low: float
     close: float
-    volume: float
-    source_minutes: int
+    volume: float = 0.0
+    amount: float = 0.0
+    count: int = 0
+
+    def add(self, ns, price, volume):
+        if ns < self.first_ns:
+            self.first_ns, self.open = ns, price
+        if ns >= self.last_ns:
+            self.last_ns, self.close = ns, price
+        self.high = max(self.high, price)
+        self.low = min(self.low, price)
+        self.volume += volume
+        self.amount += price * volume
+        self.count += 1
 
 
-def sessions(start, end):
-    if start > end:
-        return []
-    schedule = market_calendars.get_calendar("NYSE").schedule(start, end)
-    return [Session(day.date(), row.market_open.to_pydatetime(), row.market_close.to_pydatetime())
-            for day, row in schedule.iterrows()]
+def minute_table(path, file, session):
+    minutes = {}
+    stats = dict(source_rows=0, rth_trade_rows=0, rejected_trade_rows=0, rth_correction_rows=0)
+    start, close = (pa.scalar(t, pa.timestamp("s", "UTC")) for t in session)
+    convert = arrow_csv.ConvertOptions(include_columns=list(SOURCE_FIELDS), column_types=SOURCE_FIELDS,
+                                       strings_can_be_null=True, null_values=[""])
+    with gzip.open(path, "rb") as stream:
+        if not stream.peek(1):
+            return pa.Table.from_pylist([], schema=SCHEMA), stats
+        batches = arrow_csv.open_csv(stream, read_options=arrow_csv.ReadOptions(block_size=4 * 1024 * 1024),
+                                     parse_options=arrow_csv.ParseOptions(newlines_in_values=True),
+                                     convert_options=convert)
+        for batch in batches:
+            stats["source_rows"] += batch.num_rows
+            ric, types, stamp, prices, volumes = batch.columns
+            if pc.any(pc.fill_null(pc.not_equal(ric, file.ric), True)).as_py():
+                raise ValueError("unexpected RIC in LSEG source file")
+            in_session = pc.and_(pc.greater_equal(stamp, start), pc.less(stamp, close))
+            corrections = pc.filter(types, pc.and_(in_session, pc.equal(types, "Correction")))
+            stats["rth_correction_rows"] += len(corrections)
+            selected = pc.and_(in_session, pc.equal(types, "Trade"))
+            trade_times = pc.cast(pc.filter(stamp, selected), pa.int64()).to_pylist()
+            stats["rth_trade_rows"] += len(trade_times)
+            for ns, price, volume in zip(trade_times, pc.filter(prices, selected).to_pylist(),
+                                         pc.filter(volumes, selected).to_pylist()):
+                try:
+                    price, volume = float(price), float(volume)
+                    valid = price > 0 and volume > 0 and math.isfinite(price * volume)
+                except (TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    stats["rejected_trade_rows"] += 1
+                    continue
+                ts = (ns // NS_PER_MINUTE) * 60
+                bar = minutes.get(ts)
+                if bar is None:
+                    bar = minutes[ts] = Minute(ns, ns, price, price, price, price)
+                bar.add(ns, price, volume)
+    records = [dict(ric=file.ric, venue=file.venue, ts=ts, open=bar.open, high=bar.high, low=bar.low,
+                    close=bar.close, volume=bar.volume, amount=bar.amount, count=bar.count,
+                    vwap=bar.amount / bar.volume, n_seconds=60) for ts, bar in sorted(minutes.items())]
+    return pa.Table.from_pylist(records, schema=SCHEMA), stats
+
+
+def read_manifest(partition):
+    try:
+        return json.loads((partition / "manifest.json").read_text())
+    except FileNotFoundError:
+        return None
+
+
+def publish(root, file, session, table, stats, remote, source_hash):
+    partition = file.partition(root)
+    versions = partition.parent / ".versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    tables = {"1min": table}
+    for frequency in FREQUENCIES:
+        tables[frequency] = aggregate_table(table, frequency, str(file.day))[0] if len(table) else table
+
+    with tempfile.TemporaryDirectory(dir=versions, prefix=".building-") as folder:
+        stage = Path(folder)
+        hashes = {}
+        for frequency, result in tables.items():
+            name = f"baseline_data_{frequency}.parquet"
+            pq.write_table(result, stage / name, compression="zstd")
+            with (stage / name).open("rb") as saved:
+                hashes[name] = hashlib.file_digest(saved, "sha256").hexdigest()
+        manifest = dict(source=SOURCE, source_url=file.url, remote=remote, listing_stamp=file.listing_stamp,
+                        compressed_source_sha256=source_hash, ric=file.ric, venue=file.venue, session=str(file.day),
+                        open_ts=session[0], close_ts=session[1], trade_corrections_applied=False,
+                        rows={name: len(result) for name, result in tables.items()}, sha256=hashes, **stats)
+        content = json.dumps(manifest, sort_keys=True, indent=2) + "\n"
+        version = versions / f"{file.label}-{hashlib.sha256(content.encode()).hexdigest()}"
+        if not version.exists():
+            (stage / "manifest.json").write_text(content)
+            stage.chmod(versions.stat().st_mode & 0o770)
+            stage.rename(version)
+        if partition.resolve() != version.resolve():
+            pending = partition.parent / stage.name
+            try:
+                pending.symlink_to(version.relative_to(partition.parent), target_is_directory=True)
+                pending.replace(partition)
+            finally:
+                pending.unlink(missing_ok=True)
+    return manifest
 
 
 @contextmanager
@@ -93,175 +259,66 @@ def writer_lock(root):
         yield
 
 
-@contextmanager
-def ib_connection(env):
-    values = {
-        key.strip(): value.strip()
-        for key, value in (line.split("=", 1) for line in env.read_text().splitlines()
-                           if line.strip() and not line.lstrip().startswith("#"))
-    }
-    with pymysql.connect(
-        host=values["IB_MYSQL_HOST"], port=int(values["IB_MYSQL_PORT"]),
-        user=values["IB_MYSQL_USER"], password=values["IB_MYSQL_PASSWORD"],
-        database=values["IB_MYSQL_DATABASE"], charset="utf8mb4", autocommit=True,
-        connect_timeout=10, read_timeout=60, write_timeout=15,
-    ) as conn, conn.cursor() as cursor:
-        cursor.execute("SET SESSION time_zone = '+00:00'")
-        cursor.execute("SET SESSION MAX_EXECUTION_TIME = 45000")
-        cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        cursor.execute("SET SESSION TRANSACTION READ ONLY")
-        yield conn
+def process_file(root, file, session, old, scratch):
+    client = http_client()
+    remote = remote_head(client, file.url)
+    if old and old["remote"] == remote and old["listing_stamp"] == file.listing_stamp:
+        return old
+    if not remote["bytes"]:
+        raise ValueError("source is a zero-byte placeholder")
+    with tempfile.TemporaryDirectory(dir=scratch, prefix=".tick-") as folder:
+        source = Path(folder) / "source.csv.gz"
+        source_hash = download(client, file.url, source, remote)
+        table, stats = minute_table(source, file, session)
+    manifest = publish(root, file, session, table, stats, remote, source_hash)
+    logging.info("%s %s source_rows=%d valid_trades=%d bars=%s", file.day, file.ric,
+                 stats["source_rows"], stats["rth_trade_rows"] - stats["rejected_trade_rows"], manifest["rows"])
+    return manifest
 
 
-def stock_rows(conn, con_ids, session):
-    if not con_ids:
-        return
-    placeholders = ",".join(["%s"] * len(con_ids))
-    with conn.cursor(pymysql.cursors.SSCursor) as cursor:
-        cursor.execute(f"""
-            SELECT t.con_id, t.symbol, t.exchange, t.`utc_time`, t.`timestamp`,
-                   t.open, t.high, t.low, t.close, t.volume
-            FROM minute_data_stock t FORCE INDEX(uk_conid_utctime)
-            WHERE t.con_id IN ({placeholders}) AND t.`utc_time` >= %s AND t.`utc_time` < %s
-              AND t.sec_type = 'STK'
-            ORDER BY t.con_id, t.`utc_time`
-        """, (*con_ids, session.start.replace(tzinfo=None), session.end.replace(tzinfo=None)))
-        yield from cursor
+def run(config, start, end, rics, stop, status):
+    files, ric_count = inventory(config.source_root, start, end, rics)
+    windows = sessions(start, end, datetime.now(UTC))
+    work = [file for file in files if file.day in windows]
+    available = Counter(file.day for file in work)
+    published = Counter()
+    failures = []
+    latest = max(available, default=None)
+    recent = set(sorted(available)[-config.refresh_sessions:])
 
+    def report(state):
+        last_done = max(published, default=None)
+        return dict(state=state, source=SOURCE, source_root=config.source_root, source_rics=ric_count,
+                    latest_source_session=str(latest) if latest else None,
+                    latest_published_session=str(last_done) if last_done else None,
+                    latest_source_rics=available.get(latest, 0), latest_published_rics=published.get(latest, 0),
+                    published_partitions=published.total(), listed_partitions=len(work),
+                    failed_partitions=len(failures), failures=failures[:10], checked_at=datetime.now(UTC).isoformat())
 
-def minute_bars(rows, stats):
-    previous_ts = None
-    for con_id, symbol, exchange, stamp, millis, opening, high, low, close, volume in rows:
-        stats["source_rows"] += 1
-        numbers = (opening, high, low, close, volume)
-        if (not con_id or not symbol or not isinstance(stamp, datetime) or stamp.second
-                or stamp.microsecond or any(value is None or not math.isfinite(value) for value in numbers)
-                or not (0 < low <= min(opening, close) <= max(opening, close) <= high) or volume < 0):
-            stats["rejected_rows"] += 1
-            continue
-        ts = calendar.timegm(stamp.utctimetuple())
-        if millis not in (None, 0, ts * 1000):
-            stats["rejected_rows"] += 1
-            continue
-        if previous_ts is not None and ts <= previous_ts:
-            raise ValueError(f"non-increasing IB minutes for con_id={con_id}")
-        previous_ts = ts
-        yield Bar(con_id, symbol, exchange, ts, ts + 60, opening, high, low, close, volume, 1)
+    def task(file):
+        old = None
+        try:
+            old = read_manifest(file.partition(config.output_root))
+            if stop.is_set() or (old and file.day not in recent and old["listing_stamp"] == file.listing_stamp):
+                return file, old, None
+            return file, process_file(config.output_root, file, windows[file.day], old, scratch), None
+        except Exception as error:
+            logging.error("%s %s %s", file.day, file.ric, error)
+            return file, old, str(error)
 
-
-def aggregate(minutes):
-    first, last = minutes[0], minutes[-1]
-    return Bar(first.con_id, first.symbol, first.exchange, first.ts, last.end_ts, first.open,
-               max(row.high for row in minutes), min(row.low for row in minutes),
-               last.close, math.fsum(row.volume for row in minutes), len(minutes))
-
-
-def intraday_bars(minutes, width):
-    segment_start = 0
-    for index in range(1, len(minutes) + 1):
-        if index == len(minutes) or minutes[index].ts != minutes[index - 1].end_ts:
-            for left in range(segment_start, index, width):
-                yield aggregate(minutes[left:min(left + width, index)])
-            segment_start = index
-
-
-def write_session(stage, session, rows):
-    counts = dict.fromkeys(FREQUENCIES, 0)
-    stats = dict(source_rows=0, rejected_rows=0, contracts=0, full_session_contracts=0)
-    buffers = {name: [] for name in FREQUENCIES}
-    with ExitStack() as stack:
-        writers = {name: stack.enter_context(pq.ParquetWriter(
-            stage / f"baseline_data_{name}.parquet", SCHEMA, compression="zstd"
-        )) for name in FREQUENCIES}
-
-        def flush(name):
-            rows = buffers[name]
-            if rows:
-                columns = [pa.array(values, type=field.type) for values, field in zip(zip(*rows), SCHEMA)]
-                writers[name].write_batch(pa.RecordBatch.from_arrays(columns, schema=SCHEMA))
-                counts[name] += len(rows)
-                rows.clear()
-
-        for _, contract_rows in groupby(rows, key=lambda row: row[0]):
-            minutes = list(minute_bars(contract_rows, stats))
-            if not minutes:
-                continue
-            stats["contracts"] += 1
-            stats["full_session_contracts"] += len(minutes) == session.minutes
-            for name, width in FREQUENCIES.items():
-                if width == 1:
-                    buffers[name].extend(minutes)
-                elif width is None:
-                    buffers[name].append(aggregate(minutes))
-                else:
-                    buffers[name].extend(intraday_bars(minutes, width))
-                if len(buffers[name]) >= 32768:
-                    flush(name)
-
-        for name in FREQUENCIES:
-            flush(name)
-    return counts, stats
-
-
-def export_session(conn, con_ids, root, session):
-    versions = root / ".versions"
-    versions.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=versions, prefix=".building-") as tmp:
-        stage = Path(tmp)
-        counts, stats = write_session(stage, session, stock_rows(conn, con_ids, session))
-        if not counts["1min"]:
-            if stats["source_rows"]:
-                raise ValueError(f"all IB minutes rejected for {session.day}")
-            return None
-        hashes = {}
-        for path in sorted(stage.glob("*.parquet")):
-            with path.open("rb") as file:
-                hashes[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
-        manifest = {"source": SOURCE, "session": str(session.day), "open_utc": session.start.isoformat(),
-                    "close_utc": session.end.isoformat(), "expected_minutes": session.minutes,
-                    "rows": counts, "sha256": hashes, **stats}
-        content = json.dumps(manifest, sort_keys=True, indent=2) + "\n"
-        digest = hashlib.sha256(content.encode()).hexdigest()
-        target = versions / f"{session.partition}-{digest}"
-        if not target.exists():
-            (stage / "manifest.json").write_text(content)
-            stage.chmod(versions.stat().st_mode & 0o770)
-            stage.rename(target)
-        day_path = root / session.partition
-        if day_path.resolve() != target.resolve():
-            pending = root / stage.name
-            try:
-                pending.symlink_to(target.relative_to(root), target_is_directory=True)
-                pending.replace(day_path)
-            finally:
-                pending.unlink(missing_ok=True)
-        return manifest
-
-
-def export_sessions(config, work, stop):
-    if not work:
-        return True
-    complete = True
-    with writer_lock(config.output_root), ib_connection(config.ib_env) as conn:
-        for session in work:
-            if stop.is_set():
-                return False
-            conn.begin()
-            try:
-                with conn.cursor() as cursor:
-                    cursor.execute("SELECT DISTINCT con_id FROM minute_data_stock FORCE INDEX(uk_conid_utctime)")
-                    con_ids = [row[0] for row in cursor.fetchall()]
-                manifest = export_session(conn, con_ids, config.output_root, session)
-            finally:
-                conn.rollback()
-            if manifest is None:
-                logging.warning("%s waiting for IB source rows", session.day)
-                complete = False
-            else:
-                logging.info("%s contracts=%d full_sessions=%d rejected_rows=%d rows=%s",
-                             session.day, manifest["contracts"], manifest["full_session_contracts"],
-                             manifest["rejected_rows"], manifest["rows"])
-    return complete
+    status.update(report("running"))
+    config.scratch_root.mkdir(parents=True, exist_ok=True)
+    with writer_lock(config.output_root), tempfile.TemporaryDirectory(dir=config.scratch_root, prefix=".tas-") as scratch:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for file, manifest, error in pool.map(task, work):
+                if manifest:
+                    published[file.day] += 1
+                if error:
+                    failures.append(dict(day=str(file.day), ric=file.ric, error=error))
+                status.update(report("running"))
+    state = "error" if failures else "idle" if latest else "waiting_for_source"
+    status.update(report(state))
+    return not failures
 
 
 def serve(config, stop):
@@ -272,7 +329,7 @@ def serve(config, stop):
             if self.path != "/status":
                 self.send_error(404)
                 return
-            body = json.dumps(status).encode()
+            body = json.dumps(status.copy()).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -282,49 +339,23 @@ def serve(config, stop):
         def log_message(self, format, *args):
             pass
 
-    def missing(session):
-        return not (config.output_root / session.partition / "manifest.json").is_file()
-
-    refreshed_through = None
-    last_attempt = last_finished = None
     with ThreadingHTTPServer(("127.0.0.1", config.status_port), Handler) as http:
-        http_thread = Thread(target=http.serve_forever, daemon=True)
-        http_thread.start()
+        thread = Thread(target=http.serve_forever, daemon=True)
+        thread.start()
         try:
             while not stop.is_set():
-                now = datetime.now(UTC)
-                eligible = []
-                expected = None
-                error = None
-                state = "idle"
                 try:
-                    eligible = [session for session in sessions(config.start_date, now.date())
-                                if session.end + timedelta(minutes=config.settle_minutes) <= now]
-                    expected = eligible[-1].day if eligible else None
-                    work = {session.day: session for session in eligible if missing(session)}
-                    if expected != refreshed_through:
-                        work.update((session.day, session) for session in eligible[-config.refresh_sessions:])
-                    if work:
-                        last_attempt = datetime.now(UTC).isoformat()
-                        status = {**status, "state": "running", "last_attempt_utc": last_attempt}
-                        export_sessions(config, [work[day] for day in sorted(work)], stop)
-                        refreshed_through = expected
-                        last_finished = datetime.now(UTC).isoformat()
+                    run(config, config.start_date, datetime.now(UTC).date(), set(), stop, status)
+                    status.pop("error", None)
                 except BlockingIOError:
-                    state = "backfill_running"
-                except Exception as exc:
-                    state, error = "error", str(exc)
-                    logging.exception("IB stock baseline run failed")
-                pending = [str(session.day) for session in eligible if missing(session)]
-                latest = next((session for session in reversed(eligible) if not missing(session)), None)
-                status = {"state": "waiting_for_source" if pending and state == "idle" else state,
-                          "source": SOURCE, "expected_session": str(expected) if expected else None,
-                          "latest_session": str(latest.day) if latest else None, "missing_sessions": pending,
-                          "last_attempt_utc": last_attempt, "last_finished_utc": last_finished, "error": error}
+                    status["state"] = "backfill_running"
+                except Exception as error:
+                    status.update(state="error", error=str(error))
+                    logging.exception("LSEG stock baseline run failed")
                 stop.wait(config.poll_seconds)
         finally:
             http.shutdown()
-            http_thread.join()
+            thread.join()
 
 
 def main():
@@ -335,13 +366,14 @@ def main():
     backfill = commands.add_parser("backfill")
     backfill.add_argument("--start", type=date.fromisoformat, required=True)
     backfill.add_argument("--end", type=date.fromisoformat, required=True)
+    backfill.add_argument("--ric", action="append", default=[])
     args = parser.parse_args()
     raw = tomllib.loads(args.config.read_text())
     raw["output_root"] = Path(raw["output_root"])
-    raw["ib_env"] = Path(raw["ib_env"])
+    raw["scratch_root"] = Path(raw["scratch_root"])
     config = Config(**raw)
-    if config.poll_seconds <= 0 or config.refresh_sessions <= 0 or config.settle_minutes < 0:
-        parser.error("poll_seconds and refresh_sessions must be positive, settle_minutes nonnegative")
+    if config.poll_seconds <= 0 or config.refresh_sessions <= 0:
+        parser.error("poll_seconds and refresh_sessions must be positive")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     stop = Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -351,13 +383,13 @@ def main():
         return 0
     if args.start > args.end or args.end > datetime.now(UTC).date():
         parser.error("backfill requires start <= end <= today")
-    work = sessions(args.start, args.end)
-    if work and work[-1].end + timedelta(minutes=config.settle_minutes) > datetime.now(UTC):
-        parser.error("backfill includes a session still within the source settle window")
+    status = {}
     try:
-        return 0 if export_sessions(config, work, stop) else 1
+        success = run(config, args.start, args.end, set(args.ric), stop, status)
     except BlockingIOError:
         parser.error("another stock baseline writer is already running")
+    print(json.dumps(status, indent=2))
+    return 0 if success and status["listed_partitions"] and not stop.is_set() else 1
 
 
 if __name__ == "__main__":

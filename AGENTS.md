@@ -180,7 +180,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 
 ### 美股日更服务（2026-12-08 起）
 
-`usstock-replay-server` 由 PM2 独立管理，从只读 IB MySQL `minute_data_stock` 生成 `1min`、`5min`、`15min`、`1h`、`1day` 底表。按纽约常规交易日发布到 `usstock_data/ib_baseline`，独立于 LSEG RAW 和 Nasdaq 单场所历史表。运行和产物契约见 [美股服务](docs/usstock_replay_server.md)。
+`usstock-replay-server` 由 PM2 独立管理。用户指定从 LSEG 逐笔生成 `1min`、`5min`、`15min`、`1h`、`1day` 底表。日更源为内网 `stock_daily/normalised/` 的 `*_tick.csv.gz`，按纽约常规交易日发布到 `usstock_data/lseg_tas_baseline`。历史 RAW FID 底表和 Nasdaq 单场所底表各自有独立的数据契约。运行和产物契约见 [美股服务](docs/usstock_replay_server.md)。
 
 ### 新品种接入流程（以 2026-11-15 的 SO 为例）
 

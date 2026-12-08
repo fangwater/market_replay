@@ -1,7 +1,7 @@
-output_root = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/ib_baseline"
-ib_env = "/home/fanghaizhou/.config/market_replay/ib_mysql.env"
-start_date = 2026-12-01
+output_root = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/lseg_tas_baseline"
+source_root = "http://10.61.20.12/public/users/u158/public/lseg_data/stock_daily/normalised/"
+scratch_root = "/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy/scratch"
+start_date = 2026-11-16
 status_port = 18314
-settle_minutes = 240
 refresh_sessions = 3
 poll_seconds = 900

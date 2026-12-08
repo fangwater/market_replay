@@ -1,4 +1,4 @@
-"""Correctness baseline for US-stock RTH 1h and session-day bars."""
+"""Aggregate US-stock RTH minutes into intraday and session-day bars."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-FREQUENCIES = {'1h': 60, '1day': 1440}
+FREQUENCIES = {'5min': 5, '15min': 15, '1h': 60, '1day': 1440}
 SUM = {
     'volume', 'amount', 'count', 'buy_volume', 'buy_amount', 'buy_count',
     'sell_volume', 'sell_amount', 'sell_count', 'unknown_volume', 'unknown_amount',
@@ -21,7 +21,7 @@ SUM = {
 
 def aggregate_table(table: pa.Table, frequency: str, session_date: str):
     if frequency not in FREQUENCIES or not table.num_rows:
-        raise ValueError('expected nonempty US-stock minute table and 1h/1day')
+        raise ValueError('expected nonempty US-stock minute table and a supported frequency')
     names = set(table.column_names)
     required = {'ric', 'venue', 'ts', 'count', 'volume', 'amount', 'open', 'high', 'low', 'close', 'n_seconds'}
     if not required <= names:
@@ -39,10 +39,11 @@ def aggregate_table(table: pa.Table, frequency: str, session_date: str):
     if frequency == '1day':
         groups = [(0, n, True)]
     else:
+        width = FREQUENCIES[frequency]
         start = 0
         for end in range(1, n + 1):
             if end == n or ts[end] - ts[end - 1] != 60:
-                groups.extend((i, min(i + 60, end), i == start) for i in range(start, end, 60))
+                groups.extend((i, min(i + width, end), i == start) for i in range(start, end, width))
                 start = end
 
     def finite(v):
