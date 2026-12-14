@@ -1,7 +1,7 @@
-//! In-progress trading day, rebuilt straight from the NFS `tonglian_msg` CSVs.
+//! In-progress trading day, rebuilt from the local HTTP mirror or NFS `tonglian_msg` CSVs.
 //!
 //! The daily parquet only exists after `cn-daily` (16:30). During the day this
-//! module tails each exchange's `mdl_*` file (the NFS copy grows in delayed
+//! module tails each exchange's `mdl_*` file (the source grows in delayed
 //! batches) and keeps, per contract, only the snapshots of the segment that is
 //! still open (see [`crate::live_seg`]). Finished segments (night, morning,
 //! afternoon) are computed once with the nightly-export chain, written to
@@ -10,11 +10,11 @@
 //! whole file. A request serves persisted segments plus the open segment
 //! recomputed from the carried machine state.
 //!
-//! No database, no ZMQ: ZMQ stays the live feed and this only covers what NFS
+//! No database, no ZMQ: ZMQ stays the live feed and this only covers what the archive
 //! has already received (e.g. after a ZMQ-to-disk failure or restart).
 //!
 //! Limits: every bar is provisional (the open segment's last minutes may still
-//! change as NFS catches up) and carries no `size_buckets` (monthly thresholds
+//! change as the archive catches up) and carries no `size_buckets` (monthly thresholds
 //! are unknown until month end). Without `segment_dir` nothing is persisted and
 //! the whole day stays in memory (the previous behaviour).
 use crate::live_seg::{
@@ -28,6 +28,7 @@ use cn_futures_core::universe::product_id;
 use cn_futures_l2::baseline_1min::BaselineMinute;
 use cn_futures_l2::events::{process_instrument, Snapshot};
 use cn_futures_l2::export_1min::{read_day_parquet, write_day_parquet};
+use cn_futures_l2::source::http::{Refresh, VerifiedFiles};
 use cn_futures_l2::source::{last_trad_day, read_tail_limited, source_files_for_day, TailState};
 use cn_futures_l2::Exchange;
 use cn_futures_trim::sessions::{reference_venue, ContinuousSessions};
@@ -44,6 +45,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub msg_root: PathBuf,
+    /// When present, only the background job touches HTTP. msg_root is local.
+    pub msg_http_url: Option<String>,
     /// Product ids served from the in-progress day (e.g. ["SN"]); `["*"]` or
     /// an empty list means every maintained product (all six exchanges).
     pub products: Vec<String>,
@@ -65,18 +68,18 @@ pub struct Config {
     /// own month, exactly like baseline_data_1min step 4. Unset: no size buckets.
     #[serde(default)]
     pub size_threshold_dir: Option<PathBuf>,
-    /// A segment is only finished when the NFS clock (newest snapshot of the
+    /// A segment is only finished when the source clock (newest snapshot of the
     /// exchange) is this far past its end.
     #[serde(default = "d_margin")]
     pub finalize_margin_s: u64,
     /// The last segment of a contract is finished after this much wall-clock
-    /// silence. It must exceed the 30 min break plus the NFS delivery lag.
+    /// silence. It must exceed the 30 min break plus the source delivery lag.
     #[serde(default = "d_tail")]
     pub tail_quiet_s: u64,
     /// Scheduled tail cut: a contract whose last row sits at the end of a
     /// scheduled window followed by a break of at least 30 minutes is finished
     /// this many seconds (wall clock) after that row, once the files are
-    /// caught up, so the NFS writes of the close have completed.
+    /// caught up, so the source writes of the close have completed.
     #[serde(default = "d_delay")]
     pub delay_s: u64,
     /// The scheduled cut lies this many seconds after the window end.
@@ -149,6 +152,7 @@ struct DayState {
     manifest_dirty: bool,
     last_manifest: Instant,
     checked: Instant,
+    caught_up: bool,
 }
 
 impl DayState {
@@ -164,6 +168,7 @@ impl DayState {
             manifest_dirty: false,
             last_manifest: Instant::now(),
             checked: Instant::now(),
+            caught_up: false,
         }
     }
 }
@@ -199,7 +204,7 @@ pub struct LiveBars {
     pub day: NaiveDate,
     pub native_code: String,
     pub minutes: Vec<BaselineMinute>,
-    /// Newest snapshot (UTC ms) read from NFS for this exchange.
+    /// Newest snapshot (UTC ms) read from MDL for this exchange.
     pub through_ms: i64,
 }
 
@@ -355,11 +360,17 @@ impl Live {
     }
 
     /// A day state, restored from the manifest when one exists.
-    fn open_state(&self, exchange: Exchange, day: NaiveDate) -> DayState {
+    fn open_state(&self, exchange: Exchange, day: NaiveDate) -> Result<DayState> {
         let mut st = DayState::fresh(day);
         if let Some(dir) = self.day_dir(day, exchange) {
             match load_manifest(&dir.join("manifest.json"), day) {
                 Ok(Some(m)) => {
+                    if m.files
+                        .iter()
+                        .any(|(p, _, _)| !p.starts_with(&self.cfg.msg_root))
+                    {
+                        bail!("manifest in {dir:?} belongs to a different msg_root; use a dedicated segment_dir");
+                    }
                     st.through_ms = m.through_ms;
                     st.files = m
                         .files
@@ -387,7 +398,7 @@ impl Live {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
-        st
+        Ok(st)
     }
 
     /// Discards persisted segments and state of an exchange (violation or
@@ -410,12 +421,17 @@ impl Live {
         exchange: Exchange,
         last_done: u32,
         fin: Option<&Finalizer>,
+        verified: Option<&VerifiedFiles>,
         st: &mut Option<DayState>,
     ) -> Result<Option<bool>> {
-        let result = self.step_inner(exchange, last_done, fin, st);
+        let result = self.step_inner(exchange, last_done, fin, verified, st);
+        if let Some(s) = st.as_mut() {
+            s.caught_up = matches!(result, Ok(Some(false))) && s.replay.is_none();
+        }
         // Published lock-free so `GetDataState` stays cheap to poll.
         let (day, through) = st
             .as_ref()
+            .filter(|s| self.cfg.msg_http_url.is_none() || s.caught_up)
             .map_or((0, 0), |s| (yyyymmdd(s.day), s.through_ms));
         if let Some((d, t)) = self.progress.get(exchange.as_str()) {
             d.store(day, Ordering::Relaxed);
@@ -432,7 +448,7 @@ impl Live {
     }
 
     /// The in-progress trading day of an exchange and the newest snapshot time
-    /// (UTC ms) read from NFS for it; `(0, 0)` when no day is open.
+    /// (UTC ms) read from MDL for it; `(0, 0)` when no day is open.
     pub fn exchange_progress(&self, exchange_dir: &str) -> (u32, i64) {
         Exchange::parse(exchange_dir)
             .and_then(|e| self.progress.get(e.as_str()))
@@ -446,32 +462,43 @@ impl Live {
         exchange: Exchange,
         last_done: u32,
         fin: Option<&Finalizer>,
+        verified: Option<&VerifiedFiles>,
         st: &mut Option<DayState>,
     ) -> Result<Option<bool>> {
-        let Some(day) = self.current_day(exchange, last_done)? else {
+        let day = match verified {
+            Some(files) => (yyyymmdd(files.day) > last_done).then_some(files.day),
+            None => self.current_day(exchange, last_done)?,
+        };
+        let Some(day) = day else {
             *st = None;
             return Ok(None);
         };
         if st.as_ref().is_none_or(|s| s.day != day) {
-            *st = Some(self.open_state(exchange, day));
+            *st = Some(self.open_state(exchange, day)?);
         }
-        let located = source_files_for_day(
-            exchange,
-            day,
-            None,
-            Some(&self.cfg.msg_root),
-            None,
-            self.cfg.lookback_days,
-        )?;
+        let located = match verified {
+            Some(files) => files.paths.clone(),
+            None => source_files_for_day(
+                exchange,
+                day,
+                None,
+                Some(&self.cfg.msg_root),
+                None,
+                self.cfg.lookback_days,
+            )?
+            .into_iter()
+            .map(|f| f.path)
+            .collect(),
+        };
         let s = st.as_mut().expect("set above");
         // File list in source order, keeping known read positions.
         let mut files = Vec::with_capacity(located.len());
-        for f in &located {
-            let known = s.files.iter().position(|k| k.path == f.path);
+        for path in located {
+            let known = s.files.iter().position(|k| k.path == path);
             files.push(match known {
                 Some(i) => s.files.swap_remove(i),
                 None => FileState {
-                    path: f.path.clone(),
+                    path,
                     tail: TailState::default(),
                 },
             });
@@ -726,17 +753,41 @@ impl Live {
         Ok(())
     }
 
-    /// Background work for every exchange: read what NFS gained, finish closed
+    /// Background work for every exchange: read what the archive gained, finish closed
     /// segments, save manifests, delete the partial files of published days.
     /// Per-exchange errors are returned together, not fatal for the others.
     pub fn refresh_all(&self, last_done: u32, fin: &Finalizer) -> Vec<String> {
         let mut errors = Vec::new();
+        let http = if let Some(url) = &self.cfg.msg_http_url {
+            let today = chrono::Utc::now()
+                .with_timezone(&chrono_tz::Asia::Shanghai)
+                .date_naive();
+            match Refresh::new(url, &self.cfg.msg_root, today, self.cfg.lookback_days) {
+                Ok(refresh) => Some(refresh),
+                Err(e) => return vec![format!("HTTP msg: {e:#}")],
+            }
+        } else {
+            None
+        };
         for exchange in ALL_EXCHANGES {
+            let verified = match http
+                .as_ref()
+                .map(|refresh| refresh.sync(exchange))
+                .transpose()
+            {
+                Ok(files) => files,
+                Err(e) => {
+                    errors.push(format!("{} HTTP msg: {e:#}", exchange.as_str()));
+                    continue;
+                }
+            };
             loop {
                 let result = self.state[exchange.as_str()]
                     .lock()
                     .map_err(|_| anyhow::anyhow!("live lock poisoned"))
-                    .and_then(|mut st| self.step(exchange, last_done, Some(fin), &mut st));
+                    .and_then(|mut st| {
+                        self.step(exchange, last_done, Some(fin), verified.as_ref(), &mut st)
+                    });
                 match result {
                     Ok(Some(true)) => continue,
                     Ok(_) => break,
@@ -798,10 +849,19 @@ impl Live {
                 s.checked.elapsed() < Duration::from_millis(self.cfg.min_refresh_ms)
                     && yyyymmdd(s.day) > last_done
             });
-            if !fresh {
-                // Read what NFS gained (no finishing here: that is background work).
+            if self.cfg.msg_http_url.is_some() {
+                // Never parse a file being fetched or failed validation. In
+                // the absence of a verified prefix, let the ZMQ cache try.
+                if st
+                    .as_ref()
+                    .is_none_or(|s| !s.caught_up || yyyymmdd(s.day) <= last_done)
+                {
+                    return Ok(None);
+                }
+            } else if !fresh {
+                // Read what the archive gained (no finishing here: that is background work).
                 loop {
-                    match self.step(exchange, last_done, None, &mut st)? {
+                    match self.step(exchange, last_done, None, None, &mut st)? {
                         None => return Ok(None),
                         Some(true) => continue,
                         Some(false) => break,
@@ -985,6 +1045,68 @@ pub fn compute(
 mod tests {
     use super::*;
     use cn_futures_core::events::InstrumentCarry;
+
+    #[test]
+    fn http_live_requests_never_open_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("not-created");
+        let cfg: Config = toml::from_str(&format!(
+            "msg_http_url=\"http://example.invalid/msg/\"\nmsg_root=\"{}\"\nproducts=[\"SN\"]",
+            root.display()
+        ))
+        .unwrap();
+        let sessions =
+            cn_futures_trim::sessions::ContinuousSessions::parse(crate::tests::SESSIONS_JSON)
+                .unwrap();
+        let live = Live::new(cfg, Arc::new(sessions));
+        assert!(live
+            .bars("xsge", "SN", 20261211, |_, _| true, 1.)
+            .unwrap()
+            .is_none());
+        assert!(!root.exists());
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let file = dir.path().join("mdl_22_1_0.csv");
+        std::fs::write(
+            &file,
+            concat!(
+                "InstruID,TradDay,ActionDay,UpdateTime,Volume,Turnover,LastPrice,OpenInt,SeqNo\n",
+                "sn2701,20261214,20261214,09:00:01,1,100,100,5,1\n",
+                "sn2701,20261214,20261214,09:01:01,2,200,100,5,2\n"
+            ),
+        )
+        .unwrap();
+        let files = VerifiedFiles {
+            day,
+            paths: vec![file.clone()],
+        };
+        let step = || {
+            live.step(
+                Exchange::Xsge,
+                20261211,
+                None,
+                Some(&files),
+                &mut live.state["xsge"].lock().unwrap(),
+            )
+            .unwrap()
+        };
+        let bars = || live.bars("xsge", "SN", 20261211, |_, _| true, 1.).unwrap();
+        assert_eq!(step(), Some(true));
+        assert!(bars().is_none(), "do not expose an intermediate read");
+        assert_eq!(step(), Some(false));
+        std::fs::remove_file(file).unwrap();
+        let result = bars().unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].day, day);
+        assert_eq!(
+            live.exchange_progress("xsge"),
+            (20261214, result[0].through_ms)
+        );
+        assert!(live
+            .bars("xsge", "SN", 20261214, |_, _| true, 1.)
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn manifest_round_trips_resume_positions_and_contract_state() {

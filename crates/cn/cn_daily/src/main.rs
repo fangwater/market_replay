@@ -15,6 +15,7 @@ use chrono_tz::Asia::Shanghai;
 use clap::{Parser, Subcommand};
 use cn_futures_l2::export_1min::read_day_parquet;
 use cn_futures_l2::multipliers::{load_multiplier_catalog, ProductMultiplier};
+use cn_futures_l2::source::http::{Archive, Catalog};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -32,6 +33,8 @@ const DAY_MARKER: &str = "mdl_21_1_0.csv";
 #[serde(deny_unknown_fields)]
 struct Config {
     msg_root: PathBuf,
+    /// When set, msg_root is a private local cache populated before replay.
+    msg_http_url: Option<String>,
     rocksdb_dir: PathBuf,
     /// Production baseline_data_1min (trim output root, holds _provenance).
     baseline_root: PathBuf,
@@ -126,7 +129,7 @@ enum Cmd {
         overwrite: bool,
         #[arg(long)]
         no_notify: bool,
-        /// Print the plan only.
+        /// Check HTTP source samples (if configured) and print the plan without writing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -158,6 +161,9 @@ fn load_config(path: &Path) -> Result<Config> {
     let cfg: Config =
         toml::from_str(&fs::read_to_string(path).with_context(|| format!("read {path:?}"))?)
             .with_context(|| format!("parse {path:?}"))?;
+    if let Some(url) = &cfg.msg_http_url {
+        Archive::validate(url, &cfg.msg_root)?;
+    }
     ensure!(
         cfg.replay_workers > 0 && cfg.export_workers > 0 && cfg.fill_workers > 0,
         "workers must be positive"
@@ -212,25 +218,58 @@ fn latest_complete(days: &[NaiveDate], ready_after: NaiveTime) -> Option<NaiveDa
         .find(|d| *d < today || (*d == today && now.time() >= ready_after))
 }
 
-fn pending(
-    cfg: &Config,
-    state: &State,
-    start: Option<NaiveDate>,
-    end: Option<NaiveDate>,
-) -> Result<Vec<NaiveDate>> {
-    let days = trading_days(&cfg.msg_root)?;
-    let ready = NaiveTime::parse_from_str(&cfg.ready_after, "%H:%M")?;
-    let latest = latest_complete(&days, ready).context("no complete trading day on NFS")?;
-    let end = end.unwrap_or(latest).min(latest);
-    let from = match (start, state.last_done) {
-        (Some(s), _) => s,
-        (None, Some(last)) => last.succ_opt().context("date overflow")?,
+struct Inputs {
+    days: Vec<NaiveDate>,
+    http: Option<(Archive, Catalog)>,
+}
+
+impl Inputs {
+    fn load(cfg: &Config, from: NaiveDate, end: Option<NaiveDate>) -> Result<Self> {
+        if let Some(url) = &cfg.msg_http_url {
+            let archive = Archive::new(url)?;
+            let today = Utc::now().with_timezone(&Shanghai).date_naive();
+            let catalog = archive.catalog(
+                from,
+                end.unwrap_or(today).min(today),
+                cn_futures_l2::DEFAULT_LOOKBACK_DAYS,
+            )?;
+            Ok(Self {
+                days: catalog.trading_days(),
+                http: Some((archive, catalog)),
+            })
+        } else {
+            Ok(Self {
+                days: trading_days(&cfg.msg_root)?,
+                http: None,
+            })
+        }
+    }
+
+    fn pending(
+        &self,
+        cfg: &Config,
+        from: NaiveDate,
+        end: Option<NaiveDate>,
+    ) -> Result<Vec<NaiveDate>> {
+        let ready = NaiveTime::parse_from_str(&cfg.ready_after, "%H:%M")?;
+        let latest =
+            latest_complete(&self.days, ready).context("no complete trading day in msg source")?;
+        let end = end.unwrap_or(latest).min(latest);
+        Ok(self
+            .days
+            .iter()
+            .copied()
+            .filter(|d| *d >= from && *d <= end)
+            .collect())
+    }
+}
+
+fn first_pending(state: &State, start: Option<NaiveDate>) -> Result<NaiveDate> {
+    match (start, state.last_done) {
+        (Some(s), _) => Ok(s),
+        (None, Some(last)) => last.succ_opt().context("date overflow"),
         (None, None) => bail!("no state yet: pass --start for the first run"),
-    };
-    Ok(days
-        .into_iter()
-        .filter(|d| *d >= from && *d <= end)
-        .collect())
+    }
 }
 
 /// A processed day: audit plus per-step timings (seconds).
@@ -701,24 +740,34 @@ fn run(
     notify_on: bool,
     dry_run: bool,
 ) -> Result<()> {
-    fs::create_dir_all(&cfg.log_dir)?;
-    fs::create_dir_all(&cfg.staging_root)?;
-    let lock = File::create(cfg.staging_root.join(".cn_daily.lock"))?;
-    if lock.try_lock().is_err() {
-        bail!(
-            "another cn-daily run holds {:?}",
-            cfg.staging_root.join(".cn_daily.lock")
-        );
-    }
+    let _lock = if dry_run {
+        None
+    } else {
+        fs::create_dir_all(&cfg.log_dir)?;
+        fs::create_dir_all(&cfg.staging_root)?;
+        let lock = File::create(cfg.staging_root.join(".cn_daily.lock"))?;
+        if lock.try_lock().is_err() {
+            bail!(
+                "another cn-daily run holds {:?}",
+                cfg.staging_root.join(".cn_daily.lock")
+            );
+        }
+        Some(lock)
+    };
     let mut state = load_state(&cfg.state_file)?;
-    let days = pending(cfg, &state, start, end)?;
-    let all_days = trading_days(&cfg.msg_root)?;
+    let from = first_pending(&state, start)?;
+    let inputs = Inputs::load(cfg, from, end)?;
+    let days = inputs.pending(cfg, from, end)?;
+    let all_days = &inputs.days;
     eprintln!(
         "cn-daily: pending {:?}",
         days.iter().map(|d| d.to_string()).collect::<Vec<_>>()
     );
     if dry_run {
         for d in &days {
+            if let Some((archive, catalog)) = &inputs.http {
+                archive.prepare_day(None, catalog, *d)?;
+            }
             for s in steps(cfg, *d, overwrite) {
                 println!("{d} {} {} {}", s.name, s.bin, s.args.join(" "));
             }
@@ -733,6 +782,11 @@ fn run(
         eprintln!("cn-daily: nothing to do");
         return Ok(());
     }
+    let cache = inputs
+        .http
+        .as_ref()
+        .map(|(archive, _)| archive.lock(&cfg.msg_root))
+        .transpose()?;
     let bins = bin_dir(cfg)?;
     let catalog = load_multiplier_catalog().context("load PostgreSQL multipliers")?;
     let mut done: Vec<Done> = Vec::new();
@@ -777,6 +831,18 @@ fn run(
             .log_dir
             .join(format!("cn_daily_{}.log", day.format("%Y%m%d")));
         let mut timings = Vec::new();
+        if let Some((archive, catalog)) = &inputs.http {
+            let start = Instant::now();
+            if let Err(e) = archive.prepare_day(cache.as_ref(), catalog, day) {
+                let step = Step {
+                    name: "HTTP 行情校验",
+                    bin: "cn-daily",
+                    args: vec![],
+                };
+                return fail(&mut state, day, &step, e, &log);
+            }
+            timings.push(("HTTP 行情", start.elapsed().as_secs_f64()));
+        }
         if let Some(root) = &cfg.roll_root {
             fs::create_dir_all(roll::staging_file(root, day, "x").parent().expect("parent"))?;
         }
@@ -949,7 +1015,7 @@ fn main() -> Result<()> {
         Cmd::Audit { config, day } => {
             let cfg = load_config(&config)?;
             let day = parse_day(&day)?;
-            let days = trading_days(&cfg.msg_root)?;
+            let days = Inputs::load(&cfg, day, Some(day))?.days;
             let prev = days.iter().rev().copied().find(|d| *d < day);
             let a = audit(&cfg, day, prev, &load_multiplier_catalog()?)?;
             println!("{}", summarize(&a, &[]));
@@ -967,7 +1033,9 @@ fn main() -> Result<()> {
                     r.detail.lines().next().unwrap_or("")
                 );
             }
-            match pending(&cfg, &state, None, None) {
+            match first_pending(&state, None)
+                .and_then(|from| Inputs::load(&cfg, from, None)?.pending(&cfg, from, None))
+            {
                 Ok(p) => println!(
                     "pending: {:?}",
                     p.iter().map(|d| d.to_string()).collect::<Vec<_>>()

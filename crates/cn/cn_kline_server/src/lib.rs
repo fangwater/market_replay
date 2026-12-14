@@ -62,7 +62,7 @@ pub struct Config {
     pub intraday: Option<intraday::Config>,
     #[serde(default)]
     pub minute_cache: Option<minute_cache::Config>,
-    /// In-progress day rebuilt from the NFS MDL files.
+    /// In-progress day rebuilt from the MDL files.
     #[serde(default)]
     pub live: Option<live::Config>,
     #[serde(default)]
@@ -71,7 +71,26 @@ pub struct Config {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        toml::from_str(&std::fs::read_to_string(path)?).with_context(|| format!("parse {path:?}"))
+        let cfg: Self = toml::from_str(&std::fs::read_to_string(path)?)
+            .with_context(|| format!("parse {path:?}"))?;
+        if let Some(live_cfg) = &cfg.live {
+            if let Some(url) = &live_cfg.msg_http_url {
+                cn_futures_l2::source::http::Archive::validate(url, &live_cfg.msg_root)?;
+                anyhow::ensure!(
+                    live_cfg.background_s > 0 && live_cfg.lookback_days > 0 && live_cfg.step_mb > 0,
+                    "HTTP msg requires positive background_s, lookback_days and step_mb"
+                );
+                if let Some(dir) = &live_cfg.segment_dir {
+                    anyhow::ensure!(
+                        !dir.starts_with(&live_cfg.msg_root)
+                            && !live_cfg.msg_root.starts_with(dir)
+                            && !dir.starts_with("/mnt/nfs"),
+                        "use a separate local segment_dir for HTTP msg"
+                    );
+                }
+            }
+        }
+        Ok(cfg)
     }
 }
 fn d_refresh() -> u64 {
@@ -318,7 +337,7 @@ impl Service {
         }
     }
 
-    /// `DataState`; with an exchange, its in-progress day and how far NFS has
+    /// `DataState`; with an exchange, its in-progress day and how far MDL has
     /// been read (both 0 when no day is open or the exchange is unset).
     fn data_state_of(&self, exchange: Exchange) -> DataState {
         let (live_trading_day, live_through_ms) = match (archive_exchange(exchange), &self.live) {
@@ -502,7 +521,7 @@ impl Service {
                 }
             }
         }
-        // In-progress day: rebuilt from the NFS MDL files (see `live`).
+        // In-progress day: rebuilt from MDL files (see `live`).
         let mut live_state = (0u32, 0i64);
         let mut unavailable = None;
         if let Some(live) = self.live.as_ref().filter(|l| l.serves(&product)) {
@@ -1186,7 +1205,7 @@ mod tests {
         row
     }
 
-    const SESSIONS_JSON: &str = r#"{"dataState":{"as_of":"2026-11-15","latest_start_ts":"x",
+    pub(super) const SESSIONS_JSON: &str = r#"{"dataState":{"as_of":"2026-11-15","latest_start_ts":"x",
         "latest_update_ts":"x","session_count":3,"product_count":2,"venue_count":1,"version_count":3},
         "timezone":"Asia/Shanghai","sessions":[
         {"venue":"SHFE","product_id":"SN","segment_no":2,"time_begin":"09:00:00","time_end":"10:15:00","crosses_midnight":false,"is_active":true},

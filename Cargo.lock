@@ -885,6 +885,7 @@ dependencies = [
  "crossbeam-channel",
  "csv",
  "parquet",
+ "reqwest",
  "rocksdb",
  "serde_json",
  "tempfile",
