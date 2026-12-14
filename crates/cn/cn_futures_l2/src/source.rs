@@ -15,6 +15,8 @@ use crate::events::{QueueSnapshot, Snapshot};
 use crate::session::Exchange;
 use crate::universe::{is_maintained_product, product_id};
 
+pub mod http;
+
 pub const DEFAULT_LOOKBACK_DAYS: u64 = 16;
 pub const COMM_L2_LOOKBACK_DAYS: u64 = 1;
 pub const DEFAULT_OVERLAP_CUT: &str = "2025-11-03";

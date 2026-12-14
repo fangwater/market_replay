@@ -2,7 +2,8 @@
 # Builds the production binaries from a clean checkout of one commit and
 # switches market_replay_deploy/current to them atomically.
 #
-#   scripts/deploy-release.sh [<rev>]      (default: HEAD; must be committed)
+#   scripts/deploy-release.sh [--stage-only] [<rev>]  (default: HEAD; must be committed)
+#   --stage-only builds the release for preflight without switching current or pruning.
 #
 # Production (market-replay-server, its jobs and services) only ever runs
 # binaries from $DEPLOY/current/bin, never from target/release: worktree and
@@ -14,6 +15,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOY=/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy
 TARGET=/mnt/nvme-raid0-28t/fanghaizhou/cargo-target/market_replay_deploy
 KEEP=5
+stage_only=false
+if [[ "${1:-}" == --stage-only ]]; then
+  stage_only=true
+  shift
+fi
 rev="${1:-HEAD}"
 sha="$(git -C "$ROOT_DIR" rev-parse --verify "$rev^{commit}")"
 short="${sha:0:12}"
@@ -35,6 +41,10 @@ if [[ ! -x "$release/bin/market-replay-server" ]]; then
     echo "rustc=$(rustc --version)"
   } > "$release.partial/REVISION"
   mv "$release.partial" "$release"
+fi
+if [[ "$stage_only" == true ]]; then
+  echo "[INFO] prepared $release; current unchanged"
+  exit 0
 fi
 ln -sfn "releases/$short" "$DEPLOY/current.new"
 mv -T "$DEPLOY/current.new" "$DEPLOY/current"
