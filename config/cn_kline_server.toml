@@ -15,16 +15,18 @@ directory = "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/zmq_baseline_1min"
 secondary_directory = "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/zmq_baseline_1min_secondary"
 zmq_endpoint = "tcp://10.61.20.12:13005"
 
-# In-progress trading day rebuilt from the NFS MDL files (no DB, no ZMQ), all products: fills
-# GetMinuteBars between the last archived day and what NFS has received.
-# Bars are `provisional`; DataState.live_through_ms says how far NFS has caught up.
+# The background worker verifies and tails local HTTP mirror files.
+# Requests use the loaded MDL prefix and the independent ZMQ minute cache.
 [live]
-msg_root = "/mnt/nfs/30.3_tonglian_msg"
+msg_http_url = "http://10.61.20.12/public/data/massive/future-data/tonglian-data/msg_backup/"
+msg_root = "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/msg_http_live"
+background_s = 30
+lookback_days = 16
 products = ["*"]
 # Finished session segments (night / morning / afternoon) are computed once, written here and
 # dropped from memory; the manifest lets a restart resume. Partial files of days that
 # cn-daily has published are deleted automatically.
-segment_dir = "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/live_segments"
+segment_dir = "/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/live_segments_http"
 # Scheduled tail cut: a contract whose last row is at the end of a window followed
 # by a break >= 30 min (lunch, close, night close; NOT the 15 min tea break) is
 # persisted delay_s after that row once the files are caught up, cut at window end
