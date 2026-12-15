@@ -11,3 +11,7 @@ target
 
 # Runtime log archives written by scripts/market_replay_server.sh (not source)
 data/service_stops/
+
+# SQLite runtime sidecars of reference/cn_futures_ref.db
+reference/*.db-shm
+reference/*.db-wal

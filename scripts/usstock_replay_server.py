@@ -31,8 +31,10 @@ import pyarrow.csv as arrow_csv
 import pyarrow.parquet as pq
 
 if __package__:
+    from . import usstock_raw_daily
     from .usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 else:
+    import usstock_raw_daily
     from usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 
 SOURCE = "LSEG Normalized Time and Sales"
@@ -58,6 +60,8 @@ class Config:
     status_port: int
     refresh_sessions: int
     poll_seconds: int
+    # Optional LSEG RAW daily pipeline (scripts/usstock_raw_daily.py) run in its own thread.
+    raw_config: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -352,8 +356,34 @@ def run(config, start, end, rics, stop, status):
     return not failures
 
 
+def raw_loop(config, stop, status):
+    """Run the RAW daily cycle until stopped; it has its own poll interval and status."""
+    raw_config = tomllib.loads(config.raw_config.read_text())
+    poll = int(raw_config.get("poll_seconds", 1800))
+    status["raw"] = {"state": "starting"}
+
+    def report(**fields):
+        # Replace rather than mutate so /status can serialize a consistent snapshot.
+        status["raw"] = {**status["raw"], **fields, "checked_at": datetime.now(UTC).isoformat()}
+
+    while not stop.is_set():
+        try:
+            usstock_raw_daily.daily_cycle(raw_config, stop, report)
+            status["raw"] = {k: v for k, v in status["raw"].items() if k != "error"}
+        except BlockingIOError:
+            report(state="backfill_running")
+        except Exception as error:
+            report(state="error", error=str(error))
+            logging.exception("LSEG RAW daily run failed")
+        stop.wait(poll)
+
+
 def serve(config, stop):
     status = {"state": "starting", "source": SOURCE}
+    raw_thread = None
+    if config.raw_config:
+        raw_thread = Thread(target=raw_loop, args=(config, stop, status), name="raw-daily", daemon=True)
+        raw_thread.start()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -387,6 +417,10 @@ def serve(config, stop):
         finally:
             http.shutdown()
             thread.join()
+            if raw_thread:
+                # A running RAW subprocess finishes or is killed by PM2; its staging is
+                # discarded and rebuilt by the next cycle.
+                raw_thread.join(timeout=150)
 
 
 def main():
@@ -402,6 +436,8 @@ def main():
     raw = tomllib.loads(args.config.read_text())
     raw["output_root"] = Path(raw["output_root"])
     raw["scratch_root"] = Path(raw["scratch_root"])
+    if "raw_config" in raw:
+        raw["raw_config"] = Path(raw["raw_config"])
     config = Config(**raw)
     if config.poll_seconds <= 0 or config.refresh_sessions <= 0:
         parser.error("poll_seconds and refresh_sessions must be positive")

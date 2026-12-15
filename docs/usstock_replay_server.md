@@ -30,3 +30,26 @@ USSTOCK_DEPLOY=/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy
 "$USSTOCK_DEPLOY/venv/bin/python" "$USSTOCK_DEPLOY/current/scripts/usstock_replay_server.py" \
   --config config/usstock_replay_server.toml backfill --start 2026-11-16 --end 2026-11-16 --ric AAPL.O
 ```
+
+## RAW 底表日更
+
+RAW 底表在 `usstock_data` 下：`backtest_1s_raw`、`baseline_data_1m_raw`（含大小单），以及 `baseline_data_{5min,15min,1h,1day}_raw`。它们从 LSEG RAW 原始消息经 RocksDB 回放后导出，和上面的 normalised 底表口径不同。HFQ、ylabel、因子不随日更更新。配置见 [usstock_raw_daily.toml](../config/usstock_raw_daily.toml)，代码见 `scripts/usstock_raw_daily.py`。
+
+- **源**：DataMart `lseg_waipan_stock_data_daily` 的 `stock_daily/raw/<RIC>/<RIC>_<UTC日>_raw.csv.gz`，81 个 RIC，2026-08-14 起；之前用采购的整包。日包比整包多一列始终为空的 `Alias Underlying RIC`，sharder 读入时去掉，非空就报错。
+- **镜像**：日包只读镜像到 `raw_data/stock_daily_raw/`，旁边的 `.fingerprint.json` 记录 HTTP 指纹和 sha256；源端修订时重新下载。
+- **RocksDB 分期**：每个自然月一个库，`usstock_raw_rocksdb/<月初>_<下月初>`。下个月的大小单阈值取上个月的完整样本，所以分期不能从月中切开。2026-07、2026-08 是一个期间 `2026-07-01_2026-09-01`，由历史整包和 08-14 起的日包合成，之后每月一个库。
+- **就绪与重建**：一个 UTC 日的 81 个 RIC 都到齐才算就绪；到齐不了的，3 天后按已有的处理，缺的 RIC 记在状态里。当月文件的指纹变化时，重建当月库（新库在 `_building/` 建好、通过全库校验后再替换），重导当月全部已就绪的交易日，再聚合粗频。
+- **发布**：先导出到 `usstock_data/_staging/`，逐个 RIC-交易日核对 parquet 和 manifest 齐全，再逐文件 rename 进正式目录。
+- **写入锁**：服务线程和手工命令共用 `runtime_root/.writer.lock`，同一时间只有一个写入者。
+- **服务开关**：在 `usstock_replay_server.toml` 加 `raw_config = ".../config/usstock_raw_daily.toml"` 后，`usstock-replay-server` 另起线程跑 RAW 日更，`/status` 的 `raw` 字段显示进度。二进制由 `deploy-usstock-release.sh` 从干净 checkout 构建到发布目录的 `bin/`。
+
+手工补跑（与服务共用写入锁）：
+
+```bash
+PY=/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy/venv/bin/python
+$PY scripts/usstock_raw_daily.py --config config/usstock_raw_daily.toml mirror
+$PY scripts/usstock_raw_daily.py --config config/usstock_raw_daily.toml build-month --month 2026-09-01 --last-day 2026-09-30
+$PY scripts/usstock_raw_daily.py --config config/usstock_raw_daily.toml export \
+  --rocksdb <库> --size-reference <上一期库> --start 2026-09-01 --end 2026-09-30
+$PY scripts/usstock_raw_daily.py --config config/usstock_raw_daily.toml coarse --start 2026-09-01 --end 2026-09-30
+```

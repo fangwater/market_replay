@@ -28,7 +28,7 @@ const NS: u64 = 1_000_000_000;
 const LOOKBACK_SECS: i64 = 86_400;
 const L2_WIDTH: usize = 40;
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(name = "usstock_lseg_raw_export")]
 #[command(about = "Export RAW L1/trades and join existing staged LL2 inside NYSE RTH")]
 struct Args {
@@ -48,7 +48,9 @@ struct Args {
     /// Keep the existing RAW 1s/quote output and append only the derived minute fields.
     #[arg(long)]
     derived_only: bool,
-    /// Process all session dates listed in this file in one sequential RAW trade scan.
+    /// Process all session dates listed in this file. With --derived-only this is one
+    /// sequential RAW trade scan; otherwise every listed day is exported in turn
+    /// from a single read-only RocksDB open (`--day` must then be the first day).
     #[arg(long)]
     days_file: Option<PathBuf>,
     #[arg(long)]
@@ -1547,8 +1549,29 @@ fn stream_derived_days(
     Ok(days.len())
 }
 
+type OpenedDb = (DB, Vec<String>, String);
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let (false, Some(days_file)) = (args.derived_only, args.days_file.as_deref()) {
+        // Opening a period RocksDB costs about a minute; share one open across days.
+        let days = load_days_file(&args.calendar, days_file)?;
+        if days.first().map(|(day, _, _)| *day) != Some(parse_day(&args.day)?) {
+            bail!("--day must equal the first day of --days-file");
+        }
+        let opened = open_read_only(&args.rocksdb_dir, &args.ric)?;
+        for (day, _, _) in days {
+            let mut one = args.clone();
+            one.day = day.format("%Y-%m-%d").to_string();
+            one.days_file = None;
+            export_day(&one, Some(&opened))?;
+        }
+        return Ok(());
+    }
+    export_day(&args, None)
+}
+
+fn export_day(args: &Args, opened: Option<&OpenedDb>) -> Result<()> {
     require_raw_output_root(&args.backtest_out_root, "backtest_1s_raw")?;
     require_raw_output_root(&args.baseline_out_root, "baseline_data_1m_raw")?;
     let day = parse_day(&args.day)?;
@@ -1647,18 +1670,25 @@ fn main() -> Result<()> {
     }
 
     let scan_start_ts = open_ts.saturating_sub(LOOKBACK_SECS);
-    let (db, venue_cfs, instrument_cf) = open_read_only(&args.rocksdb_dir, &args.ric)?;
+    let owned;
+    let (db, venue_cfs, instrument_cf) = match opened {
+        Some((db, venue_cfs, instrument_cf)) => (db, venue_cfs, instrument_cf),
+        None => {
+            owned = open_read_only(&args.rocksdb_dir, &args.ric)?;
+            (&owned.0, &owned.1, &owned.2)
+        }
+    };
     let raw = collect_raw(
-        &db,
-        &venue_cfs,
-        &instrument_cf,
+        db,
+        venue_cfs,
+        instrument_cf,
         (scan_start_ts as u64) * NS,
         (close_ts as u64) * NS,
     )?;
     let (size_audit_path, size_audit) = load_or_build_size_audit(
-        &db,
-        &venue_cfs,
-        &instrument_cf,
+        db,
+        venue_cfs,
+        instrument_cf,
         &args.rocksdb_dir,
         args.size_reference_rocksdb.as_deref(),
         &args.calendar,

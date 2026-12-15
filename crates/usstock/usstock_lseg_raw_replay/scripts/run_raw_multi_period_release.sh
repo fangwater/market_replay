@@ -66,7 +66,7 @@ fi
 cd "$project_dir"
 cargo build --release --locked --target-dir "$target_dir" \
     --bin usstock_lseg_raw_correction_audit --bin usstock_lseg_raw_export
-if find Cargo.toml ../../Cargo.lock src -type f -newer "$export_binary" -print -quit | grep -q .; then
+if find Cargo.toml ../../../Cargo.lock src -type f -newer "$export_binary" -print -quit | grep -q .; then
     echo "refusing release: source is newer than $export_binary" >&2
     exit 1
 fi

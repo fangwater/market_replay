@@ -220,7 +220,20 @@ struct SourceJob {
     source_path: PathBuf,
     output_dir: PathBuf,
     original_part: u16,
+    /// Canonical 14-column header written to every shard.
     header: Arc<Vec<u8>>,
+    layout: HeaderLayout,
+}
+
+/// Column layout of a RAW gzip source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderLayout {
+    /// Purchased multipart package: 14 columns, header only in part zero.
+    Package,
+    /// DataMart per-RIC daily file: one extra, always empty `Alias Underlying RIC`
+    /// column before `Number of FIDs`, and a header in every file. The column is
+    /// removed while sharding so every shard is in the canonical package layout.
+    Daily,
 }
 
 struct SourceResult {
@@ -402,31 +415,97 @@ fn parse_outer(line: &[u8]) -> Result<CurrentMessage> {
     })
 }
 
-fn validate_header(header: &[u8]) -> Result<()> {
+const RAW_COLUMNS: [&str; 14] = [
+    "#RIC",
+    "Domain",
+    "Date-Time",
+    "GMT Offset",
+    "Type",
+    "MsgClass/FID number",
+    "UpdateType/Action",
+    "FID Name",
+    "FID Value",
+    "FID Enum String",
+    "PE Code",
+    "Template Number",
+    "Key/Msg Sequence Number",
+    "Number of FIDs",
+];
+const DAILY_ALIAS_COLUMN: &str = "Alias Underlying RIC";
+const DAILY_ALIAS_INDEX: usize = 13;
+
+fn header_layout(header: &[u8]) -> Result<HeaderLayout> {
     let row = parse_record(header)?;
-    let expected = [
-        "#RIC",
-        "Domain",
-        "Date-Time",
-        "GMT Offset",
-        "Type",
-        "MsgClass/FID number",
-        "UpdateType/Action",
-        "FID Name",
-        "FID Value",
-        "FID Enum String",
-        "PE Code",
-        "Template Number",
-        "Key/Msg Sequence Number",
-        "Number of FIDs",
-    ];
-    if row.iter().collect::<Vec<_>>() != expected {
-        bail!("unexpected RAW CSV header: {row:?}");
+    let columns = row.iter().collect::<Vec<_>>();
+    if columns == RAW_COLUMNS {
+        return Ok(HeaderLayout::Package);
     }
-    Ok(())
+    let mut daily = RAW_COLUMNS.to_vec();
+    daily.insert(DAILY_ALIAS_INDEX, DAILY_ALIAS_COLUMN);
+    if columns == daily {
+        return Ok(HeaderLayout::Daily);
+    }
+    bail!("unexpected RAW CSV header: {row:?}");
 }
 
-fn read_header(part_zero: &Path) -> Result<Vec<u8>> {
+fn canonical_header() -> Vec<u8> {
+    let mut header = RAW_COLUMNS.join(",").into_bytes();
+    header.push(b'\n');
+    header
+}
+
+/// Remove the empty daily alias column from an outer row, keeping every other
+/// byte. Rows with quoting or a non-empty alias are rejected rather than guessed.
+fn drop_daily_alias(line: &[u8]) -> Result<Vec<u8>> {
+    if line.contains(&b'"') {
+        bail!(
+            "quoted daily RAW outer row: {:?}",
+            String::from_utf8_lossy(line)
+        );
+    }
+    let body = trim_line_ending(line);
+    let commas = body
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b',')
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if commas.len() != RAW_COLUMNS.len() {
+        bail!(
+            "daily RAW outer row has {} columns: {:?}",
+            commas.len() + 1,
+            String::from_utf8_lossy(line)
+        );
+    }
+    let (before, after) = (commas[DAILY_ALIAS_INDEX - 1], commas[DAILY_ALIAS_INDEX]);
+    if after != before + 1 {
+        bail!(
+            "daily RAW alias column is not empty: {:?}",
+            String::from_utf8_lossy(line)
+        );
+    }
+    let mut out = Vec::with_capacity(line.len() - 1);
+    out.extend_from_slice(&line[..after]);
+    out.extend_from_slice(&line[after + 1..]);
+    Ok(out)
+}
+
+fn part_layout(path: &Path) -> Result<HeaderLayout> {
+    let file = File::open(path)?;
+    let decoder = MultiGzDecoder::new(BufReader::with_capacity(64 * 1024, file));
+    let mut reader = BufReader::with_capacity(64 * 1024, decoder);
+    let mut line = Vec::new();
+    if reader.read_until(b'\n', &mut line)? == 0 {
+        bail!("empty RAW part {}", path.display());
+    }
+    Ok(if line.starts_with(b"#") {
+        header_layout(&line)?
+    } else {
+        HeaderLayout::Package
+    })
+}
+
+fn read_header(part_zero: &Path) -> Result<(Vec<u8>, HeaderLayout)> {
     let file = File::open(part_zero)?;
     let decoder = MultiGzDecoder::new(BufReader::with_capacity(INPUT_BUFFER_BYTES, file));
     let mut reader = BufReader::with_capacity(INPUT_BUFFER_BYTES, decoder);
@@ -434,8 +513,8 @@ fn read_header(part_zero: &Path) -> Result<Vec<u8>> {
     if reader.read_until(b'\n', &mut header)? == 0 {
         bail!("empty RAW part zero {}", part_zero.display());
     }
-    validate_header(&header)?;
-    Ok(header)
+    let layout = header_layout(&header)?;
+    Ok((header, layout))
 }
 
 fn discover_parts(directory: &Path) -> Result<Vec<PathBuf>> {
@@ -486,8 +565,20 @@ fn shard_source(job: &SourceJob, config: &Config, row_limit: Option<u64>) -> Res
     if reader.read_until(b'\n', &mut line)? == 0 {
         bail!("empty RAW source {}", job.source_path.display());
     }
-    if trim_line_ending(&line) != trim_line_ending(&job.header) {
-        pending_line = Some(std::mem::take(&mut line));
+    match job.layout {
+        HeaderLayout::Package => {
+            if trim_line_ending(&line) != trim_line_ending(&job.header) {
+                pending_line = Some(std::mem::take(&mut line));
+            }
+        }
+        HeaderLayout::Daily => {
+            if header_layout(&line).ok() != Some(HeaderLayout::Daily) {
+                bail!(
+                    "daily RAW source {} does not start with the daily header",
+                    job.source_path.display()
+                );
+            }
+        }
     }
 
     let mut shards = Vec::new();
@@ -511,6 +602,16 @@ fn shard_source(job: &SourceJob, config: &Config, row_limit: Option<u64>) -> Res
             }
         };
         let is_outer = !line.starts_with(b",");
+        if is_outer && job.layout == HeaderLayout::Daily {
+            line = drop_daily_alias(&line).with_context(|| {
+                format!(
+                    "period={} part={} physical_row={}",
+                    job.period,
+                    job.original_part,
+                    physical_rows + 1
+                )
+            })?;
+        }
         if is_outer {
             if current.is_some() {
                 last_completed = Some(finish_current(&mut current)?);
@@ -673,8 +774,13 @@ pub fn run(config: &Config, row_limit: Option<u64>) -> Result<()> {
         let part_zero = parts
             .iter()
             .find(|path| part_number(path).ok() == Some(0))
+            .cloned()
             .context("RAW period has no part zero")?;
-        let header = Arc::new(read_header(part_zero)?);
+        let (source_header, zero_layout) = read_header(&part_zero)?;
+        let header = Arc::new(match zero_layout {
+            HeaderLayout::Package => source_header,
+            HeaderLayout::Daily => canonical_header(),
+        });
         let final_dir = config.output_root.join(period_dir_name(period));
         let building_dir = final_dir.with_file_name(format!(
             "{}.building",
@@ -692,12 +798,21 @@ pub fn run(config: &Config, row_limit: Option<u64>) -> Result<()> {
         }
         fs::create_dir_all(&building_dir)?;
         for source_path in parts {
+            // A period may combine a purchased package (header only in part zero)
+            // with later DataMart daily files (header in every file). Each part's
+            // own first line decides its layout; package continuations have none.
+            let layout = if source_path.as_path() == part_zero.as_path() {
+                zero_layout
+            } else {
+                part_layout(&source_path)?
+            };
             jobs.push(SourceJob {
                 period: period.clone(),
                 original_part: part_number(&source_path)?,
                 source_path,
                 output_dir: building_dir.clone(),
                 header: Arc::clone(&header),
+                layout,
             });
         }
         headers.insert(period.clone(), header);
@@ -801,6 +916,7 @@ mod tests {
             output_dir: output.clone(),
             original_part: 0,
             header: Arc::new(header.to_vec()),
+            layout: HeaderLayout::Package,
         };
         let result = shard_source(&job, &config, None).unwrap();
         assert_eq!(result.source.physical_rows, 5);
@@ -819,5 +935,144 @@ mod tests {
             recovered.extend_from_slice(&bytes[header_end..]);
         }
         assert_eq!(recovered, rows.concat());
+    }
+
+    fn write_gzip(path: &Path, parts: &[&[u8]]) {
+        let mut gzip = GzEncoder::new(File::create(path).unwrap(), Compression::fast());
+        for part in parts {
+            gzip.write_all(part).unwrap();
+        }
+        gzip.finish().unwrap();
+    }
+
+    fn read_shard_rows(path: &Path) -> (Vec<u8>, Vec<u8>) {
+        let mut bytes = Vec::new();
+        zstd::stream::read::Decoder::new(File::open(path).unwrap())
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let header_end = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        (bytes[..header_end].to_vec(), bytes[header_end..].to_vec())
+    }
+
+    const DAILY_HEADER: &[u8] = b"#RIC,Domain,Date-Time,GMT Offset,Type,MsgClass/FID number,UpdateType/Action,FID Name,FID Value,FID Enum String,PE Code,Template Number,Key/Msg Sequence Number,Alias Underlying RIC,Number of FIDs\n";
+
+    #[test]
+    fn daily_files_shard_into_canonical_package_layout() {
+        let temp = TempDir::new().unwrap();
+        let period = "2026-08-14_2026-09-01";
+        let package = temp.path().join(period_dir_name(period));
+        fs::create_dir(&package).unwrap();
+        write_gzip(
+            &package.join("merged-Data-part-000000.csv.gz"),
+            &[
+                DAILY_HEADER,
+                b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,,2\n",
+                b",,,,FID,22,,BID,10.1,\n,,,,FID,25,,ASK,10.2,\"C  \"\n",
+            ],
+        );
+        write_gzip(
+            &package.join("merged-Data-part-000001.csv.gz"),
+            &[
+                DAILY_HEADER,
+                b"AAA.O,Market Price,2026-08-17T13:30:00.1Z,-4,Raw,UPDATE,TRADE,,,,74,,4,,1\n",
+                b",,,,FID,6,,TRDPRC_1,10.2,\n",
+            ],
+        );
+        let config = Config {
+            data_root: temp.path().to_path_buf(),
+            output_root: temp.path().join("shards"),
+            periods: vec![period.to_string()],
+            workers: 2,
+            rows_per_shard: 1000,
+            zstd_level: 1,
+            progress_every: 0,
+        };
+        run(&config, None).unwrap();
+        let out = config.output_root.join(period_dir_name(period));
+        let manifest: Manifest =
+            serde_json::from_reader(File::open(out.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest.validate(period, true).unwrap();
+        assert_eq!(manifest.header, RAW_COLUMNS.join(","));
+        let (header, rows) = read_shard_rows(&out.join(shard_file_name(0, 0)));
+        assert_eq!(header, canonical_header());
+        assert_eq!(
+            rows,
+            b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,2\n,,,,FID,22,,BID,10.1,\n,,,,FID,25,,ASK,10.2,\"C  \"\n"
+        );
+        let (_, rows) = read_shard_rows(&out.join(shard_file_name(1, 0)));
+        assert_eq!(
+            rows,
+            b"AAA.O,Market Price,2026-08-17T13:30:00.1Z,-4,Raw,UPDATE,TRADE,,,,74,,4,1\n,,,,FID,6,,TRDPRC_1,10.2,\n"
+        );
+    }
+
+    #[test]
+    fn daily_alias_must_be_empty() {
+        assert!(drop_daily_alias(
+            b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,BBB.O,2\n"
+        )
+        .is_err());
+        assert!(drop_daily_alias(
+            b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,2\n"
+        )
+        .is_err());
+        assert_eq!(
+            drop_daily_alias(
+                b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,REFRESH,,,,,74,78,9,,342\r\n"
+            )
+            .unwrap(),
+            b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,REFRESH,,,,,74,78,9,342\r\n"
+        );
+    }
+
+    #[test]
+    fn package_parts_and_daily_parts_share_one_period() {
+        let temp = TempDir::new().unwrap();
+        let period = "2026-07-01_2026-09-01";
+        let package = temp.path().join(period_dir_name(period));
+        fs::create_dir(&package).unwrap();
+        let package_header = canonical_header();
+        write_gzip(
+            &package.join("merged-Data-part-000000.csv.gz"),
+            &[
+                &package_header,
+                b"AAA.O,Market Price,2026-07-01T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,1,1\n,,,,FID,22,,BID,10.1,\n",
+            ],
+        );
+        write_gzip(
+            &package.join("merged-Data-part-000001.csv.gz"),
+            &[b"BBB.O,Market Price,2026-07-01T00:00:00.2Z,-4,Raw,UPDATE,QUOTE,,,,74,,2,1\n,,,,FID,25,,ASK,10.2,\n"],
+        );
+        write_gzip(
+            &package.join("merged-Data-part-000002.csv.gz"),
+            &[
+                DAILY_HEADER,
+                b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,,1\n,,,,FID,22,,BID,10.3,\n",
+            ],
+        );
+        let config = Config {
+            data_root: temp.path().to_path_buf(),
+            output_root: temp.path().join("shards"),
+            periods: vec![period.to_string()],
+            workers: 3,
+            rows_per_shard: 1000,
+            zstd_level: 1,
+            progress_every: 0,
+        };
+        run(&config, None).unwrap();
+        let out = config.output_root.join(period_dir_name(period));
+        let manifest: Manifest =
+            serde_json::from_reader(File::open(out.join(MANIFEST_FILE)).unwrap()).unwrap();
+        manifest.validate(period, true).unwrap();
+        assert_eq!(manifest.sources.len(), 3);
+        let (_, rows) = read_shard_rows(&out.join(shard_file_name(1, 0)));
+        assert!(rows.starts_with(b"BBB.O,"));
+        let (header, rows) = read_shard_rows(&out.join(shard_file_name(2, 0)));
+        assert_eq!(header, package_header);
+        assert_eq!(
+            rows,
+            b"AAA.O,Market Price,2026-08-14T00:00:00.1Z,-4,Raw,UPDATE,QUOTE,,,,74,,3,1\n,,,,FID,22,,BID,10.3,\n"
+        );
     }
 }

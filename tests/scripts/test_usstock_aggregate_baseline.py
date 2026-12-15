@@ -125,10 +125,11 @@ def test_rust_matches_all_fields_types_nulls_and_bar_metadata(tmp_path,case):
              open_ts=1704205800,close_ts=1704205800+390*60,source_bytes=stat.st_size,source_mtime_ns=stat.st_mtime_ns)
     jobs=tmp_path/'jobs.json';jobs.write_text(json.dumps([job]));out=tmp_path/'out'
     result=subprocess.run([str(ROOT/'target/release/usstock_aggregate_baseline'),'--jobs',str(jobs),
-                           '--out-root',str(out),'--workers','2','--execute'],capture_output=True,text=True,
+                           '--out-root',str(out),'--workers','2','--frequencies','5min,15min,1h,1day','--execute'],
+                          capture_output=True,text=True,
                           env={**os.environ,'POLARS_MAX_THREADS':'1'})
     assert result.returncode==0,result.stderr
-    for freq in ['1h','1day']:
+    for freq in ['5min','15min','1h','1day']:
         expected,meta=ref.aggregate_table(table,freq,'20240102')
         family=out/f'baseline_data_{freq}_raw'
         actual=pq.read_table(family/'NYSE/TEST.N/20240102.parquet')

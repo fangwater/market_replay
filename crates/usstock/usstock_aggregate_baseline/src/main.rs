@@ -54,6 +54,20 @@ struct Args {
     workers: usize,
     #[arg(long)]
     execute: bool,
+    /// Output frequencies; the Python oracle supports the same set.
+    #[arg(long, value_delimiter = ',', default_value = "1h,1day")]
+    frequencies: Vec<String>,
+}
+
+/// Bar width in source minutes; `None` means one bar per session day.
+fn frequency_minutes(freq: &str) -> Result<Option<usize>> {
+    Ok(match freq {
+        "5min" => Some(5),
+        "15min" => Some(15),
+        "1h" => Some(60),
+        "1day" => None,
+        _ => bail!("unsupported frequency {freq}"),
+    })
 }
 #[derive(Clone, Deserialize, Serialize)]
 struct Job {
@@ -149,18 +163,18 @@ fn aggregate(df: &DataFrame, freq: &str, date: &str) -> Result<(DataFrame, Bars)
         int_cols.keys().map(|k| (*k, vec![])).collect();
     let sums: BTreeSet<_> = SUM.iter().copied().collect();
     let mut groups = vec![];
-    if freq == "1day" {
-        groups.push((0, n, true));
-    } else {
+    if let Some(width) = frequency_minutes(freq)? {
         let mut start = 0;
         for end in 1..=n {
             if end == n || ts.get(end).unwrap() - ts.get(end - 1).unwrap() != 60 {
-                for i in (start..end).step_by(60) {
-                    groups.push((i, (i + 60).min(end), i == start));
+                for i in (start..end).step_by(width) {
+                    groups.push((i, (i + width).min(end), i == start));
                 }
                 start = end;
             }
         }
+    } else {
+        groups.push((0, n, true));
     }
     let mut metadata = Bars {
         frequency: freq.into(),
@@ -353,7 +367,7 @@ fn aggregate(df: &DataFrame, freq: &str, date: &str) -> Result<(DataFrame, Bars)
     }
     Ok((DataFrame::new(cols)?, metadata))
 }
-fn run(job: &Job, root: &Path) -> Result<serde_json::Value> {
+fn run(job: &Job, root: &Path, frequencies: &[String]) -> Result<serde_json::Value> {
     let before = fs::metadata(&job.input)?;
     ensure!(
         before.len() == job.source_bytes
@@ -389,7 +403,7 @@ fn run(job: &Job, root: &Path) -> Result<serde_json::Value> {
         "source changed during read"
     );
     let mut outputs = vec![];
-    for frequency in ["1h", "1day"] {
+    for frequency in frequencies.iter().map(String::as_str) {
         let family = format!(
             "baseline_data_{frequency}{}_raw",
             if job.hfq { "_hfq" } else { "" }
@@ -434,6 +448,10 @@ fn run(job: &Job, root: &Path) -> Result<serde_json::Value> {
 fn main() -> Result<()> {
     let a = Args::parse();
     ensure!(a.workers > 0, "workers must be positive");
+    ensure!(!a.frequencies.is_empty(), "no output frequencies");
+    for frequency in &a.frequencies {
+        frequency_minutes(frequency)?;
+    }
     let jobs: Vec<Job> = serde_json::from_reader(File::open(&a.jobs)?)?;
     if !a.execute {
         println!("jobs={} output={}", jobs.len(), a.out_root.display());
@@ -455,7 +473,7 @@ fn main() -> Result<()> {
                             if i >= jobs.len() {
                                 break;
                             }
-                            let result = run(&jobs[i], &a.out_root)
+                            let result = run(&jobs[i], &a.out_root, &a.frequencies)
                                 .with_context(|| format!("{}", jobs[i].input.display()))?;
                             results.lock().unwrap().push(result);
                             let n = done.fetch_add(1, Ordering::Relaxed) + 1;

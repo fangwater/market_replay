@@ -1,0 +1,22 @@
+# LSEG US-stock RAW daily files (DataMart lseg_waipan_stock_data_daily, raw/).
+source_root = "http://10.61.20.12/public/users/u158/public/lseg_data/stock_daily/raw/"
+mirror_root = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/raw_data/stock_daily_raw"
+package_root = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_daily_packages"
+download_workers = 4
+bin_dir = "/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy/current/bin"
+poll_seconds = 1800
+calendar = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_calendar/nyse_rth_20210628_20271231.csv"
+output_parent = "/mnt/hdd-raid5-72t/liang_torch/usstock_data"
+export_workers = 16
+coarse_workers = 16
+shard_root = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_zstd_shards"
+parsed_root = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_parsed_by_ric"
+rocksdb_root = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_rocksdb"
+runtime_root = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/usstock_raw_daily"
+stage_workers = 16
+replay_workers = 32
+# Months from here on are one RocksDB each, rebuilt as daily files arrive.
+daily_first_month = "2026-09-01"
+# Size-threshold source for the first daily month (holds all of August 2026).
+first_size_reference = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_rocksdb/2026-07-01_2026-09-01"
+grace_days = 3

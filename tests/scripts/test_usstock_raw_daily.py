@@ -1,0 +1,103 @@
+import gzip
+import json
+import os
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+from scripts import usstock_raw_daily as raw
+
+DAILY_HEADER = (b"#RIC,Domain,Date-Time,GMT Offset,Type,MsgClass/FID number,UpdateType/Action,FID Name,"
+                b"FID Value,FID Enum String,PE Code,Template Number,Key/Msg Sequence Number,"
+                b"Alias Underlying RIC,Number of FIDs\n")
+
+
+def write_mirror_file(root, ric, day, body=b""):
+    path = Path(root) / ric / f"{ric}_{day}_raw.csv.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(DAILY_HEADER + body))
+    sidecar = path.with_name(path.name + raw.SIDECAR)
+    sidecar.write_text(json.dumps(dict(bytes=path.stat().st_size, sha256=f"sha-{ric}-{day}")))
+    return path
+
+
+MESSAGE = b"AAA.O,Market Price,2026-09-01T13:30:00.1Z,-4,Raw,UPDATE,TRADE,,,,74,,4,,1\n,,,,FID,6,,TRDPRC_1,1,\n"
+
+
+class RawDailyTests(unittest.TestCase):
+    def test_month_period_has_exclusive_natural_month_end(self):
+        self.assertEqual(raw.month_period(date(2026, 12, 1)), ("2026-12-01_2027-01-01", date(2027, 1, 1)))
+        self.assertEqual(raw.month_period(date(2026, 2, 1))[0], "2026-02-01_2026-03-01")
+
+    def test_package_orders_base_parts_then_ric_days_and_skips_header_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mirror, data = Path(tmp, "mirror"), Path(tmp, "data")
+            base = Path(tmp, "base")
+            base.mkdir()
+            for part in (1, 0):
+                (base / f"merged-Data-part-{part:06d}.csv.gz").write_bytes(b"x")
+            write_mirror_file(mirror, "BBB.N", "2026-08-14", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-08-15", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-08-14", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-08-16")  # weekend header-only file
+            write_mirror_file(mirror, "AAA.O", "2026-09-01", MESSAGE)  # outside the period
+            period, parts = raw.package(mirror, data, date(2026, 7, 1), date(2026, 9, 1), base, date(2026, 8, 14))
+            self.assertEqual((period, parts), ("2026-07-01_2026-09-01", 5))
+            out = data / (raw.PACKAGE_PREFIX + period)
+            targets = [Path(os.readlink(out / f"merged-Data-part-{i:06d}.csv.gz")).name for i in range(5)]
+            self.assertEqual(targets, ["merged-Data-part-000000.csv.gz", "merged-Data-part-000001.csv.gz",
+                                       "AAA.O_2026-08-14_raw.csv.gz", "AAA.O_2026-08-15_raw.csv.gz",
+                                       "BBB.N_2026-08-14_raw.csv.gz"])
+            listing = json.loads((out / "package.json").read_text())
+            self.assertEqual(listing["skipped"], [dict(ric="AAA.O", day="2026-08-16", reason="header only")])
+
+    def test_ready_days_wait_for_every_ric_until_grace(self):
+        with tempfile.TemporaryDirectory() as mirror:
+            for ric in ("AAA.O", "BBB.N"):
+                write_mirror_file(mirror, ric, "2026-12-01", MESSAGE)
+                write_mirror_file(mirror, ric, "2026-12-10", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-12-11", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-12-02", MESSAGE)
+            write_mirror_file(mirror, "AAA.O", "2026-12-12", MESSAGE)  # today: never ready
+            days, partial = raw.ready_days(mirror, ["AAA.O", "BBB.N"], date(2026, 12, 1), date(2026, 12, 12), 3)
+            self.assertEqual(days, [date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 10)])
+            self.assertEqual(partial, {"2026-12-02": ["BBB.N"]})
+
+    def test_month_fingerprint_changes_with_revision(self):
+        with tempfile.TemporaryDirectory() as mirror:
+            path = write_mirror_file(mirror, "AAA.O", "2026-12-01", MESSAGE)
+            before = raw.month_fingerprint(mirror, date(2026, 12, 1), date(2026, 12, 31))
+            sidecar = path.with_name(path.name + raw.SIDECAR)
+            sidecar.write_text(json.dumps(dict(bytes=path.stat().st_size, sha256="revised")))
+            self.assertNotEqual(before, raw.month_fingerprint(mirror, date(2026, 12, 1), date(2026, 12, 31)))
+
+    def test_publish_tree_replaces_files_and_skips_shared_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staging, production = Path(tmp, "staging"), Path(tmp, "production")
+            (production / "_audit").mkdir(parents=True)
+            (production / "_audit" / "202612.json").write_text("cached")
+            (production / "NASDAQ" / "AAA.O").mkdir(parents=True)
+            (production / "NASDAQ" / "AAA.O" / "20261201.parquet").write_text("old")
+            (staging / "_audit").mkdir(parents=True)
+            os.link(production / "_audit" / "202612.json", staging / "_audit" / "202612.json")
+            (staging / "_audit" / "202612.json.lock").write_text("")
+            (staging / "NASDAQ" / "AAA.O").mkdir(parents=True)
+            (staging / "NASDAQ" / "AAA.O" / "20261201.parquet").write_text("revised")
+            (staging / "NASDAQ" / "AAA.O" / "20261202.parquet").write_text("new")
+            self.assertEqual(raw.publish_tree(staging, production), 2)
+            self.assertEqual((production / "NASDAQ" / "AAA.O" / "20261201.parquet").read_text(), "revised")
+            self.assertEqual((production / "NASDAQ" / "AAA.O" / "20261202.parquet").read_text(), "new")
+            self.assertFalse((production / "_audit" / "202612.json.lock").exists())
+
+    def test_writer_lock_is_exclusive(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            config = dict(runtime_root=runtime)
+            with raw.writer_lock(config):
+                with self.assertRaises(BlockingIOError):
+                    with raw.writer_lock(config):
+                        pass
+
+
+if __name__ == "__main__":
+    unittest.main()
