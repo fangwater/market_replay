@@ -108,6 +108,77 @@ class RawDailyTests(unittest.TestCase):
             self.assertEqual(raw.missing_daily_sources(config, ["AAA.O", "BBB.N", "CCC.P"], sessions),
                              {("BBB.N", date(2026, 9, 21)), ("CCC.P", date(2026, 9, 21))})
 
+    def test_daily_cycle_finalizes_closed_months_and_publishes_open_sessions_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mirror_root, rocksdb_root = tmp / "mirror", tmp / "rocksdb"
+            for day in range(1, 31):
+                write_mirror_file(mirror_root, "AAA.O", f"2026-11-{day:02d}", MESSAGE)
+            for day in range(1, 5):
+                write_mirror_file(mirror_root, "AAA.O", f"2026-12-{day:02d}", MESSAGE)
+            config = dict(mirror_root=str(mirror_root), rocksdb_root=str(rocksdb_root), runtime_root=str(tmp / "rt"),
+                          output_parent=str(tmp / "out"), source_root="http://unused/", calendar="unused",
+                          daily_first_month="2026-11-01", first_size_reference=str(tmp / "oct"), grace_days=3)
+            calls = []
+
+            def closed(config, month, log_dir, report):
+                calls.append(("month", str(month)))
+                (rocksdb_root / raw.month_period(month)[0]).mkdir(parents=True)
+                return dict(final=True, final_fingerprint=raw.month_fingerprint(
+                    mirror_root, month, date(2026, 11, 30)), last_ready_day="2026-11-30")
+
+            def day(config, day, reference, log_dir, report):
+                calls.append(("day", str(day), Path(reference).name))
+
+            sessions = {date(2026, 12, d): (0, 1) for d in (1, 2, 3)}  # 12-04 not closed yet
+            originals = (raw.mirror, raw.publish_closed_month, raw.publish_day, raw.calendar_sessions,
+                         raw.datetime)
+
+            class Now(raw.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return raw.datetime(2026, 12, 5, 12, tzinfo=tz)
+
+            raw.mirror = lambda *a, **k: dict(rics=["AAA.O"], listed=0, changed=[], failures=[])
+            raw.publish_closed_month, raw.publish_day, raw.datetime = closed, day, Now
+            raw.calendar_sessions = lambda calendar, start, end: {
+                d: v for d, v in sessions.items() if start <= d <= end}
+            try:
+                reports = []
+                raw.daily_cycle(config, report=lambda **kw: reports.append(kw))
+                self.assertEqual(calls, [("month", "2026-11-01"), ("day", "2026-12-01", "2026-11-01_2026-12-01"),
+                                         ("day", "2026-12-02", "2026-11-01_2026-12-01"),
+                                         ("day", "2026-12-03", "2026-11-01_2026-12-01")])
+                self.assertEqual(reports[-1]["latest_published_day"], "2026-12-03")
+                calls.clear()
+                raw.daily_cycle(config)
+                self.assertEqual(calls, [])  # nothing changed: nothing republished
+                path = mirror_root / "AAA.O" / "AAA.O_2026-12-02_raw.csv.gz"
+                raw.write_sidecar(path, dict(json.loads(path.with_name(path.name + raw.SIDECAR).read_text()),
+                                             sha256="revised"))
+                raw.daily_cycle(config)  # a revised file republishes the sessions that read it
+                self.assertEqual([c[1] for c in calls], ["2026-12-02", "2026-12-03"])
+            finally:
+                (raw.mirror, raw.publish_closed_month, raw.publish_day, raw.calendar_sessions,
+                 raw.datetime) = originals
+
+    def test_daily_cycle_waits_for_previous_month_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            write_mirror_file(tmp / "mirror", "AAA.O", "2026-12-01", MESSAGE)
+            config = dict(mirror_root=str(tmp / "mirror"), rocksdb_root=str(tmp / "rocksdb"),
+                          runtime_root=str(tmp / "rt"), output_parent=str(tmp / "out"), source_root="x",
+                          calendar="unused", daily_first_month="2026-11-01", first_size_reference="unused")
+            originals = raw.mirror, raw.publish_day
+            raw.mirror = lambda *a, **k: dict(rics=["AAA.O"], listed=0, changed=[], failures=[])
+            raw.publish_day = lambda *a, **k: self.fail("must wait for the November DB")
+            try:
+                reports = []
+                raw.daily_cycle(config, report=lambda **kw: reports.append(kw))
+                self.assertEqual(reports[-1]["state"], "waiting")
+            finally:
+                raw.mirror, raw.publish_day = originals
+
     def test_writer_lock_is_exclusive(self):
         with tempfile.TemporaryDirectory() as runtime:
             config = dict(runtime_root=runtime)

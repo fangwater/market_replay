@@ -38,7 +38,10 @@ RAW 底表在 `usstock_data` 下：`backtest_1s_raw`、`baseline_data_1m_raw`（
 - **源**：DataMart `lseg_waipan_stock_data_daily` 的 `stock_daily/raw/<RIC>/<RIC>_<UTC日>_raw.csv.gz`，81 个 RIC，2026-08-14 起；之前用采购的整包。日包比整包多一列始终为空的 `Alias Underlying RIC`，sharder 读入时去掉，非空就报错。
 - **镜像**：日包只读镜像到 `raw_data/stock_daily_raw/`，旁边的 `.fingerprint.json` 记录 HTTP 指纹和 sha256；源端修订时重新下载。
 - **RocksDB 分期**：每个自然月一个库，`usstock_raw_rocksdb/<月初>_<下月初>`。下个月的大小单阈值取上个月的完整样本，所以分期不能从月中切开。2026-07、2026-08 是一个期间 `2026-07-01_2026-09-01`，由历史整包和 08-14 起的日包合成，之后每月一个库。
-- **就绪与重建**：一个 UTC 日的 81 个 RIC 都到齐才算就绪；到齐不了的，3 天后按已有的处理，缺的 RIC 记在状态里。当月文件的指纹变化时，重建当月库（新库在 `_building/` 建好、通过全库校验后再替换），重导当月全部已就绪的交易日，再聚合粗频。
+- **就绪**：一个 UTC 日的 81 个 RIC 都到齐才算就绪；到齐不了的，3 天后按已有的处理，缺的 RIC 记在状态里。gzip 损坏的源文件隔离、不入库，对应的 RIC-交易日不导出（不写无成交占位），源端重新发布后自动重下重做。
+- **当月（临时版）**：每个新交易日 D 用 UTC 日 D-1 和 D 两个文件建一个小库（开盘盘口最多回看 24 小时，所以带上前一天），只导出 D 并聚合粗频，之后删掉小库。不做全库校验。大小单阈值只取上个月整月库（`--size-reference-only`），不会被小库里混入的上月最后一天污染。约 10–15 分钟/日。
+- **完结月份（最终版）**：一个月的每个 UTC 日都就绪后，建整月库（新库在 `_building/` 建好、通过全库校验后再替换），从整月库重导全月并重新聚合，覆盖临时版。约 3 小时/月。下个月的交易日要等这个整月库建好才导出。
+- **修订**：源文件指纹变了，完结月份重建整月；当月只重做读到该文件的交易日（D 和 D+1）。
 - **发布**：先导出到 `usstock_data/_staging/`，逐个 RIC-交易日核对 parquet 和 manifest 齐全，再逐文件 rename 进正式目录。
 - **写入锁**：服务线程和手工命令共用 `runtime_root/.writer.lock`，同一时间只有一个写入者。
 - **服务开关**：在 `usstock_replay_server.toml` 加 `raw_config = ".../config/usstock_raw_daily.toml"` 后，`usstock-replay-server` 另起线程跑 RAW 日更，`/status` 的 `raw` 字段显示进度。二进制由 `deploy-usstock-release.sh` 从干净 checkout 构建到发布目录的 `bin/`。

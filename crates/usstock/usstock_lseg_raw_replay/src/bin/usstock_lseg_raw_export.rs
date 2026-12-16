@@ -38,6 +38,11 @@ struct Args {
     /// previous natural month's size-threshold sample.
     #[arg(long)]
     size_reference_rocksdb: Option<PathBuf>,
+    /// Take the previous-month size sample only from --size-reference-rocksdb.
+    /// For short daily databases whose own data may include a stray day of the
+    /// previous month, which must not become that month's sample.
+    #[arg(long, requires = "size_reference_rocksdb")]
+    size_reference_only: bool,
     #[arg(long)]
     calendar: PathBuf,
     #[arg(long)]
@@ -797,6 +802,7 @@ fn load_or_build_size_audit(
     ric: &str,
     day: NaiveDate,
     rebuild: bool,
+    reference_only: bool,
 ) -> Result<(PathBuf, SizeAudit)> {
     let path = size_audit_path(output_root, venue, ric, day);
     let parent = path.parent().context("size audit has no parent")?;
@@ -821,8 +827,17 @@ fn load_or_build_size_audit(
     }
 
     let (source_month, sessions) = previous_month_sessions(calendar, day)?;
-    let mut amounts = collect_size_sample(db, venue_cfs, instrument_cf, &sessions)?;
-    let threshold_rocksdb = if amounts.is_empty() {
+    let mut amounts = if reference_only {
+        Vec::new()
+    } else {
+        collect_size_sample(db, venue_cfs, instrument_cf, &sessions)?
+    };
+    let threshold_rocksdb = if reference_only {
+        let reference =
+            size_reference_rocksdb.context("--size-reference-only needs a reference")?;
+        amounts = collect_reference_size_sample(reference, ric, &sessions)?;
+        reference
+    } else if amounts.is_empty() {
         if let Some(reference) = size_reference_rocksdb {
             let reference_amounts = collect_reference_size_sample(reference, ric, &sessions)?;
             if !reference_amounts.is_empty() {
@@ -1697,6 +1712,7 @@ fn export_day(args: &Args, opened: Option<&OpenedDb>) -> Result<()> {
         &args.ric,
         day,
         args.rebuild_size_thresholds,
+        args.size_reference_only,
     )?;
     let size_thresholds = size_audit.thresholds()?;
     let stage_rows = if has_stage_ll2 {
@@ -2294,6 +2310,7 @@ mod tests {
             "AAPL.O",
             NaiveDate::from_ymd_opt(2021, 7, 1).unwrap(),
             false,
+            false,
         )
         .unwrap();
         assert_eq!(first.threshold_sample_trades, 1);
@@ -2312,6 +2329,7 @@ mod tests {
             "NASDAQ",
             "AAPL.O",
             NaiveDate::from_ymd_opt(2021, 7, 2).unwrap(),
+            false,
             false,
         )
         .unwrap();
@@ -2372,10 +2390,72 @@ mod tests {
             "AAPL.O",
             NaiveDate::from_ymd_opt(2021, 7, 1).unwrap(),
             false,
+            false,
         )
         .unwrap();
         assert_eq!(audit.schema, "usstock-raw-size-threshold-v2");
         assert_eq!(audit.threshold_sample_trades, 1);
+        assert_eq!(audit.p50, Some(300.0));
+        assert_eq!(audit.threshold_rocksdb, reference.display().to_string());
+    }
+
+    #[test]
+    fn reference_only_ignores_a_stray_previous_month_day_in_the_current_db() {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        let trade = |size: u64| {
+            let mut bytes = [0_u8; usstock_lseg_raw_replay::event_codec::TRADE_VALUE_LEN];
+            bytes[24..32].copy_from_slice(&100_000_000_000_i64.to_le_bytes());
+            bytes[32..40].copy_from_slice(&size.to_le_bytes());
+            bytes[90] = b'B';
+            bytes[92] = 1;
+            bytes[93] = 3;
+            bytes[108] = 1;
+            bytes
+        };
+        // The daily DB holds the last June session (one stray trade); the monthly
+        // reference holds the whole month (here: a different trade).
+        let current = temporary.path().join("daily");
+        let mut current_db = DB::open(&options, &current).unwrap();
+        current_db
+            .create_cf("i:AAPL.O", &Options::default())
+            .unwrap();
+        let cf = current_db.cf_handle("i:AAPL.O").unwrap();
+        current_db
+            .put_cf(&cf, encode_key(MSG_TRADE, 1_625_059_900 * NS, 1), trade(2))
+            .unwrap();
+        let reference = temporary.path().join("monthly");
+        let mut reference_db = DB::open(&options, &reference).unwrap();
+        reference_db
+            .create_cf("i:AAPL.O", &Options::default())
+            .unwrap();
+        let cf = reference_db.cf_handle("i:AAPL.O").unwrap();
+        reference_db
+            .put_cf(&cf, encode_key(MSG_TRADE, 1_625_059_900 * NS, 1), trade(3))
+            .unwrap();
+        drop(reference_db);
+        let calendar = temporary.path().join("calendar.csv");
+        fs::write(
+            &calendar,
+            "session_date,open_ts,close_ts\n2021-06-30,1625059800,1625083200\n2021-07-01,1625146200,1625169600\n",
+        )
+        .unwrap();
+        let (_, audit) = load_or_build_size_audit(
+            &current_db,
+            &[],
+            "i:AAPL.O",
+            &current,
+            Some(&reference),
+            &calendar,
+            &temporary.path().join("baseline_data_1m_raw"),
+            "NASDAQ",
+            "AAPL.O",
+            NaiveDate::from_ymd_opt(2021, 7, 1).unwrap(),
+            false,
+            true,
+        )
+        .unwrap();
         assert_eq!(audit.p50, Some(300.0));
         assert_eq!(audit.threshold_rocksdb, reference.display().to_string());
     }

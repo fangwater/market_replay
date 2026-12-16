@@ -313,7 +313,7 @@ def publish_tree(staging, production):
     return moved
 
 
-def export_period(config, rocksdb, size_reference, start, end, rics=None, log_dir=None):
+def export_period(config, rocksdb, size_reference, start, end, rics=None, log_dir=None, size_reference_only=False):
     """Export one period RocksDB for the closed sessions in ``[start, end]`` and publish it."""
     bin_dir, calendar = Path(config["bin_dir"]), config["calendar"]
     output_parent = Path(config["output_parent"])
@@ -339,6 +339,8 @@ def export_period(config, rocksdb, size_reference, start, end, rics=None, log_di
               "--backtest-out-root", str(backtest), "--baseline-out-root", str(baseline)]
     if size_reference:
         common += ["--size-reference-rocksdb", str(size_reference)]
+    if size_reference_only:
+        common.append("--size-reference-only")
     exporter = str(bin_dir / "usstock_lseg_raw_export")
 
     def run_ric(ric):
@@ -471,20 +473,22 @@ def run_logged(command, log_path, env=None):
                        env={**os.environ, "RUST_LOG": "info", **(env or {})})
 
 
-def build_period_db(config, period, log_path):
+def build_period_db(config, period, log_path, final=None, verify=None):
     """Shard, partition and replay the package of ``period`` into its RocksDB.
 
     The new database is built under ``<rocksdb_root>/_building`` and replaces any
-    published one only after the replay and the full verifier both succeed.
-    Shards, parsed staging and the symlink package are removed afterwards.
+    published one (default ``<rocksdb_root>/<period>``) only after the replay and,
+    when enabled, the full verifier succeed. Shards, parsed staging and the
+    symlink package are removed afterwards.
     """
     bin_dir = Path(config["bin_dir"])
     package_dir = Path(config["package_root"]) / (PACKAGE_PREFIX + period)
     shard_dir = Path(config["shard_root"]) / (PACKAGE_PREFIX + period)
     parsed_dir = Path(config["parsed_root"]) / period
     rocksdb_root = Path(config["rocksdb_root"])
-    final = rocksdb_root / period
+    final = Path(final) if final else rocksdb_root / period
     building = rocksdb_root / "_building" / period
+    verify = config.get("verify_rocksdb", True) if verify is None else verify
     for stale in (shard_dir, shard_dir.with_name(shard_dir.name + ".building"), parsed_dir,
                   parsed_dir.with_suffix(".building"), building, Path(f"{building}.building")):
         if stale.exists():
@@ -505,7 +509,7 @@ def build_period_db(config, period, log_path):
         f'progress_every = 1000000\nkeep_temporary_column_families = false\n'
         f'workers = {config.get("replay_workers", 32)}\ndirection_calendar = "{config["calendar"]}"\n')
     run_logged([bin_dir / "usstock_lseg_raw_rocksdb", "--config", replay_toml], log_path)
-    if config.get("verify_rocksdb", True):
+    if verify:
         # Independent full read-back of every record; replay itself already fails on
         # any message it cannot encode, so this is a second line of defence.
         run_logged([bin_dir / "usstock_lseg_raw_verify", "--rocksdb-dir", building], log_path)
@@ -513,6 +517,7 @@ def build_period_db(config, period, log_path):
     if final.exists():
         retired.parent.mkdir(parents=True, exist_ok=True)
         os.rename(final, retired)
+    final.parent.mkdir(parents=True, exist_ok=True)
     os.rename(building, final)
     if retired.exists():
         shutil.rmtree(retired)
@@ -580,11 +585,13 @@ def ensure_month_db(config, month, last_day, log_dir):
 
 
 def daily_cycle(config, stop=None, report=None):
-    """One RAW daily pass: mirror, rebuild changed month DBs, export and aggregate.
+    """One RAW daily pass: mirror, then publish closed months and new sessions.
 
-    Months before ``daily_first_month`` belong to manually built periods. Each
-    later month is one RocksDB holding the ready UTC days so far; the previous
-    month's DB (or ``first_size_reference``) supplies its size thresholds.
+    Months before ``daily_first_month`` belong to manually built periods. A month
+    whose every UTC day is ready gets one RocksDB and a final whole-month export;
+    sessions of the still-open month are exported provisionally from small
+    two-day DBs. The previous month's DB (or ``first_size_reference``) supplies
+    the size thresholds either way.
     """
     report = report or (lambda **_: None)
     runtime = Path(config["runtime_root"])
@@ -614,46 +621,117 @@ def discard_stale_staging(config):
         part.unlink()
 
 
+def save_state(state_path, state):
+    tmp = state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, state_path)
+
+
+def previous_month_db(config, month):
+    """Monthly RocksDB that supplies ``month``'s size thresholds, or None if not built yet."""
+    previous = (month - timedelta(days=1)).replace(day=1)
+    if previous < date.fromisoformat(config["daily_first_month"]):
+        return Path(config["first_size_reference"])
+    path = Path(config["rocksdb_root"]) / month_period(previous)[0]
+    return path if path.exists() else None
+
+
+def publish_closed_month(config, month, log_dir, report):
+    """Build the whole month's RocksDB and (re-)export every session from it: the final version."""
+    period, next_month = month_period(month)
+    month_end = next_month - timedelta(days=1)
+    reference = previous_month_db(config, month)
+    if reference is None:
+        raise RuntimeError(f"size reference for {period} is not built")
+    report(state="building_month", period=period)
+    rocksdb, fingerprint, _ = ensure_month_db(config, month, month_end, log_dir)
+    report(state="exporting_month", period=period)
+    exported = export_period(config, rocksdb, reference, month, month_end, log_dir=log_dir / period)
+    report(state="aggregating_month", period=period)
+    aggregated = coarse(config, month, month_end)
+    return dict(final=True, final_fingerprint=fingerprint, last_ready_day=str(month_end), exported=exported,
+                aggregated=aggregated, finished_utc=datetime.now(UTC).isoformat())
+
+
+def publish_day(config, day, reference, log_dir, report):
+    """Provisional export of one session from a small DB of UTC days ``day-1`` and ``day``.
+
+    The previous UTC day is included because the session's opening book looks back
+    up to 24 hours. Size thresholds come only from the previous month's DB.
+    """
+    period = f"{day - timedelta(days=1)}_{day + timedelta(days=1)}"
+    package_dir = Path(config["package_root"]) / (PACKAGE_PREFIX + period)
+    if package_dir.exists():
+        shutil.rmtree(package_dir)
+    package(config["mirror_root"], config["package_root"], day - timedelta(days=1), day + timedelta(days=1),
+            period=period)
+    final = Path(config["rocksdb_root"]) / "_daily" / period
+    report(state="building_day", session=str(day))
+    log_path = log_dir / f"day_{day}.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.log"
+    build_period_db(config, period, log_path, final=final, verify=False)
+    try:
+        report(state="exporting_day", session=str(day))
+        exported = export_period(config, final, reference, day, day, log_dir=log_dir / f"day_{day}",
+                                 size_reference_only=True)
+        report(state="aggregating_day", session=str(day))
+        coarse(config, day, day)
+    finally:
+        shutil.rmtree(final)
+    return exported
+
+
 def _daily_cycle(config, runtime, stop, report):
+    """Closed months: one monthly DB, whole month exported (final). Open month:
+    one small DB per new session, exported provisionally until the month closes."""
     discard_stale_staging(config)
     state_path = runtime / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {"months": {}}
     report(state="mirroring")
-    result = mirror(config["source_root"], config["mirror_root"], date.fromisoformat(config["daily_first_month"]),
-                    None, config.get("download_workers", 4))
-    rics = result["rics"]
     first_month = date.fromisoformat(config["daily_first_month"])
+    result = mirror(config["source_root"], config["mirror_root"], first_month, None,
+                    config.get("download_workers", 4))
     today = datetime.now(UTC).date()
-    days, partial = ready_days(config["mirror_root"], rics, first_month, today, config.get("grace_days", 3))
-    months = sorted({day.replace(day=1) for day in days})
-    for month in months:
+    days, partial = ready_days(config["mirror_root"], result["rics"], first_month, today,
+                               config.get("grace_days", 3))
+    ready = set(days)
+    log_dir = runtime / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    waiting = None
+    for month in sorted({day.replace(day=1) for day in days}):
         if stop is not None and stop.is_set():
             break
         period, next_month = month_period(month)
-        last_day = [day for day in days if month <= day < next_month][-1]
-        previous = state["months"].get(period, {})
-        if (previous.get("fingerprint") == month_fingerprint(config["mirror_root"], month, last_day)
-                and previous.get("published")):
+        entry = state["months"].get(period, {})
+        month_days = [month + timedelta(days=k) for k in range((next_month - month).days)]
+        if all(day in ready for day in month_days):
+            fingerprint = month_fingerprint(config["mirror_root"], month, next_month - timedelta(days=1))
+            if entry.get("final") and entry.get("final_fingerprint") == fingerprint:
+                continue
+            if previous_month_db(config, month) is None:
+                waiting = f"{period} waits for the previous month's DB"
+                break
+            state["months"][period] = publish_closed_month(config, month, log_dir, report)
+            save_state(state_path, state)
             continue
-        report(state="building", period=period, last_ready_day=str(last_day))
-        log_dir = runtime / "logs"
-        rocksdb, fingerprint, _ = ensure_month_db(config, month, last_day, log_dir)
-        prev_period = month_period((month - timedelta(days=1)).replace(day=1))[0]
-        reference = Path(config["rocksdb_root"]) / prev_period
-        if not reference.exists():
-            reference = Path(config["first_size_reference"])
-        report(state="exporting", period=period)
-        exported = export_period(config, rocksdb, reference, month, last_day, log_dir=log_dir / period)
-        report(state="aggregating", period=period)
-        aggregated = coarse(config, month, last_day)
-        state["months"][period] = dict(fingerprint=fingerprint, last_ready_day=str(last_day), published=True,
-                                       exported=exported, aggregated=aggregated,
-                                       finished_utc=datetime.now(UTC).isoformat())
-        tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=1))
-        os.replace(tmp, state_path)
-    published = [m["last_ready_day"] for m in state["months"].values() if m.get("published")]
-    report(state="idle", latest_ready_day=str(days[-1]) if days else None,
+        reference = previous_month_db(config, month)
+        if reference is None:
+            waiting = f"{period} waits for the previous month's DB"
+            break
+        sessions = calendar_sessions(config["calendar"], month, max(day for day in days if day < next_month))
+        for day in sorted(session for session in sessions if session in ready):
+            if stop is not None and stop.is_set():
+                break
+            fingerprint = month_fingerprint(config["mirror_root"], day - timedelta(days=1), day)
+            if entry.get("days", {}).get(str(day)) == fingerprint:
+                continue
+            publish_day(config, day, reference, log_dir, report)
+            entry.setdefault("days", {})[str(day)] = fingerprint
+            entry["last_ready_day"] = str(day)
+            state["months"][period] = entry
+            save_state(state_path, state)
+    published = [m["last_ready_day"] for m in state["months"].values() if m.get("last_ready_day")]
+    report(state="idle" if not waiting else "waiting", waiting=waiting,
+           latest_ready_day=str(days[-1]) if days else None,
            latest_published_day=max(published, default=None), partial_days=partial,
            corrupt_sources=corrupt_sources(config["mirror_root"]), mirror_failures=result["failures"][:10])
     return state
