@@ -5,3 +5,4 @@ start_date = 2026-11-16
 status_port = 18314
 refresh_sessions = 3
 poll_seconds = 900
+raw_config = "/home/fanghaizhou/market_replay/config/usstock_raw_daily.toml"
