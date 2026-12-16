@@ -732,8 +732,13 @@ fn validate_size_audit(
     let valid_threshold_sources = std::iter::once(rocksdb)
         .chain(size_reference_rocksdb)
         .any(|path| audit.threshold_rocksdb == path.display().to_string());
+    // Thresholds depend only on the DB the sample came from. A sample taken from
+    // the reference DB stays valid for every DB exported against that reference
+    // (e.g. one short daily DB per session); a sample from the exported DB itself
+    // must belong to exactly that DB.
+    let sampled_here = audit.threshold_rocksdb == rocksdb.display().to_string();
     if audit.schema != "usstock-raw-size-threshold-v2"
-        || audit.rocksdb != rocksdb.display().to_string()
+        || (sampled_here && audit.rocksdb != rocksdb.display().to_string())
         || !valid_threshold_sources
         || audit.venue != venue
         || audit.ric != ric
@@ -2458,6 +2463,39 @@ mod tests {
         .unwrap();
         assert_eq!(audit.p50, Some(300.0));
         assert_eq!(audit.threshold_rocksdb, reference.display().to_string());
+    }
+
+    #[test]
+    fn reference_sampled_audit_is_reused_by_the_next_daily_db() {
+        let temporary = tempfile::tempdir().unwrap();
+        let reference = temporary.path().join("monthly");
+        let first = temporary.path().join("daily-1");
+        let second = temporary.path().join("daily-2");
+        let audit = SizeAudit {
+            schema: "usstock-raw-size-threshold-v2".to_string(),
+            ric: "AAPL.O".to_string(),
+            venue: "NASDAQ".to_string(),
+            trading_month: "2021-07".to_string(),
+            threshold_source_month: Some("2021-06".to_string()),
+            threshold_method: String::new(),
+            threshold_sample: String::new(),
+            threshold_sample_trades: 1,
+            off_exchange_policy: String::new(),
+            p50: Some(200.0),
+            p90: Some(300.0),
+            threshold_rocksdb: reference.display().to_string(),
+            rocksdb: first.display().to_string(),
+        };
+        let day = NaiveDate::from_ymd_opt(2021, 7, 2).unwrap();
+        validate_size_audit(&audit, &second, Some(&reference), "NASDAQ", "AAPL.O", day).unwrap();
+        // Without that reference the cached sample cannot be trusted.
+        assert!(validate_size_audit(&audit, &second, None, "NASDAQ", "AAPL.O", day).is_err());
+        // A sample a DB took from itself belongs to that DB only.
+        let own = SizeAudit {
+            threshold_rocksdb: second.display().to_string(),
+            ..audit
+        };
+        assert!(validate_size_audit(&own, &second, None, "NASDAQ", "AAPL.O", day).is_err());
     }
 
     #[test]
