@@ -513,6 +513,10 @@ def build_period_db(config, period, log_path, final=None, verify=None):
         # Independent full read-back of every record; replay itself already fails on
         # any message it cannot encode, so this is a second line of defence.
         run_logged([bin_dir / "usstock_lseg_raw_verify", "--rocksdb-dir", building], log_path)
+    # Intermediates are deleted below, so prove every staged message reached the DB.
+    counts = reconcile_counts(bin_dir, shard_dir, parsed_dir, building)
+    with Path(log_path).open("a") as log:
+        log.write(f"reconciled {json.dumps(counts)}\n")
     retired = rocksdb_root / "_retired" / f"{period}.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     if final.exists():
         retired.parent.mkdir(parents=True, exist_ok=True)
@@ -527,6 +531,25 @@ def build_period_db(config, period, log_path, final=None, verify=None):
     for done in (shard_dir, parsed_dir, package_dir):
         shutil.rmtree(done)
     return final
+
+
+def reconcile_counts(bin_dir, shard_dir, parsed_dir, rocksdb):
+    """Staged shard messages == parsed messages == the DB's recorded source_messages.
+
+    Raises (leaving shards, parsed staging and the DB in place) on any mismatch,
+    an incomplete status or deferred messages.
+    """
+    shards = json.loads((Path(shard_dir) / "manifest.json").read_text())
+    staged = sum(shard["logical_messages"] for shard in shards["shards"])
+    parsed = json.loads((Path(parsed_dir) / "parsed_manifest.json").read_text())["source_messages"]
+    meta = json.loads(subprocess.run([str(Path(bin_dir) / "usstock_lseg_raw_verify"), "--rocksdb-dir", str(rocksdb),
+                                      "--metadata-only"], check=True, capture_output=True, text=True).stdout)
+    counts = dict(staged=staged, parsed=parsed, rocksdb=int(meta["source_messages"]), status=meta["status"],
+                  deferred=int(meta["deferred_messages"]))
+    if (not shards["complete"] or counts["status"] != "complete" or counts["deferred"]
+            or not staged == parsed == counts["rocksdb"]):
+        raise RuntimeError(f"RocksDB {rocksdb} does not hold every staged message: {counts}")
+    return counts
 
 
 def ready_days(mirror_root, rics, start, today, grace_days):

@@ -179,6 +179,30 @@ class RawDailyTests(unittest.TestCase):
             finally:
                 raw.mirror, raw.publish_day = originals
 
+    def test_reconcile_counts_requires_every_staged_message_in_rocksdb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            shards, parsed, bin_dir = tmp / "shards", tmp / "parsed", tmp / "bin"
+            for d in (shards, parsed, bin_dir):
+                d.mkdir()
+            (shards / "manifest.json").write_text(json.dumps(
+                dict(complete=True, shards=[dict(logical_messages=7), dict(logical_messages=5)])))
+            (parsed / "parsed_manifest.json").write_text(json.dumps(dict(source_messages=12)))
+            verify = bin_dir / "usstock_lseg_raw_verify"
+
+            def fake_meta(**meta):
+                verify.write_text("#!/bin/sh\ncat <<'EOF'\n" + json.dumps(meta) + "\nEOF\n")
+                verify.chmod(0o755)
+
+            fake_meta(source_messages="12", status="complete", deferred_messages="0")
+            self.assertEqual(raw.reconcile_counts(bin_dir, shards, parsed, tmp / "db")["rocksdb"], 12)
+            for bad in (dict(source_messages="11", status="complete", deferred_messages="0"),
+                        dict(source_messages="12", status="building", deferred_messages="0"),
+                        dict(source_messages="12", status="complete", deferred_messages="1")):
+                fake_meta(**bad)
+                with self.assertRaises(RuntimeError):
+                    raw.reconcile_counts(bin_dir, shards, parsed, tmp / "db")
+
     def test_writer_lock_is_exclusive(self):
         with tempfile.TemporaryDirectory() as runtime:
             config = dict(runtime_root=runtime)

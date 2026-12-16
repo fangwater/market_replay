@@ -1479,6 +1479,27 @@ fn metadata_u64(db: &ReplayDb, key: &str) -> Result<u64> {
         .with_context(|| format!("parse replay_meta/{key}"))
 }
 
+/// Read only the `replay_meta` column family of a published RAW RocksDB.
+/// Cheap (no data scan): used to reconcile `source_messages` with the staged
+/// shard manifest before intermediate shards are deleted.
+pub fn read_raw_metadata(path: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut options = rocksdb::Options::default();
+    options.create_if_missing(false);
+    options.set_max_open_files(64);
+    let db = rocksdb::DB::open_cf_for_read_only(&options, path, [CF_META], false)
+        .with_context(|| format!("open replay_meta of {}", path.display()))?;
+    let cf = db.cf_handle(CF_META).context("missing replay_meta CF")?;
+    let mut values = std::collections::BTreeMap::new();
+    for row in db.iterator_cf(&cf, rocksdb::IteratorMode::Start) {
+        let (key, value) = row?;
+        values.insert(
+            String::from_utf8(key.to_vec())?,
+            String::from_utf8_lossy(&value).into_owned(),
+        );
+    }
+    Ok(values)
+}
+
 pub fn verify_quote_rocksdb(path: &Path) -> Result<QuoteVerifyCensus> {
     let (db, names) = open_existing_db(path)?;
     let meta = db.cf_handle(CF_META).context("missing replay_meta CF")?;
