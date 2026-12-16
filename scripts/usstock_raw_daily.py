@@ -169,6 +169,9 @@ def usable(path):
 
 def mirror(source_root, mirror_root, start=None, end=None, workers=4):
     """Return the RIC-days whose local copy was created or replaced."""
+    # The current UTC day is still being written upstream (zero-byte placeholders).
+    today = datetime.now(UTC).date()
+    end = min(end, today - timedelta(days=1)) if end else today - timedelta(days=1)
     rics, files = remote_inventory(source_root, start, end)
     client = http_client()
     changed, failures = [], []
