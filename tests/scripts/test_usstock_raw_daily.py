@@ -90,6 +90,24 @@ class RawDailyTests(unittest.TestCase):
             self.assertEqual((production / "NASDAQ" / "AAA.O" / "20261202.parquet").read_text(), "new")
             self.assertFalse((production / "_audit" / "202612.json.lock").exists())
 
+    def test_corrupt_source_is_unusable_and_not_exported(self):
+        with tempfile.TemporaryDirectory() as mirror:
+            good = write_mirror_file(mirror, "AAA.O", "2026-09-21", MESSAGE)
+            bad = write_mirror_file(mirror, "BBB.N", "2026-09-21", MESSAGE)
+            bad.write_bytes(bad.read_bytes()[:-12] + b"\x00" * 12)  # broken deflate tail
+            meta = json.loads(bad.with_name(bad.name + raw.SIDECAR).read_text())
+            meta["bytes"] = bad.stat().st_size
+            raw.write_sidecar(bad, meta)
+            self.assertTrue(raw.gzip_intact(good))
+            self.assertFalse(raw.gzip_intact(bad))
+            inventory = raw.local_inventory(mirror, date(2026, 9, 1), date(2026, 9, 30))
+            self.assertEqual([(ric, str(day)) for ric, day, _ in inventory], [("AAA.O", "2026-09-21")])
+            self.assertEqual(raw.corrupt_sources(mirror), ["BBB.N_2026-09-21_raw.csv.gz"])
+            config = dict(mirror_root=mirror, daily_source_start="2026-08-14")
+            sessions = {date(2026, 9, 21): (0, 1), date(2026, 8, 13): (0, 1)}
+            self.assertEqual(raw.missing_daily_sources(config, ["AAA.O", "BBB.N", "CCC.P"], sessions),
+                             {("BBB.N", date(2026, 9, 21)), ("CCC.P", date(2026, 9, 21))})
+
     def test_writer_lock_is_exclusive(self):
         with tempfile.TemporaryDirectory() as runtime:
             config = dict(runtime_root=runtime)

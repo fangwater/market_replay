@@ -826,7 +826,16 @@ pub fn run(config: &Config, row_limit: Option<u64>) -> Result<()> {
         .build()?;
     let results = pool.install(|| {
         jobs.par_iter()
-            .map(|job| shard_source(job, config, row_limit))
+            .map(|job| {
+                shard_source(job, config, row_limit).with_context(|| {
+                    format!(
+                        "shard period={} part={} source={}",
+                        job.period,
+                        job.original_part,
+                        job.source_path.display()
+                    )
+                })
+            })
             .collect::<Result<Vec<_>>>()
     })?;
 

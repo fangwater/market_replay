@@ -20,3 +20,4 @@ daily_first_month = "2026-09-01"
 # Size-threshold source for the first daily month (holds all of August 2026).
 first_size_reference = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/usstock_raw_rocksdb/2026-07-01_2026-09-01"
 grace_days = 3
+daily_source_start = "2026-08-14"

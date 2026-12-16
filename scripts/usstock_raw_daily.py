@@ -27,6 +27,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -124,15 +125,46 @@ def fetch(client, remote_file, mirror_root):
             os.fsync(tmp.fileno())
             if os.path.getsize(tmp.name) != remote["bytes"] or remote_head(client, remote_file.url) != remote:
                 raise ValueError("source changed during download")
+            gzip_ok = gzip_intact(tmp.name)
             os.chmod(tmp.name, 0o444)
             os.replace(tmp.name, path)
         except BaseException:
             os.unlink(tmp.name)
             raise
-    meta = dict(remote, sha256=digest.hexdigest(), url=remote_file.url, revised=old is not None)
-    sidecar = path.with_name(path.name + SIDECAR)
-    sidecar.write_text(json.dumps(meta, sort_keys=True) + "\n")
+    # A corrupt source file is kept (so it is not fetched again until the vendor
+    # republishes it) but flagged; it never enters a package.
+    meta = dict(remote, sha256=digest.hexdigest(), url=remote_file.url, revised=old is not None, gzip_ok=gzip_ok)
+    write_sidecar(path, meta)
     return meta
+
+
+def write_sidecar(path, meta):
+    sidecar = path.with_name(path.name + SIDECAR)
+    tmp = sidecar.with_name(sidecar.name + ".tmp")
+    tmp.write_text(json.dumps(meta, sort_keys=True) + "\n")
+    os.replace(tmp, sidecar)
+
+
+def gzip_intact(path):
+    """True when every gzip member of ``path`` decompresses to its end."""
+    try:
+        with gzip.open(path, "rb") as source:
+            while source.read(16 << 20):
+                pass
+        return True
+    except (OSError, EOFError, zlib.error):
+        return False
+
+
+def usable(path):
+    """Sidecar of an intact mirrored file, verifying older sidecars once; else None."""
+    meta = read_sidecar(path)
+    if meta is None:
+        return None
+    if "gzip_ok" not in meta:
+        meta["gzip_ok"] = gzip_intact(path)
+        write_sidecar(path, meta)
+    return meta if meta["gzip_ok"] else None
 
 
 def mirror(source_root, mirror_root, start=None, end=None, workers=4):
@@ -152,6 +184,10 @@ def mirror(source_root, mirror_root, start=None, end=None, workers=4):
             if error:
                 logging.error("%s %s %s", remote_file.ric, remote_file.day, error)
                 failures.append(dict(ric=remote_file.ric, day=str(remote_file.day), error=error))
+            elif meta and not meta["gzip_ok"]:
+                logging.error("corrupt source gzip %s %s", remote_file.ric, remote_file.day)
+                failures.append(dict(ric=remote_file.ric, day=str(remote_file.day), error="corrupt source gzip"))
+                changed.append((remote_file.ric, remote_file.day))
             elif meta:
                 logging.info("%s %s %s bytes=%d", "revised" if meta["revised"] else "new",
                              remote_file.ric, remote_file.day, meta["bytes"])
@@ -160,7 +196,7 @@ def mirror(source_root, mirror_root, start=None, end=None, workers=4):
 
 
 def local_inventory(mirror_root, start, end):
-    """RIC-days present in the mirror with an intact sidecar, sorted by RIC then date."""
+    """Usable RIC-days of the mirror (sidecar present, gzip intact), sorted by RIC then date."""
     found = []
     for ric_dir in sorted(Path(mirror_root).iterdir()):
         if not ric_dir.is_dir():
@@ -168,7 +204,7 @@ def local_inventory(mirror_root, start, end):
         pattern = re.compile(re.escape(ric_dir.name) + r"_(\d{4}-\d{2}-\d{2})_raw\.csv\.gz")
         for path in ric_dir.iterdir():
             match = pattern.fullmatch(path.name)
-            if match and start <= date.fromisoformat(match[1]) <= end and read_sidecar(path):
+            if match and start <= date.fromisoformat(match[1]) <= end and usable(path):
                 found.append((ric_dir.name, date.fromisoformat(match[1]), path))
     return sorted(found, key=lambda item: (item[0], item[1]))
 
@@ -296,20 +332,26 @@ def export_period(config, rocksdb, size_reference, start, end, rics=None, log_di
         subprocess.run(["cp", "-al", str(published_audit), str(baseline / "_audit")], check=True)
     log_dir = Path(log_dir or staging / "logs")
     log_dir.mkdir(parents=True, exist_ok=True)
-    days_file = staging / "sessions.txt"
-    days_file.write_text("".join(f"{day}\n" for day in sorted(sessions)))
-    first = str(min(sessions))
+    excluded = missing_daily_sources(config, rics, sessions)
+    ric_days = {ric: sorted(day for day in sessions if (ric, day) not in excluded) for ric in rics}
     common = ["--rocksdb-dir", str(rocksdb), "--calendar", calendar, "--stage-ll2-root",
-              str(staging / "_stage_ll2_disabled"), "--raw-only", "--days-file", str(days_file),
-              "--backtest-out-root", str(backtest), "--baseline-out-root", str(baseline), "--day", first]
+              str(staging / "_stage_ll2_disabled"), "--raw-only",
+              "--backtest-out-root", str(backtest), "--baseline-out-root", str(baseline)]
     if size_reference:
         common += ["--size-reference-rocksdb", str(size_reference)]
     exporter = str(bin_dir / "usstock_lseg_raw_export")
 
     def run_ric(ric):
+        days = ric_days[ric]
+        if not days:
+            return ric
+        days_file = staging / "sessions" / f"{ric}.txt"
+        days_file.parent.mkdir(exist_ok=True)
+        days_file.write_text("".join(f"{day}\n" for day in days))
+        scope = ["--days-file", str(days_file), "--day", str(days[0]), "--ric", ric]
         with (log_dir / f"{ric}.log").open("a") as log:
             for extra in ([], ["--overwrite", "--derived-only"]):
-                subprocess.run([exporter, *common, *extra, "--ric", ric], check=True, stdout=log,
+                subprocess.run([exporter, *common, *scope, *extra], check=True, stdout=log,
                                stderr=subprocess.STDOUT, env={**os.environ, "POLARS_MAX_THREADS": "1"})
         return ric
 
@@ -327,7 +369,7 @@ def export_period(config, rocksdb, size_reference, start, end, rics=None, log_di
     missing = []
     for ric in rics:
         venue = venue_of(ric)
-        for day in sessions:
+        for day in ric_days[ric]:
             label = day.strftime("%Y%m%d")
             manifest = baseline / "_raw_export_manifest" / venue / ric / f"{label}.json"
             paths = [backtest / venue / ric / f"{label}.parquet", baseline / venue / ric / f"{label}.parquet",
@@ -345,8 +387,33 @@ def export_period(config, rocksdb, size_reference, start, end, rics=None, log_di
                 for root in ("backtest_1s_raw", "baseline_data_1m_raw"))
     shutil.rmtree(staging)
     return dict(rocksdb=str(rocksdb), size_reference=str(size_reference) if size_reference else None,
-                first_session=first, last_session=str(max(sessions)), sessions=len(sessions), rics=len(rics),
-                published_files=moved)
+                first_session=str(min(sessions)), last_session=str(max(sessions)), sessions=len(sessions),
+                rics=len(rics), published_files=moved,
+                not_exported=[dict(ric=ric, session=str(day)) for ric, day in sorted(excluded)])
+
+
+def missing_daily_sources(config, rics, sessions):
+    """RIC-sessions in the daily-file era without a usable mirrored file.
+
+    They are not exported at all: an empty RocksDB day would otherwise publish a
+    no-trade placeholder that looks like real data.
+    """
+    start = config.get("daily_source_start")
+    days = [day for day in sessions if start and day >= date.fromisoformat(start)]
+    if not days:
+        return set()
+    present = {(ric, day) for ric, day, _ in local_inventory(config["mirror_root"], min(days), max(days))}
+    return {(ric, day) for ric in rics for day in days if (ric, day) not in present}
+
+
+def corrupt_sources(mirror_root):
+    """Mirrored files flagged as corrupt source gzip (kept until the vendor republishes)."""
+    found = []
+    for sidecar in Path(mirror_root).glob(f"*/*{SIDECAR}"):
+        meta = json.loads(sidecar.read_text())
+        if meta.get("gzip_ok") is False:
+            found.append(sidecar.name[:-len(SIDECAR)])
+    return sorted(found)
 
 
 def coarse(config, start, end, rics=None):
@@ -438,7 +505,10 @@ def build_period_db(config, period, log_path):
         f'progress_every = 1000000\nkeep_temporary_column_families = false\n'
         f'workers = {config.get("replay_workers", 32)}\ndirection_calendar = "{config["calendar"]}"\n')
     run_logged([bin_dir / "usstock_lseg_raw_rocksdb", "--config", replay_toml], log_path)
-    run_logged([bin_dir / "usstock_lseg_raw_verify", "--rocksdb-dir", building], log_path)
+    if config.get("verify_rocksdb", True):
+        # Independent full read-back of every record; replay itself already fails on
+        # any message it cannot encode, so this is a second line of defence.
+        run_logged([bin_dir / "usstock_lseg_raw_verify", "--rocksdb-dir", building], log_path)
     retired = rocksdb_root / "_retired" / f"{period}.{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     if final.exists():
         retired.parent.mkdir(parents=True, exist_ok=True)
@@ -585,7 +655,7 @@ def _daily_cycle(config, runtime, stop, report):
     published = [m["last_ready_day"] for m in state["months"].values() if m.get("published")]
     report(state="idle", latest_ready_day=str(days[-1]) if days else None,
            latest_published_day=max(published, default=None), partial_days=partial,
-           mirror_failures=result["failures"][:10])
+           corrupt_sources=corrupt_sources(config["mirror_root"]), mirror_failures=result["failures"][:10])
     return state
 
 
