@@ -1717,7 +1717,21 @@ fn group(
         );
         let mut writer =
             io::StatusWriter::new_with_pool(root.clone(), product, &ric, cfg.publisher.clone())?;
-        writer.set_policy(cfg.replace.clone());
+        // A RIC that traded for the first time after compare_from: its earlier status
+        // files came from the status-only path and are rewritten (io::Replace::for_ric).
+        let (replace, all_days) = io::Replace::for_ric(&cfg.replace, first);
+        if all_days {
+            eprintln!("{year}/{product}/{ric}: first trades after --compare-from; every status day is compared");
+            problems.record(
+                &ric,
+                "status_only_now_traded",
+                0,
+                0,
+                1,
+                "earlier status files were written by the status-only path; every day compared and replaced where different",
+            )?;
+        }
+        writer.set_policy(replace.clone());
         writer.set_kline_last_day(Some(last / DAY));
         let mut event = Events::new(
             &sources,
@@ -1967,7 +1981,7 @@ fn group(
                 &mut directories,
                 &mut pending,
                 selected.contains_key(&(files as usize)),
-                cfg.replace.clone(),
+                replace.clone(),
                 legacy,
             )?;
             files += 1;

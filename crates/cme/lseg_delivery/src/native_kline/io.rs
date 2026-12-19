@@ -491,7 +491,7 @@ pub struct Replace {
     pub backup_root: PathBuf,
     /// Existing files of earlier UTC days are only footer-checked.
     pub compare_from: u64,
-    log: std::sync::Mutex<File>,
+    log: Arc<std::sync::Mutex<File>>,
 }
 impl Replace {
     pub fn new(
@@ -510,8 +510,36 @@ impl Replace {
             delivery_root,
             backup_root,
             compare_from,
-            log: std::sync::Mutex::new(log),
+            log: Arc::new(std::sync::Mutex::new(log)),
         }))
+    }
+    /// The same policy (backups, replacement log) comparing every day: for a RIC
+    /// whose earlier files were written by another path (see `Replace::for_ric`).
+    pub fn all_days(&self) -> Arc<Self> {
+        Arc::new(Self {
+            delivery_root: self.delivery_root.clone(),
+            backup_root: self.backup_root.clone(),
+            compare_from: 0,
+            log: Arc::clone(&self.log),
+        })
+    }
+    /// The policy for one RIC of the trade path whose first trade minute of the year
+    /// is `first_trade`: every day is compared when that is on or after
+    /// `compare_from`. Until then the RIC had no trade minutes, so its earlier status
+    /// files were written by the status-only path (`missing_status`: every year
+    /// starts from `Unknown`), while the trade path seeds the status from the earlier
+    /// years when the RIC's lifetime started before; the earlier days must be
+    /// rewritten too, not only footer-checked. 2026-12-19: KWK28 (first 2026 trades
+    /// 2026-11-24) failed lseg-daily's sample check on its 2026-01-02 status file
+    /// (published PRE_OPEN from Unknown, now HALTED carried over from 2025, like the
+    /// other KW contracts).
+    pub fn for_ric(policy: &Option<Arc<Self>>, first_trade: u64) -> (Option<Arc<Self>>, bool) {
+        match policy {
+            Some(p) if p.compare_from > 0 && first_trade >= p.compare_from => {
+                (Some(p.all_days()), true)
+            }
+            other => (other.clone(), false),
+        }
     }
     fn record(&self, value: serde_json::Value) -> Result<()> {
         use std::io::Write;
@@ -1486,6 +1514,39 @@ mod replace_tests {
         let mut s = sink(path, policy, b.schema());
         s.write(b).unwrap();
         s.finish().unwrap();
+    }
+
+    #[test]
+    fn a_ric_first_trading_after_compare_from_compares_every_day() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("delivery");
+        let log = t.path().join("replaced.jsonl");
+        let from = 1_000 * DAY;
+        let p = Some(Replace::new(root.clone(), t.path().join("backup"), from, &log).unwrap());
+        // first trade on or after compare_from: every day (the status-only files before it)
+        for first in [from, from + DAY / 2] {
+            let (q, all) = Replace::for_ric(&p, first);
+            assert!(all);
+            let q = q.unwrap();
+            assert_eq!(q.compare_from, 0);
+            assert_eq!(q.backup_root, t.path().join("backup"));
+        }
+        // traded before compare_from: the run's policy unchanged
+        let (q, all) = Replace::for_ric(&p, from - 1);
+        assert!(!all);
+        assert_eq!(q.unwrap().compare_from, from);
+        // no policy (fresh output) or a full comparison already: nothing to do
+        assert!(matches!(Replace::for_ric(&None, from), (None, false)));
+        let full = Some(Replace::new(root, t.path().join("b2"), 0, &log).unwrap());
+        assert!(!Replace::for_ric(&full, from).1);
+        // both policies append to the same replacement log
+        let (q, _) = Replace::for_ric(&p, from);
+        q.unwrap().record(serde_json::json!({"x": 1})).unwrap();
+        p.as_ref()
+            .unwrap()
+            .record(serde_json::json!({"x": 2}))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     }
 
     #[test]

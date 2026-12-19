@@ -39,6 +39,7 @@
   2. 旧文件拷到本机备份，逐字节比对；
   3. rename 覆盖。
   这套流程和 `ib_kline_export` 共用 `crates/common/safe_replace`。
+- **当年首次出现成交的合约（2026-12-19 起）：** 当年还没有成交分钟的合约，状态文件由"只有状态"的路径写（`missing_status`），每年从 `Unknown` 起算；一旦有了成交，就改由成交路径写，而成交路径在合约生命周期早于覆盖起点时，从前几年延续状态（例如 KW 每天收盘的显式 HALT 延续到下一年的第一条盘前消息）。所以合约当年第一笔成交在 `--compare-from` 当天或之后时，这个合约**所有日期**都比对，不同的替换（`io::Replace::for_ric`，问题记录 `status_only_now_traded`），否则比对窗口之前的旧状态文件只查 footer，抽样核对必然失败。来历：12-19 的运行在 2026/KW 失败，原因是 KWK28（2028 年 5 月合约，2026 年第一笔成交在 11-24）：`cbot/2026/KWK28/20260102/session_status.parquet` 第 0 行发布的是 `PRE_OPEN`（从 `Unknown` 起算），成交路径得到 `HALTED`（与同组其它 KW 合约一致）。
 - 改撤冲销（`correction_policy_version=1`）在原生引擎里，见 [成交改撤](tas_trade_revisions.md)。原 237 个改撤 RIC 和其它 RIC 一样重算，迟到的成交和改撤会经比对窗口替换。比对窗口以外的旧文件（原 Python 生成）原样保留，不做行数核对（其中 21 个 RIC 的预热价／有效期口径与原生引擎不同）。没有见证库时这些 RIC 拒绝重算。
 
 ## 命令
