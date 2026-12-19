@@ -189,4 +189,10 @@
 
 K 线逐个重算（724 个作业，带 `--backup-root` 和 `--replaced-log`，脚本 `runtime/venue_kline_20261130/run_all2.sh`，结果 `results2.txt`），然后 `lseg_catalog build`、`l2-sync`（`all_ric_years.tsv`，724 个 RIC-年）和 `ib-sync`。
 
+**补救（2026-12-19）：** 上面 724 个逐个 `--ric` 重算，对"这批源里没有成交、只有交易状态"的 RIC 实际上什么也没做：这类 RIC 的状态文件只由整组运行写（`missing_status::group_status`），`--ric` 运行照样退出 0、报 OK。后果：
+- 12-01 的 `lseg-daily` 在 RA 组抽样核对时失败（`sample status value mismatch: action`）；当天 04:58 已对 2026 RA 整组重算（`runtime/fix_ra_20261201/`，替换 2,232 个状态文件），之后 `lseg-daily` 一直停用。
+- 同一轮的其他组没人补。2026-12-19 对 11-30 这一轮的 46 个组各跑一次整组重算（部署版，带备份和替换记录，`runtime/venue_group_20261219/`，46 组全部成功）：替换 20,164 个文件，其中 20,158 个 `session_status.parquet`（HRC 2010–2021 占绝大多数，其余是 IPC 2 个、VX 4 个），6 个 `kline.parquet`（IPCU1 2 个、VX 2017 年 4 个）。替换内容是迁移前按 `review` 解码留下的 `UNKNOWN` / `UNCLASSIFIED` 变成按正确交易所解码的 `TRADING` / `PRE_OPEN` / `CLOSE` 等；2026 RA 0 个（12-01 已修）。旧文件备份 159 MB。
+- 工具已改（`edf945b`）：`--ric` 遇到这批源里没有成交分钟的 RIC 直接报错，提示改用整组运行。以后迁移交易所后，**一律跑整组重算**。
+- 同一天另修了 `l2-daily`：11-30 它在 RA 迁走之前把 RAH27/RAZ26 的 L2 交付到了 `review/`，`l2-sync` 因同一 RIC-年在两个目录而失败；`l2_exchange_map.py` 现在也读 `venue_overrides.csv`（`1d254e5`）。
+
 另：11-30 有两个会话同时在做这件事（同一段对话在两个终端里跑）。另一个会话在 02:45 改了 IB 清单和批次映射，并跑了 `l2-sync`/`ib-sync`，核对无误；它准备的 K 线重算在开始前就停掉了，没有写任何文件。
