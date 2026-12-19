@@ -2123,6 +2123,14 @@ pub fn run(mut cfg: Config) -> Result<()> {
             let result=group(&cfg,&sources,&meta,*year,product).and_then(|mut stats| {
                 if cfg.ric.is_none() {
                     stats.add(&missing_status::group_status(&cfg, &sources, &meta, *year, product)?);
+                } else if stats.rics == 0 {
+                    // A RIC without trade minutes in these sources gets its status files only from the
+                    // whole-group pass (`missing_status::group_status`): a --ric run would do nothing and
+                    // look successful (the 2026-11-30 venue round re-ran such RICs to no effect).
+                    anyhow::bail!(
+                        "--ric {}: no trade minutes in these sources; its status files are written only by a whole-group run (omit --ric)",
+                        cfg.ric.as_deref().unwrap_or("")
+                    );
                 }
                 Ok(stats)
             });
