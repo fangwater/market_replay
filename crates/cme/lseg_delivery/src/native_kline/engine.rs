@@ -2015,7 +2015,15 @@ fn group(
                     qualifiers: e.qualifiers.into(),
                 };
                 let (b, row) = reader.next_row()?.context("sample missing status row")?;
-                io::compare_status(b, row, product, &ric, &expected)?;
+                io::compare_status(b, row, product, &ric, &expected).with_context(|| {
+                    format!(
+                        "{} row {count} (expected {:?} -> {:?} at {})",
+                        file.path.display(),
+                        expected.before,
+                        expected.decoded.state,
+                        expected.at
+                    )
+                })?;
                 count += 1;
                 raw.advance(i)
             }
