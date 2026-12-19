@@ -5,9 +5,14 @@
 
 Lines `RIC<TAB>exchange-directory`. Sources, in this order:
   1. the delivery catalog `directories` table (a RIC is listed once TAS data was delivered for it);
-  2. with --plan, the approved exchange plan of lseg-daily (`exchanges`: RIC -> delivery
+  2. with --venue-overrides, the venue decisions of lseg-daily (artifacts/venue_overrides/venue_overrides.csv,
+     docs/lseg/venue_review.md; the K-line engine reads the same file) for the RICs absent from the catalog:
+     a new contract of a product that was moved out of `review` goes where its TAS data will go
+     (2026-12-19: on 2026-11-30 l2-daily delivered RAH27/RAZ26 to review/ hours before RA was moved to cme/,
+     and the catalog's l2-sync then failed on the RIC-year in two directories);
+  3. with --plan, the approved exchange plan of lseg-daily (`exchanges`: RIC -> delivery
      directory, e.g. /mnt/nvme-raid0-28t/fanghaizhou/lseg_data/artifacts/tas_status_20261109/plan.json)
-     for the RICs that are absent from the catalog (plan-only).
+     for the RICs that are absent from the catalog and the overrides (plan-only).
 `review` in the plan or the purchase catalog means "unresolved" (docs/lseg/venue_review.md): it never
 conflicts with a directory the delivery catalog knows; it is only used for a RIC the catalog lacks.
 A RIC that both sources know with DIFFERENT directories is a conflict: it is left out of the map and
@@ -37,6 +42,7 @@ ap.add_argument("--conflicts")
 ap.add_argument("--ric-catalog")
 ap.add_argument("--third-out")
 ap.add_argument("--year", type=int, help="prefer the catalog directory of this UTC year")
+ap.add_argument("--venue-overrides", help="venue_overrides.csv (ric,utc_year,venue,rule,evidence)")
 a = ap.parse_args()
 
 want = None if a.products == "ALL" else set(a.products.split(","))
@@ -60,10 +66,25 @@ if a.plan:
     plan = json.load(open(a.plan))["exchanges"]
 
 out = dict(seen)
+override = {}
+if a.venue_overrides and want is None:
+    import csv
+
+    years_of = {}
+    with open(a.venue_overrides, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            years_of.setdefault(r["ric"], {})[int(r["utc_year"])] = r["venue"].strip().lower()
+    for ric, years in years_of.items():
+        if ric in seen:
+            continue  # the catalog already shows where the data is
+        override[ric] = years[a.year] if a.year in years else years[max(years)]
+        out[ric] = override[ric]
 plan_only = conflicts = 0
 conflict_lines = {}
 if want is None:
     for ric, ex in plan.items():
+        if ric in override:
+            continue
         if ric not in seen:
             out[ric] = ex
             plan_only += 1
@@ -88,7 +109,7 @@ if a.ric_catalog and want is None:
                     conflicts += 1
                     conflict_lines[ric] = f"delivery catalog/plan say {out[ric]}, purchase catalog says {ex}"
                     out.pop(ric, None)
-            elif ric not in seen and ric not in plan:
+            elif ric not in seen and ric not in plan and ric not in override:
                 third[ric] = ex
                 out[ric] = ex
 
@@ -103,6 +124,6 @@ if a.conflicts:
         for ric in sorted(conflict_lines):
             f.write(f"{ric}\t{conflict_lines[ric]}\n")
 print(
-    f"catalog RICs {len(seen)} ({multi_year} in several directories by year, latest year used), plan-only RICs {plan_only}, purchase-catalog-only RICs {len(third)}, conflicts {conflicts}, map lines {len(out)}",
+    f"catalog RICs {len(seen)} ({multi_year} in several directories by year, latest year used), override-only RICs {len(override)}, plan-only RICs {plan_only}, purchase-catalog-only RICs {len(third)}, conflicts {conflicts}, map lines {len(out)}",
     file=sys.stderr,
 )

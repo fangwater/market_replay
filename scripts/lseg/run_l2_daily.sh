@@ -56,7 +56,8 @@ nice -n 10 "$BIN/lseg_l2_slice" backfill --packages none --daily-start "$START" 
 log "wash: $(tail -n 1 "$RUN/wash.log" | cut -c1-200)"
 
 python3 -I "$REPO/scripts/lseg/l2_exchange_map.py" ALL --plan "$ART/tas_status_20261109/plan.json" \
-  --ric-catalog "$ART/lseg_exchange_groups_20261109/ric_catalog.csv" --conflicts "$RUN/exchange_conflicts.tsv" \
+  --ric-catalog "$ART/lseg_exchange_groups_20261109/ric_catalog.csv" --venue-overrides "$ART/venue_overrides/venue_overrides.csv" \
+  --conflicts "$RUN/exchange_conflicts.tsv" \
   > "$RUN/exchange_map.tsv" 2> "$RUN/exchange_map.err" || fail "交易所映射生成失败"
 
 nice -n 10 "$BIN/lseg_l2_slice" deliver --db-root "$DBROOT" --exchange-map "$RUN/exchange_map.tsv" \
