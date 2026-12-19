@@ -31,6 +31,7 @@
 use crate::l2_db::{self, RicOutcome, WashTarget, WashedRic};
 use crate::l2_raw::RawConverter;
 use crate::l2_slice::{day_number, expected_header};
+use crate::l2_time;
 use anyhow::{bail, ensure, Context, Result};
 use flate2::read::MultiGzDecoder;
 use rocksdb::{WriteOptions, DB};
@@ -119,6 +120,12 @@ pub struct StreamConfig {
     /// Raw LL2 mode: the parts are separately cut segments of a package (`rawll2_segments.py`),
     /// not one continuous stream: every part starts a new message boundary.
     pub raw_segments: bool,
+    /// Times-only pass (`l2_db::time_segment`): the book of the units is already in
+    /// the databases; every source row is checked against it and only the exchange
+    /// times (`l2_time`) are added. Units without a book marker are skipped
+    /// (`no_book`), units with a time marker are kept. In Raw mode a unit takes the
+    /// RICs that have an `R|` marker in its database (not `raw_ll2`'s list).
+    pub times_only: bool,
 }
 
 #[derive(Debug, Default)]
@@ -170,7 +177,12 @@ impl WashTarget for DayTarget<'_> {
     }
     fn clean_ric(&self, ric: &str) -> Result<()> {
         let db = self.db(self.day)?;
-        l2_db::clean_ric(&db, &l2_db::update_prefix(ric))
+        l2_db::clean_ric(&db, &l2_db::update_prefix(ric))?;
+        l2_db::clean_ric(&db, &l2_time::time_prefix(ric))
+    }
+    fn clean_times(&self, ric: &str) -> Result<()> {
+        let db = self.db(self.day)?;
+        l2_db::clean_ric(&db, &l2_time::time_prefix(ric))
     }
 }
 
@@ -193,7 +205,11 @@ impl WashTarget for StreamTarget {
         None
     }
     fn clean_ric(&self, ric: &str) -> Result<()> {
-        l2_db::clean_ric(&self.db, &l2_db::update_prefix(ric))
+        l2_db::clean_ric(&self.db, &l2_db::update_prefix(ric))?;
+        l2_db::clean_ric(&self.db, &l2_time::time_prefix(ric))
+    }
+    fn clean_times(&self, ric: &str) -> Result<()> {
+        l2_db::clean_ric(&self.db, &l2_time::time_prefix(ric))
     }
 }
 
@@ -224,7 +240,8 @@ struct PartReader {
     /// Bytes after the last newline of the previous block (a line cut by the block limit).
     carry: Vec<u8>,
     progress: Arc<Progress>,
-    header: String,
+    /// Accepted header lines (Raw: the period package and the daily file headers).
+    headers: Vec<String>,
     /// Raw LL2 mode: raw text lines in, Normalized rows out.
     raw: Option<(RawConverter, Vec<u8>)>,
     /// Raw mode: every part is its own segment (`RawConverter::discontinuity` at each open).
@@ -239,10 +256,13 @@ impl PartReader {
         raw: Option<Arc<std::collections::BTreeSet<String>>>,
         segments: bool,
     ) -> Self {
-        let header = if raw.is_some() {
-            cme_tas_replay::raw_ll2::HEADER.to_string()
+        let headers = if raw.is_some() {
+            vec![
+                cme_tas_replay::raw_ll2::HEADER.to_string(),
+                crate::l2_raw::DAILY_HEADER.to_string(),
+            ]
         } else {
-            expected_header()
+            vec![expected_header()]
         };
         Self {
             parts,
@@ -251,7 +271,7 @@ impl PartReader {
             pending: None,
             carry: Vec::new(),
             progress,
-            header,
+            headers,
             raw: raw.map(|w| (RawConverter::new(Some(w)), Vec::new())),
             segments,
         }
@@ -270,8 +290,9 @@ impl PartReader {
         let mut first = Vec::new();
         if rd.read_until(b'\n', &mut first)? > 0 {
             if first.first() == Some(&b'#') {
+                let h = String::from_utf8_lossy(trim_eol(&first));
                 ensure!(
-                    String::from_utf8_lossy(trim_eol(&first)) == self.header,
+                    self.headers.iter().any(|x| *x == h),
                     "{}: unexpected header",
                     path.display()
                 );
@@ -440,6 +461,11 @@ struct UnitRt<'a> {
     /// Stream only: RICs already finished by an earlier run.
     done_before: HashSet<String>,
     stream_dir: Option<PathBuf>,
+    /// Raw mode: the RICs to convert (the run's list, or in times-only the RICs
+    /// with a book in this unit's database).
+    raw_wanted: Option<Arc<std::collections::BTreeSet<String>>>,
+    /// Times-only: (updates, row crc sum) of every RIC of the book, from its markers.
+    book: HashMap<String, (u64, u64)>,
 }
 
 struct Queue {
@@ -508,8 +534,12 @@ impl Rt<'_> {
     }
 }
 
-fn cursor_path(dir: &Path) -> PathBuf {
-    dir.join("cursor.json")
+fn cursor_path(dir: &Path, times_only: bool) -> PathBuf {
+    dir.join(if times_only {
+        "cursor_times.json"
+    } else {
+        "cursor.json"
+    })
 }
 
 fn write_json_atomic(path: &Path, v: &Value) -> Result<()> {
@@ -521,11 +551,11 @@ fn write_json_atomic(path: &Path, v: &Value) -> Result<()> {
 
 /// Stream units only: resume point = first part that still can hold an
 /// unfinished RIC, from the cursor of the earlier run.
-fn start_part(unit: &Unit, dir: &Path) -> usize {
+fn start_part(unit: &Unit, dir: &Path, times_only: bool) -> usize {
     let UnitKind::Stream { parts, .. } = &unit.kind else {
         return 0;
     };
-    let Ok(text) = fs::read_to_string(cursor_path(dir)) else {
+    let Ok(text) = fs::read_to_string(cursor_path(dir, times_only)) else {
         return 0;
     };
     let Ok(v) = serde_json::from_str::<Value>(&text) else {
@@ -635,7 +665,7 @@ fn init_prod(rt: &Rt, ui: usize) -> Prod {
             parts.clone(),
             u.stream_dir
                 .as_deref()
-                .map_or(0, |d| start_part(&u.unit, d)),
+                .map_or(0, |d| start_part(&u.unit, d, cfg.times_only)),
         ),
     };
     u.state.lock().expect("unit lock").started = Some(Instant::now());
@@ -644,7 +674,7 @@ fn init_prod(rt: &Rt, ui: usize) -> Prod {
             parts,
             start,
             Arc::clone(&cfg.progress),
-            cfg.raw_ll2.clone(),
+            u.raw_wanted.clone(),
             cfg.raw_segments,
         ),
         block: Vec::with_capacity(cfg.block_bytes + (1 << 20)),
@@ -733,7 +763,15 @@ fn produce_step(rt: &Rt, ui: usize, p: &mut Prod) -> Result<bool> {
             let ric_s = String::from_utf8_lossy(ric).into_owned();
             *active = !u.done_before.contains(&ric_s);
             if *active {
-                u.target.as_dyn().clean_ric(&ric_s)?;
+                if cfg.times_only {
+                    ensure!(
+                        u.book.contains_key(&ric_s),
+                        "RIC {ric_s} is in the source but has no book in the database"
+                    );
+                    u.target.as_dyn().clean_times(&ric_s)?;
+                } else {
+                    u.target.as_dyn().clean_ric(&ric_s)?;
+                }
                 let mut st = u.state.lock().expect("unit lock");
                 st.rics.push(RicAgg {
                     ric: ric_s,
@@ -773,19 +811,57 @@ fn produce_step(rt: &Rt, ui: usize, p: &mut Prod) -> Result<bool> {
 }
 
 fn count_r_markers(db: &DB) -> Result<usize> {
+    count_prefix(db, b"R|")
+}
+
+fn count_prefix(db: &DB, prefix: &[u8]) -> Result<usize> {
     let mut n = 0;
-    let mut it = db.iterator(rocksdb::IteratorMode::From(
-        b"R|",
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        prefix,
         rocksdb::Direction::Forward,
-    ));
-    for item in it.by_ref() {
+    )) {
         let (k, _) = item?;
-        if !k.starts_with(b"R|") {
+        if !k.starts_with(prefix) {
             break;
         }
         n += 1;
     }
     Ok(n)
+}
+
+/// `(key without prefix, ())` of every key starting with `prefix` (values not parsed).
+fn read_prefix_keys(db: &DB, prefix: &[u8]) -> Result<Vec<(String, ())>> {
+    let mut v = Vec::new();
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        prefix,
+        rocksdb::Direction::Forward,
+    )) {
+        let (k, _) = item?;
+        if !k.starts_with(prefix) {
+            break;
+        }
+        v.push((String::from_utf8_lossy(&k[prefix.len()..]).into_owned(), ()));
+    }
+    Ok(v)
+}
+
+/// `(key without prefix, JSON value)` of every key starting with `prefix`.
+fn read_prefix(db: &DB, prefix: &[u8]) -> Result<Vec<(String, Value)>> {
+    let mut v = Vec::new();
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        prefix,
+        rocksdb::Direction::Forward,
+    )) {
+        let (k, val) = item?;
+        if !k.starts_with(prefix) {
+            break;
+        }
+        v.push((
+            String::from_utf8_lossy(&k[prefix.len()..]).into_owned(),
+            serde_json::from_slice(&val)?,
+        ));
+    }
+    Ok(v)
 }
 
 fn finalize_marker(rt: &Rt, ui: usize, st: &mut UnitState) -> Result<Value> {
@@ -802,8 +878,10 @@ fn finalize_marker(rt: &Rt, ui: usize, st: &mut UnitState) -> Result<Value> {
     rics.sort_by(|a, b| a.ric.cmp(&b.ric));
     let sum = |g: fn(&WashedRic) -> u64| rics.iter().map(g).sum::<u64>();
     let r = |x: f64| (x * 100.0).round() / 100.0;
+    let times_only = rt.cfg.times_only;
     let mut v = json!({
-        "unit": u.unit.id(), "status": "washed", "rics": rics.len(),
+        "unit": u.unit.id(), "status": if times_only { "times_added" } else { "washed" }, "rics": rics.len(),
+        "exch_missing": sum(|x| x.exch_missing),
         "skipped_rics": st.skipped_rics, "updates": sum(|x| x.updates),
         "key_bytes": sum(|x| x.key_bytes), "value_bytes": sum(|x| x.value_bytes),
         "sst_bytes": sum(|x| x.sst_bytes), "input_gz_bytes": u.unit.gz_bytes,
@@ -813,20 +891,46 @@ fn finalize_marker(rt: &Rt, ui: usize, st: &mut UnitState) -> Result<Value> {
     match (&u.unit.kind, &u.target) {
         (UnitKind::Daily { product, day }, Target::Day(t)) => {
             let db = day_db(t.root, t.dbs, day)?;
-            l2_db::write_marker(&db, product, day, &rics)?;
+            if times_only {
+                // every RIC of the book's marker got its times, and nothing else
+                let got: HashSet<&str> = rics.iter().map(|r| r.ric.as_str()).collect();
+                let want: HashSet<&str> = u.book.keys().map(String::as_str).collect();
+                ensure!(
+                    got == want,
+                    "the source has {} RICs, the book's marker {} (differences: {:?})",
+                    got.len(),
+                    want.len(),
+                    got.symmetric_difference(&want).take(5).collect::<Vec<_>>()
+                );
+            } else {
+                l2_db::write_marker(&db, product, day, &rics)?;
+            }
+            l2_db::write_time_marker(&db, product, Some(day), &rics)?;
             v["product"] = json!(product);
             v["day"] = json!(day);
         }
         (UnitKind::Stream { id, .. }, Target::Stream(t)) => {
             // RICs finished by earlier runs of this unit are counted from their R markers
-            v["rics_total_in_db"] = json!(count_r_markers(&t.db)?);
+            let book_rics = count_r_markers(&t.db)?;
+            v["rics_total_in_db"] = json!(book_rics);
+            let timed = count_prefix(&t.db, b"Q|")?;
+            if times_only {
+                ensure!(
+                    timed == book_rics,
+                    "{timed} RICs have times, {book_rics} have a book"
+                );
+            }
+            v["rics_with_times"] = json!(timed);
             t.db.flush()?;
             let mut wo = WriteOptions::default();
             wo.set_sync(true);
-            t.db.put_opt(l2_db::marker_key(id), serde_json::to_vec(&v)?, &wo)?;
+            if !times_only {
+                t.db.put_opt(l2_db::marker_key(id), serde_json::to_vec(&v)?, &wo)?;
+            }
+            t.db.put_opt(l2_time::time_marker_key(id), serde_json::to_vec(&v)?, &wo)?;
             if let Some(d) = &u.stream_dir {
                 write_json_atomic(
-                    &cursor_path(d),
+                    &cursor_path(d, times_only),
                     &json!({"frontier": null, "finished": true}),
                 )?;
             }
@@ -861,7 +965,21 @@ fn try_finalize(rt: &Rt, ui: usize) -> Result<()> {
         p.current.lock().expect("current lock").retain(|c| *c != id);
         return Ok(());
     }
-    let v = finalize_marker(rt, ui, &mut st)?;
+    let v = match finalize_marker(rt, ui, &mut st) {
+        Ok(v) => v,
+        Err(e) if rt.cfg.times_only => {
+            // a unit whose times do not match its book fails alone, without a marker
+            let m = format!("{id}: {e:#}");
+            p.errors.lock().expect("errors lock").push(m.clone());
+            let v = json!({"unit": id, "status": "failed", "error": m});
+            println!("{v}");
+            rt.results.lock().expect("results lock").push(v);
+            drop(st);
+            p.current.lock().expect("current lock").retain(|c| *c != id);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     println!("{v}");
     rt.results.lock().expect("results lock").push(v);
     drop(st);
@@ -892,16 +1010,36 @@ fn try_finish_ric(rt: &Rt, ui: usize, ric_idx: usize) -> Result<()> {
                 return Ok(());
             }
         };
+        let w = &outcome.washed;
+        if rt.cfg.times_only {
+            // the times cover exactly the rows of the book
+            let want = u.book.get(&ric).copied();
+            if want != Some((w.updates, w.crc_sum)) {
+                drop(st);
+                rt.fail_unit(
+                    ui,
+                    format!(
+                        "RIC {ric}: source rows (updates, crc) = ({}, {}), the book's marker has {want:?}",
+                        w.updates, w.crc_sum
+                    ),
+                );
+                return Ok(());
+            }
+        }
         if let Target::Stream(t) = &u.target {
-            let w = &outcome.washed;
-            let v = json!({"updates": w.updates, "first_ts": w.first_ts, "last_ts": w.last_ts,
-                           "months": outcome.months, "value_bytes": w.value_bytes,
-                           "crc_sum": w.crc_sum,
-                           "days": outcome.days.iter().map(|(d, x)| json!([d, x.count, x.first_ts, x.last_ts, x.crc_sum])).collect::<Vec<_>>(),
-                           "key_bytes": w.key_bytes, "sst_bytes": w.sst_bytes});
-            let mut key = b"R|".to_vec();
-            key.extend_from_slice(ric.as_bytes());
-            t.db.put(key, serde_json::to_vec(&v)?)?;
+            if !rt.cfg.times_only {
+                let v = json!({"updates": w.updates, "first_ts": w.first_ts, "last_ts": w.last_ts,
+                               "months": outcome.months, "value_bytes": w.value_bytes,
+                               "crc_sum": w.crc_sum,
+                               "days": outcome.days.iter().map(|(d, x)| json!([d, x.count, x.first_ts, x.last_ts, x.crc_sum])).collect::<Vec<_>>(),
+                               "key_bytes": w.key_bytes, "sst_bytes": w.sst_bytes});
+                let mut key = b"R|".to_vec();
+                key.extend_from_slice(ric.as_bytes());
+                t.db.put(key, serde_json::to_vec(&v)?)?;
+            }
+            let q =
+                json!({"updates": w.updates, "crc_sum": w.crc_sum, "exch_missing": w.exch_missing});
+            t.db.put(l2_time::ric_done_key(&ric), serde_json::to_vec(&q)?)?;
         }
         st.outcomes.push(outcome);
         while st.first_unfinished < st.rics.len() && st.rics[st.first_unfinished].finished {
@@ -919,7 +1057,7 @@ fn try_finish_ric(rt: &Rt, ui: usize, ric_idx: usize) -> Result<()> {
     };
     if let (Some(frontier), Some(d)) = (cursor, &u.stream_dir) {
         write_json_atomic(
-            &cursor_path(d),
+            &cursor_path(d, rt.cfg.times_only),
             &json!({"frontier": frontier, "finished": false}),
         )?;
     }
@@ -932,7 +1070,17 @@ fn consume(rt: &Rt, job: Job) -> Result<()> {
         u.state.lock().expect("unit lock").jobs_done += 1;
         return try_finalize(rt, job.unit);
     }
-    let res = l2_db::wash_segment(u.target.as_dyn(), &job.ric, job.seg, &job.data);
+    let res = if rt.cfg.times_only {
+        l2_db::time_segment(
+            u.target.as_dyn(),
+            &job.ric,
+            job.seg,
+            &job.data,
+            rt.cfg.raw_ll2.is_some(),
+        )
+    } else {
+        l2_db::wash_segment(u.target.as_dyn(), &job.ric, job.seg, &job.data)
+    };
     if let Ok(o) = &res {
         rt.cfg
             .progress
@@ -1081,7 +1229,37 @@ pub fn run_stream(cfg: &StreamConfig, units: Vec<Unit>) -> Result<StreamReport> 
                     continue;
                 }
                 let dir = l2_db::day_dir(&cfg.db_root, day);
-                if !cfg.force && dir.join("CURRENT").exists() {
+                let mut book = HashMap::new();
+                if cfg.times_only {
+                    let marker = if dir.join("CURRENT").exists() {
+                        let db = day_db(&cfg.db_root, &dbs, day)?;
+                        l2_db::read_marker(&db, product)?
+                    } else {
+                        None
+                    };
+                    let Some(marker) = marker else {
+                        let v = json!({"unit": unit.id(), "status": "no_book"});
+                        println!("{v}");
+                        results.push(v);
+                        continue;
+                    };
+                    let db = day_db(&cfg.db_root, &dbs, day)?;
+                    if !cfg.force && l2_db::read_time_marker(&db, product)?.is_some() {
+                        let v = json!({"unit": unit.id(), "status": "kept_existing"});
+                        println!("{v}");
+                        results.push(v);
+                        continue;
+                    }
+                    for r in marker["rics"]
+                        .as_array()
+                        .context("book marker without rics")?
+                    {
+                        let ric = r[0].as_str().context("book marker: RIC")?;
+                        let n = r[1].as_u64().context("book marker: updates")?;
+                        let crc = r[4].as_u64().context("book marker: crc")?;
+                        book.insert(ric.to_string(), (n, crc));
+                    }
+                } else if !cfg.force && dir.join("CURRENT").exists() {
                     let db = day_db(&cfg.db_root, &dbs, day)?;
                     if l2_db::read_marker(&db, product)?.is_some() {
                         let v = json!({"unit": unit.id(), "status": "kept_existing"});
@@ -1102,6 +1280,8 @@ pub fn run_stream(cfg: &StreamConfig, units: Vec<Unit>) -> Result<StreamReport> 
                     prod: Mutex::new(None),
                     done_before: HashSet::new(),
                     stream_dir: None,
+                    raw_wanted: cfg.raw_ll2.clone(),
+                    book,
                 }
             }
             UnitKind::Stream { id, parts } => {
@@ -1109,25 +1289,47 @@ pub fn run_stream(cfg: &StreamConfig, units: Vec<Unit>) -> Result<StreamReport> 
                     ensure!(p.exists(), "missing part {}", p.display());
                 }
                 let dir = cfg.stream_db_root.join(id);
+                if cfg.times_only && !dir.join("CURRENT").exists() {
+                    let v = json!({"unit": unit.id(), "status": "no_book"});
+                    println!("{v}");
+                    results.push(v);
+                    continue;
+                }
                 let db = Arc::new(l2_db::open_write(&dir)?);
-                if !cfg.force && db.get(l2_db::marker_key(id))?.is_some() {
+                let mut book = HashMap::new();
+                let mut raw_wanted = cfg.raw_ll2.clone();
+                if cfg.times_only {
+                    if db.get(l2_db::marker_key(id))?.is_none() {
+                        let v = json!({"unit": unit.id(), "status": "no_book"});
+                        println!("{v}");
+                        results.push(v);
+                        continue;
+                    }
+                    if !cfg.force && db.get(l2_time::time_marker_key(id))?.is_some() {
+                        let v = json!({"unit": unit.id(), "status": "kept_existing"});
+                        println!("{v}");
+                        results.push(v);
+                        continue;
+                    }
+                    for (ric, v) in read_prefix(&db, b"R|")? {
+                        let n = v["updates"].as_u64().context("R marker: updates")?;
+                        let crc = v["crc_sum"].as_u64().context("R marker: crc_sum")?;
+                        book.insert(ric, (n, crc));
+                    }
+                    if raw_wanted.is_some() {
+                        raw_wanted = Some(Arc::new(book.keys().cloned().collect()));
+                    }
+                } else if !cfg.force && db.get(l2_db::marker_key(id))?.is_some() {
                     let v = json!({"unit": unit.id(), "status": "kept_existing"});
                     println!("{v}");
                     results.push(v);
                     continue;
                 }
+                let done_key: &[u8] = if cfg.times_only { b"Q|" } else { b"R|" };
                 let mut done_before = HashSet::new();
                 if !cfg.force {
-                    let mut it = db.iterator(rocksdb::IteratorMode::From(
-                        b"R|",
-                        rocksdb::Direction::Forward,
-                    ));
-                    for item in it.by_ref() {
-                        let (k, _) = item?;
-                        if !k.starts_with(b"R|") {
-                            break;
-                        }
-                        done_before.insert(String::from_utf8_lossy(&k[2..]).into_owned());
+                    for (ric, _) in read_prefix_keys(&db, done_key)? {
+                        done_before.insert(ric);
                     }
                 }
                 let tmp = dir.join("ingest_tmp");
@@ -1138,6 +1340,8 @@ pub fn run_stream(cfg: &StreamConfig, units: Vec<Unit>) -> Result<StreamReport> 
                     prod: Mutex::new(None),
                     done_before,
                     stream_dir: Some(dir),
+                    raw_wanted,
+                    book,
                 }
             }
         };
@@ -1240,8 +1444,24 @@ mod tests {
         f[8] = format!("{ask}");
         f[9] = "5".into();
         f[10] = "2".into();
-        f[CSV_COLUMNS - 1] = "00:00:00.000000000".into();
+        f[CSV_COLUMNS - 1] = exch_text(d, off);
         f.join(",")
+    }
+    /// Exchange time of a test row: a few ms before `Date-Time` (ms precision, like
+    /// Normalized LL2); every 97th row has none.
+    fn exch_text(d: &str, off_ns: i64) -> String {
+        if (off_ns / F) % 97 == 13 {
+            return String::new();
+        }
+        let e = (day0(d) + off_ns - (3 + (off_ns / F) % 11) * 1_000_000).rem_euclid(DAY_NS);
+        let ms = e / 1_000_000;
+        format!(
+            "{:02}:{:02}:{:02}.{:03}000000",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1_000 % 60,
+            ms % 1_000
+        )
     }
     /// (day, row text) of three RICs over two UTC days; RICA has ties, a long
     /// silence, more than 256 non-empty seconds (so there are checkpoints inside
@@ -1377,6 +1597,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             raw_ll2: None,
             raw_segments: false,
+            times_only: false,
         }
     }
     fn ecfg(t: &Path, db_root: PathBuf, out: &str, params: Params) -> ExtractConfig {
@@ -1391,15 +1612,209 @@ mod tests {
             cache_mb: 16,
         }
     }
+    /// Book (`U`) and exchange-time (`T`) keys.
     fn dump(db: &DB) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut v = Vec::new();
         for item in db.iterator(rocksdb::IteratorMode::Start) {
             let (k, val) = item.unwrap();
-            if k.starts_with(b"U") {
+            if k.starts_with(b"U") || k.starts_with(b"T") {
                 v.push((k.to_vec(), val.to_vec()));
             }
         }
         v
+    }
+    fn dump_prefix(db: &DB, p: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        dump(db)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with(p))
+            .collect()
+    }
+    /// Removes every exchange-time key and marker (a database washed before them).
+    fn strip_times(db: &DB) {
+        for item in db.iterator(rocksdb::IteratorMode::Start) {
+            let (k, _) = item.unwrap();
+            if matches!(k.first(), Some(b'T' | b'N')) || k.starts_with(b"Q|") {
+                db.delete(&k).unwrap();
+            }
+        }
+        db.flush().unwrap();
+    }
+
+    #[test]
+    fn exchange_times_of_the_wash_equal_a_times_only_pass_and_decode_to_the_source() {
+        let t = tempfile::tempdir().unwrap();
+        let all = rows();
+        let ordered: Vec<&str> = all.iter().map(|r| r.1.as_str()).collect();
+        let d1: Vec<&str> = all
+            .iter()
+            .filter(|r| r.0 == D1)
+            .map(|r| r.1.as_str())
+            .collect();
+        fs::create_dir_all(t.path().join("raw/FIX")).unwrap();
+        fs::write(
+            t.path().join(format!("raw/FIX/FIX_{D1}_normll2.csv.gz")),
+            gz(&text(true, &d1)),
+        )
+        .unwrap();
+        let p0 = t.path().join("raw/only.csv.gz");
+        fs::write(&p0, gz(&text(true, &ordered))).unwrap();
+        let daily = Unit {
+            kind: UnitKind::Daily {
+                product: "FIX".into(),
+                day: D1.into(),
+            },
+            gz_bytes: 1,
+        };
+        let stream = Unit {
+            kind: UnitKind::Stream {
+                id: "pkg".into(),
+                parts: vec![p0.clone()],
+            },
+            gz_bytes: 1,
+        };
+        let c = cfg(t.path(), 3, 1, 3_000);
+        let rep = run_stream(&c, vec![daily.clone(), stream.clone()]).unwrap();
+        assert!(rep.failed.is_none(), "{:?}", rep.failed);
+        let day_db = l2_db::open_write(&l2_db::day_dir(&c.db_root, D1)).unwrap();
+        let s_db = l2_db::open_write(&c.stream_db_root.join("pkg")).unwrap();
+        // the wash wrote times + markers; they decode to the source's exchange times
+        let missing = ordered.iter().filter(|r| r.ends_with(',')).count() as u64;
+        assert!(
+            missing > 0,
+            "the test data must have rows without an exchange time"
+        );
+        let n = l2_db::read_time_marker(&s_db, "pkg")
+            .unwrap()
+            .expect("N marker");
+        assert_eq!(n["updates"], ordered.len() as u64);
+        assert_eq!(n["exch_missing"], missing);
+        assert!(l2_db::read_time_marker(&day_db, "FIX").unwrap().is_some());
+        let mut want: Vec<Option<i64>> = Vec::new();
+        let mut ts_of: Vec<i64> = Vec::new();
+        for r in all.iter().filter(|r| r.1.starts_with("RICA")) {
+            let f: Vec<&str> = r.1.split(',').collect();
+            let tn = crate::l2_slice::TsParser::new()
+                .parse(f[2].as_bytes())
+                .unwrap();
+            ts_of.push(tn);
+            want.push(
+                l2_time::parse_hms(f[CSV_COLUMNS - 1].as_bytes())
+                    .unwrap()
+                    .map(|h| l2_time::exch_ns(tn, h) / 1_000_000),
+            );
+        }
+        let mut got: Vec<Option<i64>> = Vec::new();
+        l2_time::read_times(&s_db, "RICA", 0, u32::MAX, &mut |_, codes| {
+            for &c in codes {
+                let tn = ts_of[got.len()];
+                got.push(l2_time::exch_ms(tn, c));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, want);
+        // a times-only pass over the stripped databases stores the same bytes
+        let before = (dump_prefix(&day_db, b"T"), dump_prefix(&s_db, b"T"));
+        let books = (dump_prefix(&day_db, b"U"), dump_prefix(&s_db, b"U"));
+        strip_times(&day_db);
+        strip_times(&s_db);
+        drop((day_db, s_db));
+        for (workers, seg) in [(2usize, 1usize << 30), (4, 2_000)] {
+            let mut ct = cfg(t.path(), workers, 1, seg);
+            ct.times_only = true;
+            let rep = run_stream(&ct, vec![daily.clone(), stream.clone()]).unwrap();
+            assert!(rep.failed.is_none(), "{:?}", rep.failed);
+            assert_eq!(
+                rep.results
+                    .iter()
+                    .filter(|v| v["status"] == "times_added")
+                    .count(),
+                2,
+                "{:?}",
+                rep.results
+            );
+            let day_db = l2_db::open_write(&l2_db::day_dir(&c.db_root, D1)).unwrap();
+            let s_db = l2_db::open_write(&c.stream_db_root.join("pkg")).unwrap();
+            assert_eq!(
+                (dump_prefix(&day_db, b"T"), dump_prefix(&s_db, b"T")),
+                before
+            );
+            assert_eq!(
+                (dump_prefix(&day_db, b"U"), dump_prefix(&s_db, b"U")),
+                books
+            );
+            assert!(l2_db::read_time_marker(&s_db, "pkg").unwrap().is_some());
+            drop((day_db, s_db));
+            let again = run_stream(&ct, vec![daily.clone(), stream.clone()]).unwrap();
+            assert!(again.results.iter().all(|v| v["status"] == "kept_existing"));
+            strip_times(&l2_db::open_write(&l2_db::day_dir(&c.db_root, D1)).unwrap());
+            strip_times(&l2_db::open_write(&c.stream_db_root.join("pkg")).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_times_only_pass_refuses_rows_that_differ_from_the_book() {
+        let t = tempfile::tempdir().unwrap();
+        let all = rows();
+        let d1: Vec<String> = all
+            .iter()
+            .filter(|r| r.0 == D1)
+            .map(|r| r.1.clone())
+            .collect();
+        let refs: Vec<&str> = d1.iter().map(|s| s.as_str()).collect();
+        fs::create_dir_all(t.path().join("raw/FIX")).unwrap();
+        let path = t.path().join(format!("raw/FIX/FIX_{D1}_normll2.csv.gz"));
+        fs::write(&path, gz(&text(true, &refs))).unwrap();
+        let unit = Unit {
+            kind: UnitKind::Daily {
+                product: "FIX".into(),
+                day: D1.into(),
+            },
+            gz_bytes: 1,
+        };
+        let nobook = Unit {
+            kind: UnitKind::Daily {
+                product: "FIX".into(),
+                day: D2.into(),
+            },
+            gz_bytes: 1,
+        };
+        fs::write(
+            t.path().join(format!("raw/FIX/FIX_{D2}_normll2.csv.gz")),
+            gz(&text(true, &[])),
+        )
+        .unwrap();
+        let c = cfg(t.path(), 3, 1, 3_000);
+        run_stream(&c, vec![unit.clone()]).unwrap();
+        strip_times(&l2_db::open_write(&l2_db::day_dir(&c.db_root, D1)).unwrap());
+        // one row 1 ns later in the source than in the book
+        let mut changed = d1.clone();
+        let k = changed.len() / 2;
+        let f: Vec<String> = changed[k].split(',').map(String::from).collect();
+        let tn = crate::l2_slice::TsParser::new()
+            .parse(f[2].as_bytes())
+            .unwrap();
+        let mut g = f.clone();
+        g[2] = ts_text(D1, tn - day0(D1) + 1);
+        changed[k] = g.join(",");
+        let refs: Vec<&str> = changed.iter().map(|s| s.as_str()).collect();
+        fs::write(&path, gz(&text(true, &refs))).unwrap();
+        let mut ct = cfg(t.path(), 3, 1, 3_000);
+        ct.times_only = true;
+        let rep = run_stream(&ct, vec![unit, nobook]).unwrap();
+        assert!(rep.failed.is_none(), "{:?}", rep.failed);
+        let bad = rep
+            .results
+            .iter()
+            .find(|v| v["unit"] == format!("FIX:{D1}"))
+            .unwrap();
+        assert_eq!(bad["status"], "failed", "{bad}");
+        assert!(rep
+            .results
+            .iter()
+            .any(|v| v["unit"] == format!("FIX:{D2}") && v["status"] == "no_book"));
+        let db = l2_db::open_write(&l2_db::day_dir(&c.db_root, D1)).unwrap();
+        assert!(l2_db::read_time_marker(&db, "FIX").unwrap().is_none());
     }
 
     #[test]

@@ -11,7 +11,8 @@ Raw 是名次槽的增量赋值（一条消息 = 头行 + `Number of FIDs` 行 F
 - 槽（`BEST_BIDn/BSIZn/NO_BIDORDn/BEST_ASKn/ASIZn/NO_ASKORDn`，n=1..10，含第 10 档别名 `BEST_BSZ10` 等）只在消息给出时赋值，其余沿用。
 - 从没给过值的槽是未知，**不用 Normalized 的值初始化**；未知和显式空值都写成空字段。
 - `REFRESH` 丢弃此前全部知识（CSV 没有 ClearCache / RefreshComplete），只保留它自己给出的槽。
-- 只在消息给出深度槽或是 REFRESH 时出一行（停牌等消息不出行）；`Exch Time` 列留空。
+- 只在消息给出深度槽或是 REFRESH 时出一行（停牌等消息不出行）；`Exch Time` 列填这条消息的 `TIMACT_MS`（交易所时间，UTC 当日毫秒数，写成 `HH:MM:SS.mmm000000`，和 Normalized 同格式；没有 `TIMACT_MS` 就留空）。2026-12-19 之前这一列一直留空（`TIMACT` 只到秒，不用）。
+- 消息头：周期包 14 列；日包（`future_daily/rawLL2/`）16 列，多 `Alias Underlying RIC`、`Market Depth RIC`，`Number of FIDs` 都是最后一列。两种都接受。
 - 同一 RIC 时间不得倒退；RIC 必须连续（包按 RIC 排序）；消息被截断、FID 行数不符、未知消息类都直接报错。
 
 用法（一次性回补，和 `backfill` 一样可续跑、受 server 任务门控）：

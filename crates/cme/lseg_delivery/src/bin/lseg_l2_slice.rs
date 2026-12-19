@@ -129,6 +129,14 @@ enum Command {
         /// (`scripts/lseg/rawll2_segments.py`), not one continuous stream.
         #[arg(long)]
         raw_ll2_segments: bool,
+        /// Times-only pass over units whose book is already washed: every source row
+        /// is checked against the stored update and only the exchange times are
+        /// added (`T` keys, `N` marker; docs/lseg/l2_trade_attribution.md). Units
+        /// without a book are reported as `no_book`. With --raw-ll2-rics each unit
+        /// takes the RICs that have a book in its database (the file only switches
+        /// on Raw mode).
+        #[arg(long)]
+        exch_times: bool,
     },
     /// Stages 1+2: decompress `<raw-root>/<PRODUCT>/<PRODUCT>_<day>_normll2.csv.gz`
     /// once into RIC-aligned zstd shards and wash them into the day RocksDB
@@ -252,6 +260,27 @@ enum Command {
         #[arg(long)]
         to: String,
         #[arg(long, default_value_t = 256)]
+        cache_mb: usize,
+    },
+    /// Read-only: which units of the L2 databases have their exchange times
+    /// (`l2_time`): per day database the products with a book marker (`M`) and with
+    /// a time marker (`N`); per stream database (`_stream/<id>`) the unit markers
+    /// and the RICs with a book (`R|`) and with times (`Q|`). One JSON line each,
+    /// a summary on stderr. `--list-rics <id>` prints the RICs with a book of one
+    /// stream database instead (one per line; the list of a Raw times-only pass).
+    ExchTimesStatus {
+        #[arg(long, default_value = DEFAULT_DB_ROOT)]
+        db_root: PathBuf,
+        #[arg(long, default_value = "2026-06-01")]
+        from: String,
+        #[arg(long)]
+        to: String,
+        /// Also the stream databases below `<db-root>/_stream`.
+        #[arg(long)]
+        streams: bool,
+        #[arg(long)]
+        list_rics: Option<String>,
+        #[arg(long, default_value_t = 64)]
         cache_mb: usize,
     },
     /// Throughput test of the real publish routine (`lseg_delivery::publish`): the
@@ -647,6 +676,86 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
+        Command::ExchTimesStatus {
+            db_root,
+            from,
+            to,
+            streams,
+            list_rics,
+            cache_mb,
+        } => {
+            let cache = lseg_delivery::tasdb::SharedCache::new(lseg_delivery::tasdb::Tuning::new(
+                cache_mb, 64,
+            ));
+            /// Keys starting with `prefix`, without it.
+            fn names(db: &rocksdb::DB, prefix: &[u8]) -> Result<Vec<String>> {
+                let mut v = Vec::new();
+                for item in db.iterator(rocksdb::IteratorMode::From(
+                    prefix,
+                    rocksdb::Direction::Forward,
+                )) {
+                    let (k, _) = item?;
+                    if !k.starts_with(prefix) {
+                        break;
+                    }
+                    v.push(String::from_utf8_lossy(&k[prefix.len()..]).into_owned());
+                }
+                Ok(v)
+            }
+            if let Some(id) = list_rics {
+                let db = l2_db::open_read(&db_root.join("_stream").join(&id), &cache)?;
+                for r in names(&db, b"R|")? {
+                    println!("{r}");
+                }
+                return Ok(());
+            }
+            let (mut units, mut missing) = (0usize, 0usize);
+            for dn in day_number(&from)?..=day_number(&to)? {
+                let day = l2_deliver::day_string(dn);
+                let dir = l2_db::day_dir(&db_root, &day);
+                if !dir.join("CURRENT").exists() {
+                    continue;
+                }
+                let db = l2_db::open_read(&dir, &cache)?;
+                let book: std::collections::BTreeSet<String> =
+                    names(&db, b"M")?.into_iter().collect();
+                let times: std::collections::BTreeSet<String> =
+                    names(&db, b"N")?.into_iter().collect();
+                let without: Vec<&String> = book.difference(&times).collect();
+                units += book.len();
+                missing += without.len();
+                println!(
+                    "{}",
+                    json!({"day": day, "products_with_book": book.len(), "products_with_times": times.len(),
+                           "without_times": without})
+                );
+            }
+            if streams {
+                let mut ids: Vec<String> = std::fs::read_dir(db_root.join("_stream"))?
+                    .flatten()
+                    .filter(|e| e.path().join("CURRENT").exists())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                ids.sort();
+                for id in ids {
+                    let db = l2_db::open_read(&db_root.join("_stream").join(&id), &cache)?;
+                    let book = db.get(l2_db::marker_key(&id))?.is_some();
+                    let times = db
+                        .get(lseg_delivery::l2_time::time_marker_key(&id))?
+                        .is_some();
+                    units += book as usize;
+                    missing += (book && !times) as usize;
+                    println!(
+                        "{}",
+                        json!({"stream": id, "book": book, "times": times,
+                               "rics_with_book": names(&db, b"R|")?.len(),
+                               "rics_with_times": names(&db, b"Q|")?.len()})
+                    );
+                }
+            }
+            eprintln!("exch-times-status: {units} units with a book, {missing} without times");
+            Ok(())
+        }
         Command::PublishBench {
             stage_root,
             target_root,
@@ -833,6 +942,7 @@ fn main() -> Result<()> {
             no_gate,
             raw_ll2_rics,
             raw_ll2_segments,
+            exch_times,
         } => {
             ensure!(
                 (2..=limits::L2_SLICE_WORKERS).contains(&workers),
@@ -901,6 +1011,7 @@ fn main() -> Result<()> {
                 gate: Arc::new(move || g2.wait()),
                 progress: Arc::clone(&progress_state),
                 raw_segments: raw_ll2_segments,
+                times_only: exch_times,
                 raw_ll2: raw_ll2_rics
                     .as_deref()
                     .map(l2_raw::read_ric_list)
@@ -919,7 +1030,8 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 json!({"summary": true, "stage": "backfill", "units_requested": total,
-                       "washed": count("washed"), "kept_existing": count("kept_existing"),
+                       "washed": count("washed"), "times_added": count("times_added"),
+                       "no_book": count("no_book"), "kept_existing": count("kept_existing"),
                        "failed_units": count("failed"), "missing_source": count("missing_source"),
                        "failed": rep.failed.is_some(), "seconds": started.elapsed().as_secs(),
                        "cpu_seconds": cpu_total(), "peak_rss_mib": peak_rss_mib(),
@@ -993,6 +1105,7 @@ fn main() -> Result<()> {
                     progress: Arc::new(Progress::default()),
                     raw_ll2: None,
                     raw_segments: false,
+                    times_only: false,
                 };
                 let rep = run_stream(&cfg, units)?;
                 let washed = rep

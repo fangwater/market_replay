@@ -63,6 +63,14 @@ RIC 是 LSEG 工具代码，保留大小写、历史后缀和原始拼写。`ESH
 - 缺失值保持原哨兵：价格 `i64::MIN`、数量 `u32::MAX`、日内时间 `u64::MAX`。未替换为零或 null，schema metadata 保存缩放和缺失约定。
 - `magic/version/kind/pad` 是固定二进制头，kind 已由 trade/quote 目录区分；源 key 的 part/seq 没有增加为用户数据列。保持源 key 顺序和重复记录。
 - Quote 仍是源库已有的每 RIC、每秒最后完整侧 BBO。`ts_utc_ns` 是 value 的最后源更新时间，不替换成 key 的整秒时间；没有 Quote 的秒不补行。
+- **Trade 的 `bid, bid_size, ask, ask_size` 不是秒级 BBO**，而是 TAS 源文件里这笔成交那一行自带的 `Bid Price / Bid Size / Ask Price / Ask Size`，逐笔都有，指**这笔成交之前**的买一卖一。
+  - 核对：ESU26 2026-09-14 共 235,626 笔，和源文件逐笔一致。
+  - 按成交量，主动买的成交价等于行内卖价：ES 94–95%，CLV26 87%；等于行内买价的为 0。其余主要是扫单吃到了更深档位。
+  - 缺失哨兵不到 0.03%。
+  - footer 元数据 `quote_semantics = "existing sparse per-RIC 1s BBO; …"` 只描述 Quote。trade 和 quote 共用 `lseg_tas_parquet.rs` 的同一个 `schema()`，所以它也出现在 trade 文件里。已交付文件不重写，见 [L2 归因](l2_trade_attribution.md) 第 8 节。
+- **Trade 的 `aggressor`**：取自 TAS 限定符 `AGGRS_SID1`。`1` = 买方主动（`BID`），`2` = 卖方主动（`ASK`），`0` = 没有主动方。
+  按 CME MDP 3.0 的定义，0 包括隐含成交和开盘 / 盘前 / 暂停后的集合竞价成交；LSEG TAS 里的大宗交易（`Block Trade[USER]`）也是 0。
+  各品种差别很大：2026-09-14 CLX26 占成交量 29.9%，ESU26 只有 0.008%（2 笔大宗、1 笔开盘）。详见 [L2 归因](l2_trade_attribution.md) 第 4 节。
 
 ## 实现与验证
 

@@ -14,10 +14,22 @@
 //! ClearCache / RefreshComplete flag) and only the slots it names are known.
 //! Output = one 66-column Normalized-format row per message that assigns a depth
 //! slot or is a `REFRESH`; the row carries the whole book as known after it.
-//! The `Exch Time` column is left empty (the washed book has no such field).
+//! The `Exch Time` column carries the message's `TIMACT_MS` (exchange time, UTC
+//! milliseconds of the day; `TIMACT` has whole seconds only) as
+//! `HH:MM:SS.mmm000000`, the format of Normalized LL2, so `l2_time` reads both the
+//! same way; empty when the message has no `TIMACT_MS` (2026-12-19: before, the
+//! column was always empty).
+//!
+//! Headers: the period packages have 14 columns; the daily files
+//! (`future_daily/rawLL2/`) have 16 (`Alias Underlying RIC`, `Market Depth RIC`
+//! before `Number of FIDs`). `Number of FIDs` is the last column of both.
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
+
+/// Header of the daily Raw LL2 files (`future_daily/rawLL2/`); the period packages
+/// have `cme_tas_replay::raw_ll2::HEADER` (14 columns).
+pub const DAILY_HEADER: &str = "#RIC,Domain,Date-Time,GMT Offset,Type,MsgClass/FID number,UpdateType/Action,FID Name,FID Value,FID Enum String,PE Code,Template Number,Key/Msg Sequence Number,Alias Underlying RIC,Market Depth RIC,Number of FIDs";
 
 pub const LEVELS: usize = 10;
 const SLOTS: usize = LEVELS * 6;
@@ -103,6 +115,8 @@ pub struct RawConverter {
     changed: bool,
     ts: Vec<u8>,
     offset: Vec<u8>,
+    /// `TIMACT_MS` of the message being read (ms of the UTC day).
+    timact_ms: Option<u64>,
     /// Orphan FID rows are tolerated until the first header (a stream started in
     /// the middle of a message when it resumes at a later part).
     started: bool,
@@ -127,6 +141,7 @@ impl RawConverter {
             refresh: false,
             changed: false,
             ts: Vec::new(),
+            timact_ms: None,
             offset: Vec::new(),
             started: false,
             messages: 0,
@@ -195,7 +210,7 @@ impl RawConverter {
         );
         split_row(line, fields);
         ensure!(
-            fields.len() == 14,
+            fields.len() == 14 || fields.len() == 16,
             "Raw LL2 message header has {} columns: {}",
             fields.len(),
             String::from_utf8_lossy(line)
@@ -233,15 +248,11 @@ impl RawConverter {
             "unsupported Raw LL2 message class {}",
             String::from_utf8_lossy(class)
         );
-        let declared: usize = std::str::from_utf8(fields[13])
+        let nf = fields[fields.len() - 1];
+        let declared: usize = std::str::from_utf8(nf)
             .ok()
             .and_then(|s| s.parse().ok())
-            .with_context(|| {
-                format!(
-                    "bad Number of FIDs {:?}",
-                    String::from_utf8_lossy(fields[13])
-                )
-            })?;
+            .with_context(|| format!("bad Number of FIDs {:?}", String::from_utf8_lossy(nf)))?;
         ensure!(
             class != b"STATUS" || declared == 0,
             "Raw STATUS with FIDs needs an explicit policy"
@@ -251,6 +262,7 @@ impl RawConverter {
         self.got = 0;
         self.refresh = class == b"REFRESH";
         self.changed = self.refresh;
+        self.timact_ms = None;
         if self.ric_wanted {
             let ts = fields[2];
             if self.last_ts.len() == ts.len() {
@@ -307,6 +319,13 @@ impl RawConverter {
             s.clear();
             s.extend_from_slice(v);
             self.changed = true;
+        } else if fields[7] == b"TIMACT_MS" {
+            let v = std::str::from_utf8(fields[8])?.trim();
+            if !v.is_empty() {
+                let ms: u64 = v.parse().with_context(|| format!("bad TIMACT_MS {v:?}"))?;
+                ensure!(ms < 86_401_000, "TIMACT_MS {ms} is not a time of day");
+                self.timact_ms = Some(ms);
+            }
         }
         Ok(())
     }
@@ -326,7 +345,18 @@ impl RawConverter {
             out.push(b',');
             out.extend_from_slice(s);
         }
-        out.extend_from_slice(b",\n"); // Exch Time (empty)
+        out.push(b',');
+        if let Some(ms) = self.timact_ms {
+            let (h, m, s, f) = (
+                ms / 3_600_000,
+                ms / 60_000 % 60,
+                ms / 1_000 % 60,
+                ms % 1_000,
+            );
+            use std::io::Write as _;
+            write!(out, "{h:02}:{m:02}:{s:02}.{f:03}000000").expect("write to Vec");
+        }
+        out.push(b'\n');
         self.rows_out += 1;
         Ok(())
     }
@@ -414,6 +444,41 @@ BBB,Market Price,2024-01-01T10:00:04.000000000Z,-6,Legacy Level 2,UPDATE,UNSPECI
         // BBB starts empty (state is per RIC); STATUS makes no row
         assert_eq!(&rows[3][..2], ["BBB", "Market Price"]);
         assert_eq!(&rows[3][11..17], ["9.5", "", "", "", "", ""]);
+    }
+
+    #[test]
+    fn exch_time_comes_from_timact_ms_and_daily_headers_have_16_columns() {
+        // the 16-column header of the daily files; TIMACT (seconds) is ignored,
+        // TIMACT_MS gives the exchange time; a message without it has none
+        let src = "\
+CCC,Market Price,2026-09-09T00:00:00.047069878Z,-5,Legacy Level 2,UPDATE,UNSPECIFIED,,,,5058,,30256,,CCCm,4
+,,,,FID,5,,TIMACT,00:00:00.000000000,
+,,,,FID,22,,BEST_BID1,7674.75,
+,,,,FID,6544,,TIMACT_MS,38,
+,,,,FID,14268,,TIMACT_NS,00:00:00.038551811,
+CCC,Market Price,2026-09-09T13:05:07.100000000Z,-5,Legacy Level 2,UPDATE,UNSPECIFIED,,,,5058,,30272,,CCCm,2
+,,,,FID,30,,BEST_BSIZ1,3,
+,,,,FID,6544,,TIMACT_MS,47107091,
+CCC,Market Price,2026-09-09T13:05:08.000000000Z,-5,Legacy Level 2,UPDATE,UNSPECIFIED,,,,5058,,30288,,CCCm,1
+,,,,FID,30,,BEST_BSIZ1,4,
+";
+        let out = run(src, None, 1 << 20);
+        let ex: Vec<&str> = out.lines().map(|l| l.rsplit(',').next().unwrap()).collect();
+        assert_eq!(
+            ex,
+            ["00:00:00.038000000", "13:05:07.091000000", ""],
+            "{out}"
+        );
+        assert!(out.lines().all(|l| l.split(',').count() == 66));
+        // the same book as without the exchange time
+        let book: Vec<String> = out
+            .lines()
+            .map(|l| l[..l.rfind(',').unwrap()].to_string())
+            .collect();
+        assert_eq!(
+            &book[1].split(',').collect::<Vec<_>>()[5..8],
+            ["7674.75", "3", ""]
+        );
     }
 
     #[test]

@@ -46,6 +46,8 @@
 
 ## 输出
 
+（2026-12-18 起在设计挂单 / 撤单 / 成交字段，归因规则和实测见 [l2_trade_attribution.md](l2_trade_attribution.md)，尚未实现。）
+
 路径（和交付盘一致）：`<根>/<交易所小写>/<UTC 年>/<RIC，tasdb::component 转义>/<UTC YYYYMMDD>/l2_<Δ>ms.parquet`，一个 RIC-日一个文件。
 交易所目录来自 `--exchange-map`（`RIC<TAB>目录`，试跑从 `catalog.sqlite` 只读生成；未在映射里的 RIC 报错）。
 
@@ -95,6 +97,10 @@ footer 校验：行数、每个 row group 的 `ric` 最小 = 最大 = 该 RIC、
   - **没有变化的行不是"没有记录"，而是 1 个字节**：因为切片需要每一条更新的时间（`last_update_ts_ns`、静默 ≥30 分钟判会话起点、哪个网格点有更新），行不能消失。
 - **checkpoint：** 每个 RIC 的第一条，以及之后每 256 个有更新的秒的第一条，是自包含记录（不依赖前面的状态），所以任何一段都能独立读。
 - RocksDB：zstd 级别 9、块 256 KB、不 compaction。`V` 键记格式版本 `l2db-2`。
+- **交易所时间（2026-12-19 起）：** 每个 `U` 键旁边有一个同秒的 `T | RIC | 0x00 | UTC 秒` 键，按顺序存这一秒每条更新的交易所时间（毫秒；Normalized 取 `Exch Time`，Raw 取 `TIMACT_MS`），
+  值 = `varint(n)` + n 个 `varint(code)`，`code = 0` 表示源行没有交易所时间，否则 `zigzag(floor(Date-Time/1ms) − 交易所时间 ms) + 1`（一般 1 字节）。
+  `N<品种或单元>` 是一个单元的时间完成标记，`Q|<RIC>` 是流式单元里一个 RIC 的时间完成标记。洗库自动写；之前洗的库用 `backfill --exch-times` 补（只读源、逐条核对 `Date-Time` 与库里一致、条数和行 crc 与原标记一致，不动盘口键）。
+  ES 2026-11-10 实测：1,779 万条更新的时间键共 5.8 MB；ESZ26 当天 16,256,165 条与源文件逐条相同。见 [l2_trade_attribution.md](l2_trade_attribution.md)。
 - **一个 CF 还是每品种一个 CF：** 本次**没有**做每品种一个 CF，只用一个 CF（键以 RIC 开头）。理由：试跑每日库仅 2–4 GB；单品种要删时按标记里的 RIC 列表 `delete_range` 即可。
   没有实测对比，如果以后要对单个品种单独 compaction/整体删除再做。
 

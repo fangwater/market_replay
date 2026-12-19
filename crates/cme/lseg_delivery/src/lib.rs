@@ -11,6 +11,7 @@ pub mod l2_raw;
 pub mod l2_report;
 pub mod l2_slice;
 pub mod l2_stream;
+pub mod l2_time;
 pub mod limits;
 pub mod merge;
 pub mod native_kline;

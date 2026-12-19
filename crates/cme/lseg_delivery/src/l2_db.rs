@@ -10,14 +10,20 @@
 //!   self-contained record. zstd level 6, 256 KB blocks.
 //! * key   `'M' | product`: completion marker, written after all RICs of the
 //!   product-day were ingested (readers only trust marked product-days).
+//! * key   `'T' | RIC | 0x00 | UTC second`: the exchange time of every update of
+//!   the book key of the same second (`l2_time`), written by the wash next to the
+//!   book (own SST, same ingest); `'N' | unit` marks a unit's times complete,
+//!   `Q|<RIC>` a RIC of a stream unit. Databases washed before 2026-12-19 get them
+//!   from the times-only pass (`time_segment`, `backfill --exch-times`).
 //! * Every RIC is written as one SST file and ingested (no write amplification,
 //!   no compaction); a partial RIC of a failed run is deleted before re-ingest.
-use crate::l2_layout::{decode_bucket, BucketWriter, Codec2};
+use crate::l2_layout::{bucket_of, decode_bucket, BucketWriter, Codec2};
 use crate::l2_slice::{
     parse_book, Book, BookParser, Params, RicRun, RicStats, Sink, TsParser, BOOK_FIELDS, DAY_NS,
 };
+use crate::l2_time::{self, TimeBucketWriter};
 use crate::tasdb;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rocksdb::{
     BlockBasedOptions, Cache, DBCompressionType, IngestExternalFileOptions, IteratorMode, Options,
     ReadOptions, SstFileWriter, WriteOptions, DB,
@@ -121,6 +127,8 @@ pub struct WashedRic {
     /// Sum of the crc32 of every source row (order independent; with the count it
     /// identifies the rows of a RIC-day when two sources are compared).
     pub crc_sum: u64,
+    /// Updates whose source row has no exchange time (`l2_time` code 0).
+    pub exch_missing: u64,
 }
 
 /// What one RIC contributed on one UTC day.
@@ -172,6 +180,83 @@ struct RicWriter<'a> {
     path: PathBuf,
     packer: BucketWriter,
     stats: WashedRic,
+    /// Exchange times (`l2_time`): same seconds as the book, own SST.
+    times: TimeSst<'a>,
+}
+
+/// The exchange-time keys of one RIC (or one segment), written next to the book.
+struct TimeSst<'a> {
+    prefix: Vec<u8>,
+    sst: Option<SstFileWriter<'a>>,
+    path: PathBuf,
+    packer: TimeBucketWriter,
+}
+
+impl<'a> TimeSst<'a> {
+    fn open(ric: &str, path: PathBuf, opts: &'a Options) -> Result<Self> {
+        let sst = SstFileWriter::create(opts);
+        sst.open(&path)
+            .with_context(|| format!("create {}", path.display()))?;
+        Ok(Self {
+            prefix: l2_time::time_prefix(ric),
+            sst: Some(sst),
+            path,
+            packer: TimeBucketWriter::new(),
+        })
+    }
+    fn push(&mut self, t: i64, code: u64) -> Result<()> {
+        let Self {
+            prefix,
+            sst,
+            packer,
+            ..
+        } = self;
+        packer.push(t, code, &mut |s, v| put_time(sst, prefix, s, v))
+    }
+    /// Finishes the SST file (the caller ingests it); `None` when there was nothing.
+    fn finish(&mut self) -> Result<Option<PathBuf>> {
+        let Self {
+            prefix,
+            sst,
+            packer,
+            path,
+        } = self;
+        packer.finish(&mut |s, v| put_time(sst, prefix, s, v))?;
+        match sst.take() {
+            Some(mut w) => {
+                w.finish()
+                    .with_context(|| format!("finish {}", path.display()))?;
+                Ok(Some(path.clone()))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+fn put_time(
+    sst: &mut Option<SstFileWriter<'_>>,
+    prefix: &[u8],
+    sec: u32,
+    val: &[u8],
+) -> Result<()> {
+    if let Some(sst) = sst {
+        sst.put(l2_time::time_key(prefix, sec), val)?;
+    }
+    Ok(())
+}
+
+/// Exchange-time path next to a book SST path (`x.sst` -> `x.t.sst`).
+fn time_path(book: &Path) -> PathBuf {
+    book.with_extension("t.sst")
+}
+
+/// The code of a source row (its last field is `Exch Time`).
+fn row_code(t: i64, line: &[u8], stats: &mut WashedRic) -> Result<u64> {
+    let c = l2_time::code(t, l2_time::last_field(line))?;
+    if c == 0 {
+        stats.exch_missing += 1;
+    }
+    Ok(c)
 }
 
 fn put_bucket(
@@ -203,11 +288,13 @@ fn finish_ric(db: &DB, mut w: RicWriter<'_>) -> Result<WashedRic> {
         } = &mut w;
         packer.finish(&mut |b, v| put_bucket(sst, prefix, stats, b, v))?;
     }
+    let tpath = w.times.finish()?;
     let RicWriter {
         sst,
         path,
         stats,
         prefix,
+        times,
         ..
     } = w;
     let Some(mut sst) = sst else {
@@ -218,7 +305,12 @@ fn finish_ric(db: &DB, mut w: RicWriter<'_>) -> Result<WashedRic> {
     let mut stats = stats;
     stats.sst_bytes = fs::metadata(&path)?.len();
     clean_ric(db, &prefix)?;
+    clean_ric(db, &times.prefix)?;
     ingest_sst(db, &path)?;
+    if let Some(tp) = tpath {
+        stats.sst_bytes += fs::metadata(&tp)?.len();
+        ingest_sst(db, &tp)?;
+    }
     Ok(stats)
 }
 
@@ -255,8 +347,10 @@ pub trait WashTarget: Sync {
     /// Every row must belong to this UTC day (daily files); `None` for streams.
     fn only_day(&self) -> Option<i64>;
     /// Removes what an interrupted earlier run left for this RIC (before the
-    /// first segment of the RIC is washed).
+    /// first segment of the RIC is washed): book and exchange-time keys.
     fn clean_ric(&self, ric: &str) -> Result<()>;
+    /// Removes only the exchange-time keys of this RIC (times-only pass).
+    fn clean_times(&self, ric: &str) -> Result<()>;
 }
 
 /// What one RIC contributed.
@@ -293,6 +387,21 @@ struct OpenSst<'a> {
     path: PathBuf,
     day: i64,
     packer: BucketWriter,
+    times: TimeSst<'a>,
+}
+
+/// Finishes the book and time SSTs of `o` and ingests both into `db`.
+fn ingest_open(db: &DB, o: &mut OpenSst<'_>, prefix: &[u8], washed: &mut WashedRic) -> Result<()> {
+    o.packer
+        .finish(&mut |b, v| put_bucket(&mut o.sst, prefix, washed, b, v))?;
+    o.sst.take().expect("sst").finish()?;
+    washed.sst_bytes += fs::metadata(&o.path)?.len();
+    ingest_sst(db, &o.path)?;
+    if let Some(tp) = o.times.finish()? {
+        washed.sst_bytes += fs::metadata(&tp)?.len();
+        ingest_sst(db, &tp)?;
+    }
+    Ok(())
 }
 
 /// Stage 2: parses every row of one shard (RIC-aligned, see `l2_batch`) and
@@ -349,6 +458,7 @@ pub fn wash_shard(
             let sst = SstFileWriter::create(&opts);
             sst.open(&path)
                 .with_context(|| format!("create {}", path.display()))?;
+            let times = TimeSst::open(&ric, time_path(&path), &opts)?;
             cur = Some(RicWriter {
                 prefix: update_prefix(&ric),
                 stats: WashedRic {
@@ -359,6 +469,7 @@ pub fn wash_shard(
                 sst: Some(sst),
                 path,
                 packer: BucketWriter::new(),
+                times,
             });
         }
         let w = cur.as_mut().expect("opened");
@@ -380,6 +491,9 @@ pub fn wash_shard(
             w.stats.first_ts = t;
         }
         parse_book(&line, &mut book).with_context(|| format!("RIC {} at {t}", w.ric))?;
+        let c =
+            row_code(t, &line, &mut w.stats).with_context(|| format!("RIC {} at {t}", w.ric))?;
+        w.times.push(t, c)?;
         {
             let RicWriter {
                 prefix,
@@ -467,15 +581,14 @@ pub fn wash_segment(t: &dyn WashTarget, ric: &str, seg: u32, data: &[u8]) -> Res
         }
         if day != cur_day {
             if let Some(mut o) = cur.take() {
-                o.packer
-                    .finish(&mut |b, v| put_bucket(&mut o.sst, &prefix, &mut out.washed, b, v))?;
                 if per_day {
-                    o.sst.take().expect("sst").finish()?;
-                    out.washed.sst_bytes += fs::metadata(&o.path)?.len();
                     let db = t.db(o.day)?;
-                    ingest_sst(&db, &o.path)?;
+                    ingest_open(&db, &mut o, &prefix, &mut out.washed)?;
                 } else {
                     // same SST, fresh packer: the new day starts self-contained
+                    o.packer.finish(&mut |b, v| {
+                        put_bucket(&mut o.sst, &prefix, &mut out.washed, b, v)
+                    })?;
                     o.packer = BucketWriter::new();
                     o.day = day;
                     cur = Some(o);
@@ -492,11 +605,13 @@ pub fn wash_segment(t: &dyn WashTarget, ric: &str, seg: u32, data: &[u8]) -> Res
                 let sst = SstFileWriter::create(&opts);
                 sst.open(&path)
                     .with_context(|| format!("create {}", path.display()))?;
+                let times = TimeSst::open(ric, time_path(&path), &opts)?;
                 cur = Some(OpenSst {
                     sst: Some(sst),
                     path,
                     day,
                     packer: BucketWriter::new(),
+                    times,
                 });
             }
         }
@@ -507,6 +622,9 @@ pub fn wash_segment(t: &dyn WashTarget, ric: &str, seg: u32, data: &[u8]) -> Res
         o.packer.push(tn, &book, &mut |b, v| {
             put_bucket(&mut o.sst, &prefix, &mut out.washed, b, v)
         })?;
+        let c =
+            row_code(tn, line, &mut out.washed).with_context(|| format!("RIC {ric} at {tn}"))?;
+        o.times.push(tn, c)?;
         out.washed.updates += 1;
         out.washed.last_ts = tn;
         if day != stat_day {
@@ -526,12 +644,8 @@ pub fn wash_segment(t: &dyn WashTarget, ric: &str, seg: u32, data: &[u8]) -> Res
         out.washed.crc_sum = out.washed.crc_sum.wrapping_add(st.crc_sum);
     }
     if let Some(mut o) = cur.take() {
-        o.packer
-            .finish(&mut |b, v| put_bucket(&mut o.sst, &prefix, &mut out.washed, b, v))?;
-        o.sst.take().expect("sst").finish()?;
-        out.washed.sst_bytes += fs::metadata(&o.path)?.len();
         let db = t.db(o.day)?;
-        ingest_sst(&db, &o.path)?;
+        ingest_open(&db, &mut o, &prefix, &mut out.washed)?;
     }
     Ok(out)
 }
@@ -559,6 +673,7 @@ pub fn merge_segments(mut parts: Vec<(u32, RicOutcome)>) -> Result<RicOutcome> {
         a.key_bytes += w.key_bytes;
         a.value_bytes += w.value_bytes;
         a.sst_bytes += w.sst_bytes;
+        a.exch_missing += w.exch_missing;
         for (m, n) in o.months {
             *acc.months.entry(m).or_default() += n;
         }
@@ -568,6 +683,184 @@ pub fn merge_segments(mut parts: Vec<(u32, RicOutcome)>) -> Result<RicOutcome> {
         acc.washed.crc_sum = acc.washed.crc_sum.wrapping_add(o.washed.crc_sum);
     }
     Ok(acc)
+}
+
+/// Times-only pass (`l2_stream` with `times_only`) over one segment of rows whose
+/// book is already in the database: every row is checked against the stored
+/// update at the same position (same `Date-Time`, to the nanosecond, same count
+/// over the seconds of the segment), then the exchange-time keys are written
+/// (one SST, like `wash_segment`). The book keys are not touched. A segment starts
+/// at a self-contained book record (the cuts of `l2_stream`), so the stored
+/// updates of the segment decode on their own. `raw`: the rows are converted Raw
+/// LL2 rows whose `Exch Time` was empty when the book was washed, so the row crc
+/// is taken without it (the crc then equals the one in the book's markers).
+pub fn time_segment(
+    t: &dyn WashTarget,
+    ric: &str,
+    seg: u32,
+    data: &[u8],
+    raw: bool,
+) -> Result<RicOutcome> {
+    let opts = sst_options();
+    let mut ts = TsParser::new();
+    let mut out = RicOutcome {
+        washed: WashedRic {
+            ric: ric.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut rows: Vec<(i64, u64)> = Vec::new();
+    let mut day_stat = DayStat::default();
+    let mut stat_day = i64::MIN;
+    for raw_line in data.split(|b| *b == b'\n') {
+        let mut line = raw_line;
+        while let Some(b'\r') = line.last() {
+            line = &line[..line.len() - 1];
+        }
+        if line.is_empty() {
+            continue;
+        }
+        ensure!(
+            line.len() > ric.len() && line.starts_with(ric.as_bytes()) && line[ric.len()] == b',',
+            "RIC {ric}: row {} belongs to another RIC",
+            rows.len() + 1
+        );
+        let c1 =
+            ric.len() + 1 + memchr::memchr(b',', &line[ric.len() + 1..]).context("short row")?;
+        let c2 = c1 + 1 + memchr::memchr(b',', &line[c1 + 1..]).context("short row")?;
+        let ts_b = &line[c1 + 1..c2];
+        let tn = ts.parse(ts_b)?;
+        let day = tn.div_euclid(DAY_NS);
+        if let Some(only) = t.only_day() {
+            ensure!(
+                day == only,
+                "RIC {ric}: Date-Time {} is outside the file's UTC day",
+                String::from_utf8_lossy(ts_b)
+            );
+        }
+        if let Some(&(prev, _)) = rows.last() {
+            ensure!(
+                tn >= prev,
+                "RIC {ric}: Date-Time goes backwards ({})",
+                String::from_utf8_lossy(ts_b)
+            );
+        }
+        let crc = if raw {
+            let cut = memchr::memrchr(b',', line).context("short row")?;
+            crc32fast::hash(&line[..=cut])
+        } else {
+            crc32fast::hash(line)
+        };
+        let c =
+            row_code(tn, line, &mut out.washed).with_context(|| format!("RIC {ric} at {tn}"))?;
+        rows.push((tn, c));
+        if day != stat_day {
+            if day_stat.count > 0 {
+                out.days.entry(stat_day).or_default().merge(&day_stat);
+            }
+            stat_day = day;
+            day_stat = DayStat::default();
+        }
+        day_stat.add_row(tn, crc);
+    }
+    if day_stat.count > 0 {
+        out.days.entry(stat_day).or_default().merge(&day_stat);
+    }
+    let (Some(&(first, _)), Some(&(last, _))) = (rows.first(), rows.last()) else {
+        return Ok(out);
+    };
+    out.washed.updates = rows.len() as u64;
+    out.washed.first_ts = first;
+    out.washed.last_ts = last;
+    for (d, st) in &out.days {
+        *out.months.entry(month_of_day(*d)).or_default() += st.count;
+        out.washed.crc_sum = out.washed.crc_sum.wrapping_add(st.crc_sum);
+    }
+    // A segment is one database and one range of seconds: a per-day target only
+    // takes rows of its own day (`only_day`), a stream target is one database.
+    let day = first.div_euclid(DAY_NS);
+    ensure!(
+        !t.per_day() || last.div_euclid(DAY_NS) == day,
+        "RIC {ric}: a segment of a per-day target spans two days"
+    );
+    let db = t.db(day)?;
+    let prefix = update_prefix(ric);
+    let key = |sec: u32| {
+        let mut k = prefix.clone();
+        k.extend_from_slice(&sec.to_be_bytes());
+        k
+    };
+    let (from, to) = (bucket_of(first), bucket_of(last) + 1);
+    let mut ro = ReadOptions::default();
+    ro.set_iterate_upper_bound(key(to));
+    ro.fill_cache(false);
+    let mut codec = Codec2::new();
+    let mut book: Book = [f64::NAN; BOOK_FIELDS];
+    let mut i = 0usize;
+    for item in db.iterator_opt(
+        IteratorMode::From(&key(from), rocksdb::Direction::Forward),
+        ro,
+    ) {
+        let (k, v) = item?;
+        ensure!(k.len() == prefix.len() + 4, "bad key length for {ric}");
+        let bucket = u32::from_be_bytes(k[prefix.len()..].try_into().expect("4"));
+        decode_bucket(&mut codec, bucket, &v, &mut book, &mut |tt, _| {
+            let Some(&(want, _)) = rows.get(i) else {
+                bail!("RIC {ric}: the database has more updates than the source rows (at {tt})");
+            };
+            ensure!(
+                tt == want,
+                "RIC {ric}: stored update {i} of the segment has Date-Time {tt}, the source row has {want}"
+            );
+            i += 1;
+            Ok(())
+        })
+        .with_context(|| format!("RIC {ric} second {bucket}"))?;
+    }
+    let comp = tasdb::component(ric);
+    let path = t.tmp_dir(day).join(if t.per_day() {
+        format!("{comp}.{seg}.{day}.t.sst")
+    } else {
+        format!("{comp}.{seg}.t.sst")
+    });
+    let mut w = TimeSst::open(ric, path, &opts)?;
+    for &(tn, c) in &rows {
+        w.push(tn, c)?;
+    }
+    ensure!(
+        i == rows.len(),
+        "RIC {ric}: {} source rows have no stored update",
+        rows.len() - i
+    );
+    if let Some(p) = w.finish()? {
+        out.washed.sst_bytes += fs::metadata(&p)?.len();
+        ingest_sst(&db, &p)?;
+    }
+    Ok(out)
+}
+
+/// Completion marker of the exchange times of a unit (`N<unit>`, synced): the
+/// per-RIC counts and row crcs, which equal those of the book's marker.
+pub fn write_time_marker(db: &DB, unit: &str, day: Option<&str>, rics: &[WashedRic]) -> Result<()> {
+    let v = json!({
+        "format": l2_time::TIME_FORMAT, "unit": unit, "day": day,
+        "updates": rics.iter().map(|r| r.updates).sum::<u64>(),
+        "exch_missing": rics.iter().map(|r| r.exch_missing).sum::<u64>(),
+        "rics": rics.iter().map(|r| json!([r.ric, r.updates, r.first_ts, r.last_ts, r.crc_sum, r.exch_missing])).collect::<Vec<_>>(),
+    });
+    db.flush()?;
+    let mut wo = WriteOptions::default();
+    wo.set_sync(true);
+    db.put_opt(l2_time::time_marker_key(unit), serde_json::to_vec(&v)?, &wo)?;
+    Ok(())
+}
+
+pub fn read_time_marker(db: &DB, unit: &str) -> Result<Option<Value>> {
+    match db.get(l2_time::time_marker_key(unit))? {
+        Some(b) => Ok(Some(serde_json::from_slice(&b)?)),
+        None => Ok(None),
+    }
 }
 
 /// Completion marker of one product-day (synced).

@@ -266,6 +266,7 @@ fn finalize(ctx: &Ctx, st: &mut State, fi: usize) -> Result<()> {
     f.rics.sort_by(|a, b| a.ric.cmp(&b.ric));
     let db = day_db(ctx, &f.day)?;
     l2_db::write_marker(&db, &f.product, &f.day, &f.rics)?;
+    l2_db::write_time_marker(&db, &f.product, Some(&f.day), &f.rics)?;
     let _ = fs::remove_dir(&f.dir); // empty by now; a leftover would show up as an error elsewhere
     let _ = fs::remove_dir(f.dir.parent().unwrap_or(&f.dir)); // product dir, only if empty
     let sum = |g: fn(&WashedRic) -> u64| f.rics.iter().map(g).sum::<u64>();
