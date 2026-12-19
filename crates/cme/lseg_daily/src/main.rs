@@ -1265,6 +1265,16 @@ fn reason(
 
 fn run_kline(ctx: &mut Ctx, st: &mut State) -> Result<KlineReport> {
     let cfg = ctx.cfg;
+    // A product whose rows belong to no CF (e.g. FEI/FLG/H/JGB on the weekend of
+    // 2026-11-28: 5..192 rows, no RIC) has no K-line group, so no group run would
+    // ever mark it: nothing to recompute, it is done (before: open forever).
+    for b in &mut st.batches {
+        for pr in b.products.values_mut() {
+            if pr.stage == Stage::Done && !pr.kline_done && pr.cfs.is_empty() {
+                pr.kline_done = true;
+            }
+        }
+    }
     let mut groups: BTreeMap<(i32, String), GroupNews> = BTreeMap::new();
     for (bi, b) in st.batches.iter().enumerate() {
         for (product, pr) in &b.products {
