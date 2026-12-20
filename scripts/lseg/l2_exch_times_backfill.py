@@ -30,7 +30,10 @@ ap.add_argument("--rt", default=RT)
 ap.add_argument("--only", help="comma list of unit ids (default: all)")
 ap.add_argument("--workers", type=int, default=8)
 ap.add_argument("--producers", type=int, default=4)
-ap.add_argument("--plan", action="store_true", help="print the units and exit")
+ap.add_argument("--plan", action="store_true", help="print the units (and batches) and exit")
+ap.add_argument("--batch-units", type=int, default=4,
+                help="stream units run together in one backfill call (one decompressing producer each)")
+ap.add_argument("--batch-gb", type=float, default=2000, help="source bytes of one batch at most (staging)")
 a = ap.parse_args()
 STAGE = os.path.join(a.rt, "staging")
 for d in ("done", "logs", "staging"):
@@ -87,13 +90,17 @@ def month_days(ym):
     return out
 
 
+SIZE = {}
+
+
 def stream_units():
     """(id, kind, remote) of every stream database in the source registry, newest first."""
     con = sqlite3.connect("file:%s?mode=ro&immutable=1" % SOURCES, uri=True)
-    rows = con.execute("select unit, kind, remote_source, database from washed_units where kind != 'daily'").fetchall()
+    rows = con.execute("select unit, kind, remote_source, database, input_gz_bytes from washed_units where kind != 'daily'").fetchall()
     units = []
-    for unit, kind, remote, dbpath in rows:
+    for unit, kind, remote, dbpath, gz in rows:
         uid = os.path.basename(dbpath)
+        SIZE[uid] = gz or 0
         year = int(re.search(r"(20\d\d)", uid).group(1))
         units.append((year, uid, kind, remote))
     # newest year first; inside a year: main package, supplements, Raw
@@ -219,6 +226,61 @@ def run(unit, prep):
     return res
 
 
+def run_batch(batch, preps):
+    """Stream units of one kind together: one backfill call, one producer per unit (the units'
+    sources decompress in parallel; the fixed pool of --workers threads is shared). Per-unit
+    results come from the unit lines of the backfill log."""
+    ids = [u[0] for u in batch]
+    lg = os.path.join(a.rt, "logs", "batch_" + "+".join(ids))[:240]
+    cmd = ["nice", "-n", "10", a.bin, "backfill", "--exch-times", "--db-root", a.db_root, "--no-daily",
+           "--workers", str(a.workers), "--producers", str(min(len(batch), a.workers)),
+           "--progress", lg + ".progress.json", "--gaps", lg + ".gaps.json"]
+    for u, prep in zip(batch, preps):
+        cmd += ["--stream", "%s=%s" % (u[0], ",".join(prep["parts"]))]
+    if batch[0][1] == "raw_segments":
+        # times-only: every unit takes the RICs with a book in its own database; the file only
+        # switches on Raw mode
+        cmd += ["--raw-ll2-rics", preps[0]["wanted"], "--raw-ll2-segments"]
+    t0 = time.time()
+    with open(lg + ".log", "w") as out, open(lg + ".err", "w") as err:
+        rc = subprocess.run(cmd, stdout=out, stderr=err).returncode
+    lines = {}
+    for line in open(lg + ".log"):
+        try:
+            v = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(v, dict) and v.get("unit") in ids:
+            lines[v["unit"]] = v
+    out = {}
+    for uid in ids:
+        v = lines.get(uid)
+        ok = v is not None and v.get("status") in ("times_added", "kept_existing")
+        out[uid] = {"status": "ok" if ok else "failed", "exit": rc, "seconds": round(time.time() - t0),
+                    "batch": ids, "unit_result": v}
+    return out
+
+
+def batches_of(units):
+    """Daily units alone; stream units in batches of the same kind (Raw or Normalized), keeping the
+    newest-first order inside each kind, at most --batch-units and --batch-gb of sources per batch;
+    the batches run newest first (by their newest unit)."""
+    order = {u[0]: i for i, u in enumerate(units)}
+    out = [[u] for u in units if u[1] == "daily"]
+    for kind in ("norm", "raw"):
+        cur = []
+        for u in [u for u in units if u[1] != "daily" and ("raw" if u[1] == "raw_segments" else "norm") == kind]:
+            size = SIZE.get(u[0], 0)
+            if cur and (len(cur) >= a.batch_units or sum(SIZE.get(x[0], 0) for x in cur) + size > a.batch_gb * 1e9):
+                out.append(cur)
+                cur = []
+            cur.append(u)
+        if cur:
+            out.append(cur)
+    out.sort(key=lambda b: min(order[u[0]] for u in b))
+    return out
+
+
 # ------------------------------------------------------------------ main loop
 units = [("daily:%s" % m, "daily", None) for m in ("2026-11", "2026-10", "2026-09", "2026-08", "2026-07", "2026-06")]
 units += stream_units()
@@ -226,48 +288,64 @@ if a.only:
     want = set(a.only.split(","))
     units = [u for u in units if u[0] in want]
 units = [u for u in units if not os.path.exists(os.path.join(a.rt, "done", u[0].replace(":", "_") + ".json"))]
+batches = batches_of(units)
 if a.plan:
-    for u in units:
-        print(u[0], u[1])
+    for b in batches:
+        print(" ".join(u[0] for u in b), "%.0f GB" % (sum(SIZE.get(u[0], 0) for u in b) / 1e9))
     sys.exit(0)
 
-log("start: %d units, bin %s" % (len(units), a.bin))
+log("start: %d units in %d batches, bin %s" % (len(units), len(batches), a.bin))
 nxt = {}
 
 
 def prefetch(i):
-    try:
-        nxt[i] = ("ok", prepare(units[i]))
-    except Exception as e:
-        nxt[i] = ("error", repr(e))
+    res = []
+    for u in batches[i]:
+        try:
+            res.append(("ok", prepare(u)))
+        except Exception as e:
+            res.append(("error", repr(e)))
+    nxt[i] = res
 
 
-th = threading.Thread(target=prefetch, args=(0,)) if units else None
-if th:
-    th.start()
-for i, unit in enumerate(units):
-    uid = unit[0]
-    th.join()
-    st, prep = nxt.pop(i)
-    th = None
-    if i + 1 < len(units):
-        th = threading.Thread(target=prefetch, args=(i + 1,))
-        th.start()
-    if st != "ok":
-        res = {"status": "source_error", "error": prep}
-    else:
-        log("%s: running (%s)" % (uid, json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in prep.items()})))
-        res = run(unit, prep)
-        shutil.rmtree(prep["dir"], ignore_errors=True)
+def record(uid, res):
     res["unit"] = uid
     res["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     log("%s: %s" % (uid, json.dumps({k: v for k, v in res.items() if k != "without_times"})))
+    name = uid.replace(":", "_") + ".json"
     if res["status"] in ("ok", "nothing_to_do"):
-        with open(os.path.join(a.rt, "done", uid.replace(":", "_") + ".json"), "w") as f:
+        with open(os.path.join(a.rt, "done", name), "w") as f:
             json.dump(res, f, indent=1)
     else:
         with open(os.path.join(a.rt, "logs", uid.replace(":", "_") + ".result.json"), "w") as f:
             json.dump(res, f, indent=1)
+
+
+th = threading.Thread(target=prefetch, args=(0,)) if batches else None
+if th:
+    th.start()
+for i, batch in enumerate(batches):
+    th.join()
+    got = nxt.pop(i)
+    th = None
+    if i + 1 < len(batches):
+        th = threading.Thread(target=prefetch, args=(i + 1,))
+        th.start()
+    ready = [(u, prep) for u, (st, prep) in zip(batch, got) if st == "ok"]
+    for u, (st, prep) in zip(batch, got):
+        if st != "ok":
+            record(u[0], {"status": "source_error", "error": prep})
+    if not ready:
+        continue
+    log("batch %d/%d: running %s" % (i + 1, len(batches), " ".join(u[0] for u, _ in ready)))
+    if ready[0][0][1] == "daily":
+        u, prep = ready[0]
+        record(u[0], run(u, prep))
+    else:
+        for uid, res in run_batch([u for u, _ in ready], [p for _, p in ready]).items():
+            record(uid, res)
+    for _, prep in ready:
+        shutil.rmtree(prep["dir"], ignore_errors=True)
 if th:
     th.join()
 log("end")
