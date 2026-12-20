@@ -944,11 +944,12 @@ fn main() -> Result<()> {
             raw_ll2_segments,
             exch_times,
         } => {
-            ensure!(
-                (2..=limits::L2_SLICE_WORKERS).contains(&workers),
-                "--workers must be 2..={}",
+            let max = if exch_times {
+                limits::L2_EXCH_TIMES_WORKERS
+            } else {
                 limits::L2_SLICE_WORKERS
-            );
+            };
+            ensure!((2..=max).contains(&workers), "--workers must be 2..={max}");
             l2_db::set_sst_zstd_level(sst_zstd_level);
             let mut units: Vec<Unit> = Vec::new();
             if stream.is_empty() {

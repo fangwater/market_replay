@@ -17,7 +17,7 @@
 //!   from the times-only pass (`time_segment`, `backfill --exch-times`).
 //! * Every RIC is written as one SST file and ingested (no write amplification,
 //!   no compaction); a partial RIC of a failed run is deleted before re-ingest.
-use crate::l2_layout::{bucket_of, decode_bucket, BucketWriter, Codec2};
+use crate::l2_layout::{bucket_of, decode_bucket, decode_bucket_times, BucketWriter, Codec2};
 use crate::l2_slice::{
     parse_book, Book, BookParser, Params, RicRun, RicStats, Sink, TsParser, BOOK_FIELDS, DAY_NS,
 };
@@ -513,6 +513,29 @@ pub fn wash_shard(
     Ok(out)
 }
 
+/// The lines of a segment (memchr; `split` with a byte closure was a visible
+/// share of the times-only pass). Same items as `data.split(|b| *b == b'\n')`.
+fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0usize;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        match memchr::memchr(b'\n', &data[start..]) {
+            Some(i) => {
+                let line = &data[start..start + i];
+                start += i + 1;
+                Some(line)
+            }
+            None => {
+                done = true;
+                Some(&data[start..])
+            }
+        }
+    })
+}
+
 /// Stage 2 for one *segment* of a RIC block, given as whole text lines (the
 /// in-memory pipeline, `l2_stream`): same parse, same delta/bucket encoding and
 /// the same SST ingestion as `wash_shard`. A segment starts where the sequential
@@ -543,7 +566,7 @@ pub fn wash_segment(t: &dyn WashTarget, ric: &str, seg: u32, data: &[u8]) -> Res
     let mut line_no = 0u64;
     let mut day_stat = DayStat::default();
     let mut stat_day = i64::MIN;
-    for raw in data.split(|b| *b == b'\n') {
+    for raw in lines(data) {
         let mut line = raw;
         while let Some(b'\r') = line.last() {
             line = &line[..line.len() - 1];
@@ -713,7 +736,7 @@ pub fn time_segment(
     let mut rows: Vec<(i64, u64)> = Vec::new();
     let mut day_stat = DayStat::default();
     let mut stat_day = i64::MIN;
-    for raw_line in data.split(|b| *b == b'\n') {
+    for raw_line in lines(data) {
         let mut line = raw_line;
         while let Some(b'\r') = line.last() {
             line = &line[..line.len() - 1];
@@ -795,8 +818,6 @@ pub fn time_segment(
     let mut ro = ReadOptions::default();
     ro.set_iterate_upper_bound(key(to));
     ro.fill_cache(false);
-    let mut codec = Codec2::new();
-    let mut book: Book = [f64::NAN; BOOK_FIELDS];
     let mut i = 0usize;
     for item in db.iterator_opt(
         IteratorMode::From(&key(from), rocksdb::Direction::Forward),
@@ -805,7 +826,8 @@ pub fn time_segment(
         let (k, v) = item?;
         ensure!(k.len() == prefix.len() + 4, "bad key length for {ric}");
         let bucket = u32::from_be_bytes(k[prefix.len()..].try_into().expect("4"));
-        decode_bucket(&mut codec, bucket, &v, &mut book, &mut |tt, _| {
+        // only the times are checked: walk the records without decoding the books
+        decode_bucket_times(bucket, &v, &mut |tt| {
             let Some(&(want, _)) = rows.get(i) else {
                 bail!("RIC {ric}: the database has more updates than the source rows (at {tt})");
             };
@@ -977,4 +999,26 @@ pub fn count_updates(db: &DB, ric: &str, from_sec: u32, to_sec: u32) -> Result<u
         n += crate::l2_layout::get_varint(&v, &mut pos)?;
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod lines_tests {
+    use super::lines;
+
+    #[test]
+    fn lines_equal_split_on_newline() {
+        for data in [
+            &b""[..],
+            b"\n",
+            b"a",
+            b"a\n",
+            b"a\nb",
+            b"a\n\nb\n",
+            b"\n\nx\r\n",
+        ] {
+            let a: Vec<&[u8]> = lines(data).collect();
+            let b: Vec<&[u8]> = data.split(|c| *c == b'\n').collect();
+            assert_eq!(a, b, "{data:?}");
+        }
+    }
 }

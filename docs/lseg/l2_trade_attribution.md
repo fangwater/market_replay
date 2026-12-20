@@ -47,6 +47,7 @@ Normalized 里我们没存的只有 `Exch Time`（毫秒）和 `GMT Offset`；`D
 - 以后每次洗库自动写（`wash_segment` / `wash_shard`）；Raw 转换器把 `TIMACT_MS` 写进 `Exch Time`，并接受日包的 16 列消息头。
 - 2026-12-19 之前洗的库用 `lseg_l2_slice backfill --exch-times` 补：重读源文件，**逐条核对**每条源行的 `Date-Time` 与库里同位置的更新纳秒相等、每个 RIC 的条数和行 crc 与原完成标记相等，然后只写 `T` 键和 `N` / `Q|` 标记，不动盘口键；对不上的单元失败、不写标记，没有盘口的单元报 `no_book`。
 - 实测（库副本）：ES 2026-11-10，5 个 RIC、1,779 万条更新，8 秒，时间键 5.8 MB；ESZ26 16,256,165 条的交易所时间与源文件逐条相同。
+- 速度（2026-12-20）：只补时间是 CPU 密集（解压、逐行解析、与库里逐条核对），约每核每秒 10 MB 压缩源；年度包是一条流、只有一个解压线程。核对改为只走记录长度、不解码盘口（`l2_layout::decode_bucket_times`），切行改用 memchr，NQ 2026-11-10（3,452 万条）从 50 s / 65.9 CPU 秒降到 30 s / 44.7 CPU 秒，写出的时间逐条相同。回补驱动 `scripts/lseg/l2_exch_times_backfill.py` 每次把同类的最多 4 个库放进一次 backfill 并行读；用户 2026-12-20 批准这次补时间用 16 个线程（`limits::L2_EXCH_TIMES_WORKERS`，其它用法仍是 8）。
 
 ## 2. TAS 成交行自带的买卖价
 

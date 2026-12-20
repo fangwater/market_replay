@@ -20,6 +20,14 @@ pub const IO_THREADS: usize = 8;
 /// use more. Never scale this with the machine.
 pub const L2_SLICE_WORKERS: usize = 8;
 
+/// Workers of `lseg_l2_slice backfill --exch-times` (the ONE-OFF pass that adds the
+/// exchange times to the L2 databases washed before 2026-12-19) only. The user
+/// approved 16 for that pass on 2026-12-20: it is CPU-bound (gunzip, row parsing,
+/// the check against the stored updates) at about 10 MB/s of gz per core, so ~9 TB
+/// of sources would take three days with 8. Every other use keeps
+/// `L2_SLICE_WORKERS`; never scale this with the machine.
+pub const L2_EXCH_TIMES_WORKERS: usize = 16;
+
 /// Workers of `lseg_tas_parquet` (one product column family each) for ONE-OFF HISTORICAL BACKFILLS only.
 ///
 /// Exception to `AGGREGATION_WORKERS` approved by the user for that tool alone (2026-11-24, the 2020-2025

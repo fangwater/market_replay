@@ -190,6 +190,63 @@ impl Codec2 {
     }
 }
 
+/// Skips one record (see `Codec2::decode`) without decoding the book: a record
+/// delimits itself (flags, changed / present / raw masks, then one value per
+/// changed slot that is present), so no state is needed.
+pub fn skip_record(b: &[u8], pos: &mut usize) -> Result<()> {
+    let flags = *b.get(*pos).context("truncated record")?;
+    *pos += 1;
+    ensure!(flags <= FLAG_UNCHANGED, "bad record flags {flags}");
+    if flags == FLAG_UNCHANGED {
+        return Ok(());
+    }
+    let changed = get_varint(b, pos)?;
+    let present_after = get_varint(b, pos)?;
+    let raw = if flags & 2 != 0 {
+        get_varint(b, pos)?
+    } else {
+        0
+    };
+    let mut slots = changed & present_after;
+    while slots != 0 {
+        let k = slots.trailing_zeros() as usize;
+        slots &= slots - 1;
+        if is_price(k) && raw >> k & 1 == 1 {
+            ensure!(*pos + 8 <= b.len(), "truncated raw price");
+            *pos += 8;
+        } else {
+            get_varint(b, pos)?;
+        }
+    }
+    Ok(())
+}
+
+/// The times of the updates of one bucket value (`decode_bucket` without the
+/// book: the times-only pass checks only the order and the times of the updates).
+pub fn decode_bucket_times(
+    bucket: u32,
+    v: &[u8],
+    f: &mut dyn FnMut(i64) -> Result<()>,
+) -> Result<()> {
+    let mut pos = 0usize;
+    let n = get_varint(v, &mut pos)?;
+    let mut t = 0i64;
+    for i in 0..n {
+        let dt = get_varint(v, &mut pos)? as i64;
+        t = if i == 0 {
+            bucket as i64 * BUCKET_NS + dt
+        } else {
+            t + dt
+        };
+        skip_record(v, &mut pos)?;
+        f(t)?;
+    }
+    if pos != v.len() {
+        bail!("trailing bytes in bucket {bucket}");
+    }
+    Ok(())
+}
+
 pub fn bucket_of(t: i64) -> u32 {
     (t.div_euclid(BUCKET_NS)) as u32
 }
@@ -435,6 +492,19 @@ mod tests {
         assert_eq!(got.len(), expect.len());
         assert!(got.iter().zip(&expect).all(|((t1, b1), (t2, b2))| t1 == t2
             && b1.iter().zip(b2).all(|(x, y)| x.to_bits() == y.to_bits())));
+        // the times-only walk gives the same times without decoding the books
+        let mut times = Vec::new();
+        for (b, v) in &values {
+            decode_bucket_times(*b, v, &mut |t| {
+                times.push(t);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(times, expect.iter().map(|e| e.0).collect::<Vec<_>>());
+        // and refuses a cut record like the full decoder
+        let (b, v) = &values[3];
+        assert!(decode_bucket_times(*b, &v[..v.len() - 1], &mut |_| Ok(())).is_err());
         // a range that starts at a checkpoint decodes without the history before it
         let ckpt = values
             .iter()
