@@ -1,8 +1,0 @@
-output_root = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/lseg_tas_baseline"
-source_root = "http://10.61.20.12/public/users/u158/public/lseg_data/stock_daily/normalised/"
-scratch_root = "/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy/scratch"
-start_date = 2026-11-16
-status_port = 18314
-refresh_sessions = 3
-poll_seconds = 900
-raw_config = "/home/fanghaizhou/market_replay/config/usstock_raw_daily.toml"
