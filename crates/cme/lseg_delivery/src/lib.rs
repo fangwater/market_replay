@@ -18,3 +18,4 @@ pub mod native_kline;
 pub mod open_interest;
 pub mod publish;
 pub mod tasdb;
+pub mod trade_split;

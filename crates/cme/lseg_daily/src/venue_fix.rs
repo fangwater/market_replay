@@ -707,6 +707,7 @@ pub const DELIVERY_WRITERS: &[&str] = &[
     "lseg_catalog",
     "lseg_l2_slice",
     "ib_kline_export",
+    "trade_special_split",
 ];
 
 /// Live processes (pid, command line) whose executable name contains one of `names`,

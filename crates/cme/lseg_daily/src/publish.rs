@@ -42,7 +42,6 @@ pub struct Export {
     /// (CF, parts) in report order.
     pub reports: Vec<(String, Vec<Part>)>,
     pub trade_rows: u64,
-    #[allow(dead_code)]
     pub special_rows: u64,
     pub quote_rows: u64,
     pub files: u64,

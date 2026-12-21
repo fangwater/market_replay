@@ -252,6 +252,8 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
     - **例外（用户 2026-11-17 批准，仅限一次性回补）：** `lseg_l2_slice`（固定频率 L2 下采样，见 `docs/lseg/l2_slice.md`）的 `--workers` 可到 8（`limits::L2_SLICE_WORKERS`，默认仍是 2）。理由：每个 worker 内存只有约 70 MiB，纯 CPU 型，各源文件独立。每日任务和其他工具不得借用这个上限；
     - **例外（用户 2026-11-24 批准，仅限一次性历史回补）：** `lseg_tas_parquet`（TAS 逐笔 trade / quote 导出）的 `--workers` 可到 8（`limits::TAS_EXPORT_WORKERS`，默认仍是 2）。每日任务 `lseg-daily` 不得借用这个上限；
     - **例外（用户 2026-11-25 批准，仅限一次性回补）：** `tas_open_interest sync --backfill`（OI 入库）的 `--workers` 可到 8（`limits::OI_BACKFILL_WORKERS`，默认仍是 2）。`lseg-daily` 不得借用这个上限；
+    - **例外（用户 2026-12-21 批准，仅限一次性历史回补）：** 给 `trade.parquet` 补 `qualifiers` 列的回补，并发可到 8（该计划目前暂缓）。每日任务不得借用这个上限；
+    - **例外（用户 2026-12-21 批准，仅限一次性改写）：** `trade_special_split --in-place`（把已交付历史里的特殊成交从 `trade.parquet` 挪到 `special.parquet`）的 `--workers` 可到 8（`limits::TRADE_SPLIT_WORKERS`，默认 2）。每日任务不得借用这个上限；
     - RocksDB 一律用 `tasdb::open_read_only` 打开：后台线程 1 个，打开文件线程 1 个，block cache 共享且有上限。
   - 不得按机器的 CPU 或内存自动扩张，也不得出现没有预算的多进程乘多线程。Python 里 DuckDB、Arrow、BLAS 的线程数显式设为 1。
   - 读取、解析、聚合、写入都必须流式、有界。不得把整段状态或控制消息先收集进 Vec、list 或 JSON 数组再处理。
@@ -263,6 +265,14 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
     1. 写临时文件并 fsync；
     2. 核对 footer，包括每个 row group 的 RIC 和 UTC 时间范围；
     3. 用硬链接发布，不覆盖已有文件。NFS 不支持 `RENAME_NOREPLACE`，不得改成普通 rename。
+       **例外（用户 2026-12-21 批准，一次性）：** `trade_special_split --in-place` 原地改写已交付的历史 `trade.parquet` 和 `special.parquet`，把特殊成交挪到 `special.parquet`。
+       - 行的值不改。
+       - 原文件先拷贝到交付盘以外的备份目录并逐字节核对（`safe_replace`），再改名覆盖。
+       - 某个 RIC-日没有普通成交时，删除它的 `trade.parquet`（同样先备份）。
+       - 只在 `lseg-daily` 不运行时进行。
+       - 规则和核对见 [docs/lseg/trade_normal_special.md](docs/lseg/trade_normal_special.md) 第 7 节。
+
+       **例外（用户 2026-12-21 批准，一次性，目前暂缓）：** 已交付的历史 `trade.parquet` 可以重写一次，用来加 `qualifiers` 列（原样保存源 `Qualifiers`），并改正文件尾里写错的 `quote_semantics`。原有各列的值必须逐列比对、完全一致；原始 `Qualifiers` 和成交行对不上的文件不发布。报价行不加。见 [docs/lseg/trade_types.md](docs/lseg/trade_types.md)。
   - 抽样读回首、中、末三个文件。
   - **只记录问题**（写到 `lseg/meta/problems`），不写成功回执和进度报告。
   - 目录索引是 `lseg/meta/catalog.sqlite`。对外说明只有 `lseg/README.md` 一份，要保持简短。
@@ -270,6 +280,10 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
   - TAS（`normalised`）、Normalized LL2、Raw LL2 和采购目录里的 `raw` 是不同的源，不能混称。生产 RocksDB 只读。
   - `kline.parquet` 只有这 10 列：`ric, ts_utc_ns, open, high, low, close, volume, trade_count, is_ffill, status`。`status` 的取值是 TRADING / SCHEDULED_CLOSED / HALTED / PARTIAL / UNKNOWN。
   - 改撤按 `correction_policy_version=1` 处理，冲销在原生引擎内完成（见证库 `artifacts/tas_trade_witnesses_20261110`，见 `docs/lseg/tas_trade_revisions.md`）。原 237 个 RIC 没有见证库时拒绝重算；比对窗口外的原 Python 文件不改。
+  - 成交分类（2026-12-21 用户定）：只分普通成交和特殊成交两类，不再使用“隐含成交”的概念。规则（S1–S4）、各产物的用法和依据见 [docs/lseg/trade_normal_special.md](docs/lseg/trade_normal_special.md)。
+    - **交付文件已按类别分开：** `trade.parquet` 只有普通成交，特殊成交在 `special.parquet`。每日导出用 `lseg_tas_parquet --split-special`，历史由 `trade_special_split` 一次性改写。
+    - **暂不改的：** K 线（读 RocksDB）和 CME 1 分钟底表的历史日期。
+    - 调研记录见 `docs/lseg/trade_types.md`。
 - **L2 洗库与 RocksDB 位置：** 2020 年起全部 L2 都已洗进 RocksDB，在 HDD 的 `/mnt/hdd-raid5-72t/fanghaizhou/lseg_data/l2_db/`（2026-11-24 从 NVMe 搬来，3.22 TB，600,455 个文件）：2026-06-01 起每个 UTC 日一个库，其余按包一个库 `_stream/{p2020..p2024,p2025,s2025,p2026h1,sg*,sf*,sc2025,raw*}`。已洗过哪些源文件记在 `lseg/meta/l2_sources.sqlite`，对应的原始包已从本地删除（Report 保留）。用 `lseg_l2_slice extract-rics`/`extract` 按需要的频率提取切片。用法、校验和延伸方法见 [docs/lseg/l2_slice.md](docs/lseg/l2_slice.md)。2026-12-19 起库里每条更新另存毫秒交易所时间（`T` 键，洗库自动写；旧库用 `backfill --exch-times` 补，逐条核对后只加时间、不动盘口），用于盘口变化与成交的归因，见 [docs/lseg/l2_trade_attribution.md](docs/lseg/l2_trade_attribution.md)。
 - **L2 补充包与缺口（2026-11-18）：** 2024 主包和 5 个补充包（`comex_globex` 2024、`comex` 2025、`futures_11` 2024/2025/2026）已洗库并交付到 `lseg/`，只交付各时段的新 RIC（`deliver --only-rics`，补充包逐库交付，不覆盖已有文件）；2010–2023 只清点未洗。TAS 有而 L2 补不起来的 RIC-年记在 `lseg/meta/l2_gaps.sqlite`（独立文件，不进 `catalog.sqlite`），重建见 `docs/lseg/l2_slice.md`「L2 补不起来的 RIC」。
 - **Raw LL2 补缺（2026-11-19/21）：** Normalized LL2 里完全没有的 RIC（采购目录有 L2 层但包里没有，Raw 有数据）从 Raw LL2（`rawLL2`，Legacy Level 2 增量槽）还原整本书后同样洗进 RocksDB（`_stream/raw2024`、`raw2025a..d`、`raw2026`，约 355 GB，保留），再交付到 `lseg/`：2024 年 411 个 RIC、2025 年 1816 个、2026 年 1–5 月 416 个，共 303,807 个文件。Raw 和 Normalized 是不同的源：交付时 RIC-年目录里有标记文件 `l2_source`（`raw`，或 `mixed` 加 `raw_day YYYYMMDD` 行），`catalog.sqlite` 的 `l2_directories.source`（`normalized`/`raw`/`mixed`）和表 `l2_raw_days` 记录来源，`l2_gaps.sqlite` 的 `l2_raw_versions` 列出 Raw 来源。一个 RIC-年默认只用一个来源；2026 年 4 个 RIC（HGN29、STXEU27、STXEZ27、UROZ28）已有 6 月后的 Normalized 日文件，用 `--allow-mixed` 由 Raw 补 1–5 月缺的天。Raw 包是许多独立 gzip 成员拼成且按 RIC 排序，`scripts/lseg/rawll2_segments.py` 只取含目标 RIC 的成员（2024 年 8.9 GB / 1.7 TB），洗库用 `backfill --raw-ll2-rics … --raw-ll2-segments`。用法、口径和核对见 [docs/lseg/l2_raw.md](docs/lseg/l2_raw.md)。

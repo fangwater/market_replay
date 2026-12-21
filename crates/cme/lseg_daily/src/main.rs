@@ -711,6 +711,7 @@ fn new_batch(run_id: &str, planned: BTreeMap<String, Vec<PlannedFile>>) -> Resul
                 rics: 0,
                 source_rows: 0,
                 trade_rows: 0,
+                special_rows: 0,
                 quote_rows: 0,
                 files_new: 0,
                 files_existing: 0,
@@ -1009,6 +1010,7 @@ fn stage_audit(
         .map(|(cf, v)| (cf.clone(), v["kinds"]["13"].as_u64().unwrap_or(0)))
         .collect();
     pr.trade_rows = k("1");
+    pr.special_rows = k("2");
     pr.quote_rows = k("3");
     pr.rics = rics.len();
     pr.audit = Some(out);
@@ -1062,6 +1064,7 @@ fn stage_export(
             dir.join("exchange_map.json").display().to_string(),
             "--readback".into(),
             "sampled".into(),
+            "--split-special".into(),
             "--workers".into(),
             ctx.cfg.workers.export.to_string(),
         ];
@@ -1083,8 +1086,16 @@ fn stage_publish(
     let t = Instant::now();
     let out = export_dir(ctx.cfg, batch, product, pr);
     let export = publish::check_export(&out)?;
+    // Special trades move from trade.parquet to special.parquet
+    // (docs/lseg/trade_normal_special.md): trade + special is conserved. The DB
+    // special count comes from the audit file, so a batch audited by an older
+    // binary (no `special_rows` in its state) is checked the same way.
+    let audit = read_json(pr.audit.as_ref().context("audit path")?)?;
+    let db_special = audit["all"]["kinds"]["2"].as_u64().unwrap_or(0);
     ensure!(
-        (export.trade_rows, export.quote_rows) == (pr.trade_rows, pr.quote_rows),
+        export.trade_rows + export.special_rows == pr.trade_rows + db_special
+            && export.special_rows >= db_special
+            && export.quote_rows == pr.quote_rows,
         "export rows differ from the DB audit"
     );
     let venues: BTreeMap<String, String> =

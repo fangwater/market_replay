@@ -10,6 +10,7 @@ use cme_tas_replay::{
     KIND_CME_TRADE, MISSING_PRICE as PRICE_MISSING,
 };
 use lseg_delivery::tasdb::{self, component, Tuning};
+use lseg_delivery::trade_split;
 use parquet::{
     arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter},
     basic::{Compression, ZstdLevel},
@@ -123,6 +124,12 @@ struct Args {
     sample_rows_per_kind: Option<u64>,
     #[arg(long)]
     verify: bool,
+    /// Move special trades (`docs/lseg/trade_normal_special.md`, rules S2-S4 of
+    /// `lseg_delivery::trade_split`) from trade.parquet into special.parquet.
+    /// RIC-day layout only; needs --exchange-map and both trade and special kinds.
+    /// Moved rows of one CF period are held until the special pass (daily use).
+    #[arg(long)]
+    split_special: bool,
 }
 
 impl Args {
@@ -247,6 +254,10 @@ fn encode(r: &Row, kind: u8) -> Result<Vec<u8>> {
     })
 }
 fn schema(kind: u8) -> Arc<Schema> {
+    schema_for(kind, false)
+}
+/// With `split`, trade-like files carry the corrected `quote_semantics`.
+fn schema_for(kind: u8, split: bool) -> Arc<Schema> {
     let mut fields = vec![
         Field::new("ric", DataType::Utf8, false),
         Field::new("ts_utc_ns", DataType::UInt64, false),
@@ -274,7 +285,11 @@ fn schema(kind: u8) -> Arc<Schema> {
         ("missing_exch_hms_ns".into(), u64::MAX.to_string()),
         (
             "quote_semantics".into(),
-            "existing sparse per-RIC 1s BBO; no additional sampling or filling".into(),
+            if split && is_trade_like(kind) {
+                trade_split::QUOTE_SEMANTICS.into()
+            } else {
+                "existing sparse per-RIC 1s BBO; no additional sampling or filling".into()
+            },
         ),
     ]);
     Arc::new(Schema::new_with_metadata(fields, metadata))
@@ -493,12 +508,13 @@ impl<'a> Sink<'a> {
             let props = WriterProperties::builder()
                 .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
                 .set_max_row_group_size(self.args.batch_rows)
-                .set_key_value_metadata(Some(vec![KeyValue::new(
-                    "source_kind".into(),
-                    Some(source_kind_tag(self.kind).into()),
-                )]))
+                .set_key_value_metadata(Some(footer_kv(self.kind, self.args.split_special)))
                 .build();
-            self.writer = Some(ArrowWriter::try_new(file, schema(self.kind), Some(props))?);
+            self.writer = Some(ArrowWriter::try_new(
+                file,
+                schema_for(self.kind, self.args.split_special),
+                Some(props),
+            )?);
             self.first = Some(row.clone());
         }
         self.hash.update(source);
@@ -551,6 +567,41 @@ impl<'a> Sink<'a> {
         Ok(Some(part))
     }
 }
+/// Footer key-values: the source tag, plus the class of the file when splitting
+/// (the same keys the one-off `trade_special_split` writes).
+fn footer_kv(kind: u8, split: bool) -> Vec<KeyValue> {
+    let mut kv = vec![KeyValue::new(
+        "source_kind".into(),
+        Some(source_kind_tag(kind).into()),
+    )];
+    if split && is_trade_like(kind) {
+        kv.push(KeyValue::new(
+            "trade_class_standard".into(),
+            Some(trade_split::STANDARD.into()),
+        ));
+        kv.push(KeyValue::new(
+            "trade_class".into(),
+            Some(
+                if kind == KIND_CME_TRADE {
+                    "normal"
+                } else {
+                    "special"
+                }
+                .into(),
+            ),
+        ));
+    }
+    kv
+}
+/// Record layout a row of a `kind` file is hashed in: special files may hold
+/// priced rows moved from trade.parquet, which keep their trade layout.
+fn hash_kind(kind: u8, row: &Row) -> u8 {
+    if kind == KIND_CME_SPECIAL && row.price != PRICE_MISSING {
+        KIND_CME_TRADE
+    } else {
+        kind
+    }
+}
 fn verify_part(root: &Path, part: &Part) -> Result<()> {
     let path = root.join(&part.path);
     if fs::metadata(&path)?.len() != part.bytes {
@@ -587,7 +638,7 @@ fn verify_part(root: &Path, part: &Part) -> Result<()> {
                     bail!("UTC date mismatch");
                 }
             }
-            hash.update(encode(&row, part.kind)?);
+            hash.update(encode(&row, hash_kind(part.kind, &row))?);
             if first.is_none() {
                 first = Some(row.clone());
             }
@@ -601,6 +652,60 @@ fn verify_part(root: &Path, part: &Part) -> Result<()> {
         || last.as_ref() != Some(&part.last)
     {
         bail!("readback mismatch: {}", part.path.display());
+    }
+    Ok(())
+}
+/// Stable merge of two ts-ordered row lists; `a` (the DB special rows) first on ties.
+fn merge_by_ts(a: Vec<(Row, Vec<u8>)>, b: Vec<(Row, Vec<u8>)>) -> Vec<(Row, Vec<u8>)> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    loop {
+        let take_a = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) => x.0.ts_utc_ns <= y.0.ts_utc_ns,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        out.push(if take_a { a.next() } else { b.next() }.unwrap());
+    }
+    out
+}
+/// Write one RIC's ts-ordered rows of `kind` as RIC-day files.
+fn write_ric_days(
+    a: &Args,
+    kind: u8,
+    rows: Vec<(Row, Vec<u8>)>,
+    report: &mut CfReport,
+) -> Result<()> {
+    let mut sinks: BTreeMap<u64, Sink> = BTreeMap::new();
+    let mut previous_day: Option<u64> = None;
+    let mut previous_ts = 0u64;
+    for (row, value) in rows {
+        if row.ts_utc_ns < previous_ts {
+            bail!("rows of {} not in timestamp order", row.ric);
+        }
+        previous_ts = row.ts_utc_ns;
+        let day = row.ts_utc_ns / 86_400_000_000_000;
+        if let Some(d) = previous_day.filter(|d| *d != day) {
+            sinks.get_mut(&d).unwrap().flush()?;
+        }
+        if let std::collections::btree_map::Entry::Vacant(e) = sinks.entry(day) {
+            let date = utc_date(row.ts_utc_ns)?;
+            if !date.starts_with(&a.year.to_string()) {
+                bail!("UTC day outside requested year");
+            }
+            e.insert(Sink::new(a, kind, row.ric.clone(), Some(date)));
+        }
+        sinks.get_mut(&day).unwrap().add(row, &value)?;
+        previous_day = Some(day);
+    }
+    for (_, mut s) in sinks {
+        if let Some(p) = s.close()? {
+            if a.readback == Readback::Full {
+                verify_part(&a.output, &p)?;
+            }
+            report.parts.push(p);
+        }
     }
     Ok(())
 }
@@ -629,6 +734,13 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
         .into(),
         full_readback_paths: vec![],
     };
+    // --split-special: trade rows classified special, per RIC in key order,
+    // held until the special pass merges them into special.parquet.
+    let split = a.split_special;
+    let mut moved: BTreeMap<String, Vec<(Row, Vec<u8>)>> = BTreeMap::new();
+    let mut moved_total = 0u64;
+    let mut special_ric: Option<String> = None;
+    let mut special_buf: Vec<(Row, Vec<u8>)> = Vec::new();
     for kind in a.selected_kinds() {
         let mut read = ReadOptions::default();
         read.fill_cache(false);
@@ -666,7 +778,49 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
             {
                 bail!("invalid Quote second key");
             }
-            if a.layout == Layout::RicDay {
+            if split && kind == KIND_CME_TRADE {
+                let exchange = a
+                    .exchanges
+                    .get(&row.ric)
+                    .context("RIC absent from exchange map")?;
+                if trade_split::special_rule(
+                    exchange,
+                    row.aggressor,
+                    row.bid,
+                    row.ask,
+                    row.exch_hms_ns,
+                )
+                .is_some()
+                {
+                    moved
+                        .entry(row.ric.clone())
+                        .or_default()
+                        .push((row, value.to_vec()));
+                    moved_total += 1;
+                    previous = Some(key.to_vec());
+                    seen += 1;
+                    iter.next();
+                    continue;
+                }
+            }
+            if split && kind == KIND_CME_SPECIAL {
+                if special_ric.as_ref() != Some(&row.ric) {
+                    if let Some(cur) = special_ric.take() {
+                        let rows = std::mem::take(&mut special_buf);
+                        let extra = moved.remove(&cur).unwrap_or_default();
+                        write_ric_days(a, KIND_CME_SPECIAL, merge_by_ts(rows, extra), &mut report)?;
+                    }
+                    while let Some(first) = moved.keys().next().cloned() {
+                        if first >= row.ric {
+                            break;
+                        }
+                        let extra = moved.remove(&first).unwrap_or_default();
+                        write_ric_days(a, KIND_CME_SPECIAL, extra, &mut report)?;
+                    }
+                    special_ric = Some(row.ric.clone());
+                }
+                special_buf.push((row, value.to_vec()));
+            } else if a.layout == Layout::RicDay {
                 let day = row.ts_utc_ns / 86_400_000_000_000;
                 if daily_ric.as_ref().is_some_and(|r| r != &row.ric) {
                     for (_, mut s) in std::mem::take(&mut daily_sinks) {
@@ -751,13 +905,26 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
                 report.parts.push(p);
             }
         }
+        if split && kind == KIND_CME_SPECIAL {
+            if let Some(cur) = special_ric.take() {
+                let rows = std::mem::take(&mut special_buf);
+                let extra = moved.remove(&cur).unwrap_or_default();
+                write_ric_days(a, KIND_CME_SPECIAL, merge_by_ts(rows, extra), &mut report)?;
+            }
+            for (_, extra) in std::mem::take(&mut moved) {
+                write_ric_days(a, KIND_CME_SPECIAL, extra, &mut report)?;
+            }
+        }
         if kind == KIND_CME_TRADE {
-            report.trade_rows = seen;
+            report.trade_rows = seen - moved_total;
         } else if kind == KIND_CME_SPECIAL {
-            report.special_rows = seen;
+            report.special_rows = seen + moved_total;
         } else {
             report.quote_rows = seen;
         }
+    }
+    if !moved.is_empty() {
+        bail!("moved special trades were not written (special kind not exported)");
     }
     if a.readback == Readback::Sampled {
         for index in sampled_parts(&report.parts) {
@@ -783,6 +950,18 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
 }
 fn main() -> Result<()> {
     let mut a = Args::parse();
+    if a.split_special {
+        let kinds = a.selected_kinds();
+        if a.layout != Layout::RicDay
+            || !kinds.contains(&KIND_CME_TRADE)
+            || !kinds.contains(&KIND_CME_SPECIAL)
+            || a.sample_rows_per_kind.is_some()
+        {
+            bail!(
+                "--split-special needs --layout ric-day, kinds trade and special, and no sampling"
+            );
+        }
+    }
     if a.layout == Layout::RicDay {
         let path = a
             .exchange_map
@@ -950,6 +1129,172 @@ mod tests {
         assert_ne!(component("Cc1"), component("CC1"));
         assert_ne!(component("A/B"), component("A%2FB"));
         assert_eq!(component(".NSEI"), ".NSEI");
+    }
+    #[test]
+    fn split_special_moves_rows_and_merges_by_timestamp() {
+        let folder =
+            PathBuf::from("/mnt/nvme-raid0-28t/fanghaizhou/cargo-target/market_replay/validation")
+                .join(format!(
+                    "split_{}_{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+        fs::create_dir_all(&folder).unwrap();
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        let db = DB::open_cf(&options, folder.join("db"), ["p:2026:CL"]).unwrap();
+        let cf = db.cf_handle("p:2026:CL").unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp() as u64
+            * 1_000_000_000;
+        let mut seq = 0u32;
+        let mut put = |kind: u8, r: &Row| {
+            let mut key = vec![kind];
+            let mut slot = [0; 16];
+            slot[..r.ric.len()].copy_from_slice(r.ric.as_bytes());
+            key.extend_from_slice(&slot);
+            key.extend_from_slice(&r.ts_utc_ns.to_be_bytes());
+            key.extend_from_slice(&0u16.to_be_bytes());
+            key.extend_from_slice(&seq.to_be_bytes());
+            seq += 1;
+            db.put_cf(&cf, key, encode(r, kind).unwrap()).unwrap();
+        };
+        let trade = |ric: &str, ts: u64, hms: u64, quoted: bool, aggressor: u8| Row {
+            ric: ric.into(),
+            ts_utc_ns: day + ts,
+            exch_hms_ns: hms,
+            price: 100,
+            volume: 1,
+            bid: if quoted { 99 } else { PRICE_MISSING },
+            bid_size: 1,
+            ask: if quoted { 101 } else { PRICE_MISSING },
+            ask_size: 1,
+            aggressor,
+        };
+        let special = |ric: &str, ts: u64| Row {
+            ric: ric.into(),
+            ts_utc_ns: day + ts,
+            exch_hms_ns: 7,
+            price: PRICE_MISSING,
+            volume: 5,
+            bid: PRICE_MISSING,
+            bid_size: u32::MAX,
+            ask: PRICE_MISSING,
+            ask_size: u32::MAX,
+            aggressor: 0,
+        };
+        put(1, &trade("CLZ6", 10, 11, true, 1)); // normal
+        put(1, &trade("CLZ6", 20, 21, false, 0)); // S2 block
+        put(1, &trade("CLZ6", 30, 3_000_000, true, 0)); // S3 auction
+        put(1, &trade("CLZ6", 40, 41, true, 0)); // normal, no direction
+        put(1, &trade("CLA7", 50, 51, false, 0)); // only special, sorts first
+        put(1, &trade("CLF7", 60, 61, false, 0)); // only special
+        put(2, &special("CLZ6", 20)); // ties with the block: stays first
+        put(2, &special("CLZ6", 35));
+        let output = folder.join("output");
+        fs::create_dir_all(output.join("_audit")).unwrap();
+        let mut args = Args::parse_from([
+            "export",
+            "--year",
+            "2026",
+            "--period-end",
+            "2026-06-02",
+            "--output",
+            output.to_str().unwrap(),
+            "--layout",
+            "ric-day",
+            "--kinds",
+            "trade,special",
+            "--readback",
+            "full",
+            "--split-special",
+        ]);
+        args.exchanges = ["CLZ6", "CLA7", "CLF7"]
+            .into_iter()
+            .map(|r| (r.to_string(), "nymex".to_string()))
+            .collect();
+        let report = export_cf(&db, "p:2026:CL", &args, &AtomicU64::new(0)).unwrap();
+        assert_eq!((report.trade_rows, report.special_rows), (2, 6));
+        let mut paths: Vec<String> = report
+            .parts
+            .iter()
+            .map(|p| p.path.display().to_string())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "lseg/nymex/2026/CLA7/20260601/special.parquet",
+                "lseg/nymex/2026/CLF7/20260601/special.parquet",
+                "lseg/nymex/2026/CLZ6/20260601/special.parquet",
+                "lseg/nymex/2026/CLZ6/20260601/trade.parquet",
+            ]
+        );
+        for part in &report.parts {
+            verify_part(&output, part).unwrap();
+        }
+        let read = |rel: &str, kind: u8| -> Vec<Row> {
+            let b = ParquetRecordBatchReaderBuilder::try_new(File::open(output.join(rel)).unwrap())
+                .unwrap()
+                .build()
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            (0..b.num_rows())
+                .map(|i| row_from_batch(&b, i, kind))
+                .collect()
+        };
+        let t = read(
+            "lseg/nymex/2026/CLZ6/20260601/trade.parquet",
+            KIND_CME_TRADE,
+        );
+        assert_eq!(
+            t,
+            vec![
+                trade("CLZ6", 10, 11, true, 1),
+                trade("CLZ6", 40, 41, true, 0)
+            ]
+        );
+        let sp = read(
+            "lseg/nymex/2026/CLZ6/20260601/special.parquet",
+            KIND_CME_SPECIAL,
+        );
+        assert_eq!(
+            sp,
+            vec![
+                special("CLZ6", 20),
+                trade("CLZ6", 20, 21, false, 0),
+                trade("CLZ6", 30, 3_000_000, true, 0),
+                special("CLZ6", 35),
+            ]
+        );
+        // Footer and schema metadata match the one-off tool's.
+        let loaded =
+            trade_split::read(&output.join("lseg/nymex/2026/CLZ6/20260601/special.parquet"))
+                .unwrap();
+        assert!(loaded
+            .kv
+            .contains(&("trade_class".into(), "special".into())));
+        assert_eq!(
+            loaded
+                .batch
+                .schema()
+                .metadata()
+                .get("quote_semantics")
+                .map(String::as_str),
+            Some(trade_split::QUOTE_SEMANTICS)
+        );
+        drop(db);
+        fs::remove_dir_all(&folder).unwrap();
     }
     #[test]
     fn daily_export_reads_db_and_preserves_duplicates_and_revisited_dates() {

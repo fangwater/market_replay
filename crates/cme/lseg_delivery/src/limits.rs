@@ -42,3 +42,12 @@ pub const TAS_EXPORT_WORKERS: usize = 8;
 /// member buffer) and the work is CPU-bound inflate + scanning of independent files. The daily path
 /// (`lseg-daily`) must not use more than `AGGREGATION_WORKERS`. Never scale this with the machine.
 pub const OI_BACKFILL_WORKERS: usize = 8;
+
+/// Workers of `trade_special_split` (one RIC-day directory each) for the ONE-OFF rewrite of the
+/// delivered history only.
+///
+/// Exception to `AGGREGATION_WORKERS` approved by the user (2026-12-21): moving the special trades
+/// of the delivered `trade.parquet` into `special.parquet`. A worker holds one RIC-day (a few MiB)
+/// and the work is NFS read / write bound. The daily path must not use more than
+/// `AGGREGATION_WORKERS`. Never scale this with the machine.
+pub const TRADE_SPLIT_WORKERS: usize = 8;

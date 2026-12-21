@@ -57,6 +57,10 @@ pub struct ProductRun {
     pub source_rows: u64,
     #[serde(default)]
     pub trade_rows: u64,
+    /// DB special (kind 2) rows; the export moves special trades out of
+    /// trade.parquet, so only trade + special is conserved.
+    #[serde(default)]
+    pub special_rows: u64,
     #[serde(default)]
     pub quote_rows: u64,
     #[serde(default)]
