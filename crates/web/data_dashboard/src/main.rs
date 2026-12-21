@@ -6,8 +6,9 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(about = "数据处理进度与品种查询（只读）")]
 struct Cli {
-    #[arg(long, default_value = "config/data_dashboard.toml")]
-    config: PathBuf,
+    /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
+    #[arg(long)]
+    config: Option<PathBuf>,
     /// Overrides `listen` from the config (e.g. a test port).
     #[arg(long)]
     listen: Option<String>,
@@ -15,7 +16,7 @@ struct Cli {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let mut cfg = data_dashboard::Config::load(&cli.config)?;
+    let mut cfg = data_dashboard::Config::load(cli.config.as_deref())?;
     if let Some(l) = cli.listen {
         cfg.listen = l;
     }

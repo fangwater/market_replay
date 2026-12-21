@@ -19,7 +19,7 @@ pub struct NameSources {
     pub ib_matches: Vec<IbMatch>,
     pub ib_snapshot: HashMap<String, (String, String, String)>,
     pub lseg_desc: HashMap<String, String>,
-    /// `config/product_names.toml`, priority over everything above.
+    /// `data/product_names.toml`, priority over everything above.
     pub overrides: names::ProductNames,
     pub overrides_error: Option<String>,
 }

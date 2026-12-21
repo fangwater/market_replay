@@ -25,13 +25,15 @@ struct Cli {
 enum Cmd {
     /// Run the request/response server.
     Serve {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
     },
     /// Build (or validate) the shard cache for a day.
     Build {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[command(flatten)]
         sel: SelArgs,
         #[arg(long)]
@@ -39,13 +41,15 @@ enum Cmd {
     },
     /// Show cache usage and run LRU eviction down to `cache_max_gb`.
     Cache {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
     },
     /// One-shot local replay without the server.
     Play {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[command(flatten)]
         sel: SelArgs,
         #[command(flatten)]
@@ -124,9 +128,9 @@ struct ParamArgs {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Serve { config } => Arc::new(Server::new(Config::load(&config)?)?).run(),
+        Cmd::Serve { config } => Arc::new(Server::new(Config::load(config.as_deref())?)?).run(),
         Cmd::Build { config, sel, force } => {
-            let cfg = Config::load(&config)?;
+            let cfg = Config::load(config.as_deref())?;
             let cache = cfg.cache();
             let sel = sel.selection();
             let t = Instant::now();
@@ -144,7 +148,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Cache { config } => {
-            let report = Config::load(&config)?.cache().evict()?;
+            let report = Config::load(config.as_deref())?.cache().evict()?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
@@ -152,7 +156,7 @@ fn main() -> Result<()> {
             config,
             sel,
             params,
-        } => play(Config::load(&config)?, sel.selection(), params),
+        } => play(Config::load(config.as_deref())?, sel.selection(), params),
         Cmd::Req {
             endpoint,
             timeout_ms,

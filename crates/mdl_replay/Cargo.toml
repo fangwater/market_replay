@@ -8,6 +8,7 @@ name = "mdl-replay"
 path = "src/main.rs"
 
 [dependencies]
+mr_config = { path = "../common/mr_config" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap = { version = "4.5", features = ["derive"] }

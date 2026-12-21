@@ -4,7 +4,7 @@
 //! Hard verification gate: a physical rule is ONLY allowed to emit historical rows into
 //! `cme_roll.contract_deadlines` if it achieves **100% exact date AND minute agreement** on
 //! every overlapping live contract in `cme_roll.ibkr_physical_delivery_versions` (requiring at
-//! least one verified live contract) AND zero mismatches against `config/cme_roll/risk_days.csv`.
+//! least one verified live contract) AND zero mismatches against `data/cme_roll/risk_days.csv`.
 //! Any product that fails verification is skipped and reported explicitly — never guessed.
 use crate::{
     calendar::{cme_globex_business_days, projected_business_days, target2_business_days},

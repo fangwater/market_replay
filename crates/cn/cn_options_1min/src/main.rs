@@ -20,8 +20,9 @@ struct Cli {
 enum Command {
     /// Backfill historical zip days (TradDay <= cutoff_day)
     BackfillHist {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[arg(long)]
         start: Option<String>,
         #[arg(long)]
@@ -37,8 +38,9 @@ enum Command {
     },
     /// Backfill daily MDL days (TradDay > cutoff_day)
     BackfillDaily {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[arg(long)]
         start: Option<String>,
         #[arg(long)]
@@ -54,15 +56,17 @@ enum Command {
     },
     /// Incremental daily job (for market-replay-server schedule)
     Run {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[arg(long)]
         workers: Option<usize>,
     },
     /// Compare historical zip vs daily MDL on an overlap TradDay
     VerifyOverlap {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[arg(long)]
         day: String,
     },
@@ -96,7 +100,7 @@ fn main() -> Result<()> {
             overwrite,
             exchange,
         } => {
-            let cfg = Config::load(&config)?;
+            let cfg = Config::load(config.as_deref())?;
             let w = workers.unwrap_or(cfg.default_workers);
             ensure!((1..=8).contains(&w), "--workers must be 1..=8");
             backfill_hist(
@@ -116,7 +120,7 @@ fn main() -> Result<()> {
             overwrite,
             exchange,
         } => {
-            let cfg = Config::load(&config)?;
+            let cfg = Config::load(config.as_deref())?;
             let w = workers.unwrap_or(cfg.default_workers);
             ensure!((1..=8).contains(&w), "--workers must be 1..=8");
             let _ = backfill_daily(
@@ -130,13 +134,13 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Run { config, workers } => {
-            let cfg = Config::load(&config)?;
+            let cfg = Config::load(config.as_deref())?;
             let w = workers.unwrap_or(cfg.default_workers);
             ensure!((1..=8).contains(&w), "--workers must be 1..=8");
             run_daily(&cfg, w)
         }
         Command::VerifyOverlap { config, day } => {
-            let cfg = Config::load(&config)?;
+            let cfg = Config::load(config.as_deref())?;
             let d = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
                 .with_context(|| format!("invalid --day {day:?}, expected YYYY-MM-DD"))?;
             verify_overlap(&cfg, d)

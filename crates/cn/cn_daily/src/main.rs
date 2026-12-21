@@ -9,6 +9,7 @@
 //!      dominant-by-day P50/P90 of the complete preceding month (shared with the live bars)
 //!   5. audit + DingTalk summary; any failure stops the run and is notified.
 
+mod sessions_upgrade;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{NaiveDate, NaiveTime, Utc};
 use chrono_tz::Asia::Shanghai;
@@ -117,8 +118,9 @@ struct Cli {
 enum Cmd {
     /// Process pending complete trading days (default), or an explicit range.
     Run {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         /// First day to process when there is no state yet (or to reprocess).
         #[arg(long)]
         start: Option<String>,
@@ -135,20 +137,23 @@ enum Cmd {
     },
     /// Audit already-produced days without running the pipeline.
     Audit {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
         #[arg(long)]
         day: String,
     },
     /// Show state and the next pending days.
     Status {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
     },
     /// Send a test DingTalk message.
     TestNotify {
+        /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
     },
 }
 
@@ -157,10 +162,35 @@ fn parse_day(s: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(&c, "%Y%m%d").with_context(|| format!("invalid date {s:?}"))
 }
 
-fn load_config(path: &Path) -> Result<Config> {
-    let cfg: Config =
-        toml::from_str(&fs::read_to_string(path).with_context(|| format!("read {path:?}"))?)
-            .with_context(|| format!("parse {path:?}"))?;
+/// cn-daily of `config/market_replay.toml`: every path under `roots.cn_data`,
+/// the production archive `roots.cn_archive` and its session snapshot.
+fn load_config(path: Option<&Path>) -> Result<Config> {
+    config_from_site(&mr_config::Site::load(path)?)
+}
+
+fn config_from_site(site: &mr_config::Site) -> Result<Config> {
+    let cfg = Config {
+        msg_root: site.cn("msg_http_daily"),
+        msg_http_url: Some(site.sources.tonglian_msg.clone()),
+        rocksdb_dir: site.cn("cn_l2_rocksdb"),
+        baseline_root: site.roots.cn_archive.clone(),
+        staging_root: site.cn("staging/baseline_data_1min_untrimmed"),
+        log_dir: site.cn("logs/cn_daily"),
+        state_file: site.cn("cn_daily_state.json"),
+        bin_dir: None,
+        session_api: site.session_api(),
+        session_as_of: site.cn_session_as_of()?,
+        replay_workers: d_replay_workers(),
+        export_workers: d_workers(),
+        fill_workers: d_workers(),
+        ready_after: d_ready(),
+        host_tag: site.host_tag(),
+        dingtalk_webhook_env: mr_config::DINGTALK_WEBHOOK_ENV.into(),
+        dingtalk_secret_env: mr_config::DINGTALK_SECRET_ENV.into(),
+        roll_root: Some(site.cn("roll")),
+        roll_start: d_roll_start(),
+        roll_rule: d_roll_rule(),
+    };
     if let Some(url) = &cfg.msg_http_url {
         Archive::validate(url, &cfg.msg_root)?;
     }
@@ -733,13 +763,15 @@ fn notify(cfg: &Config, enabled: bool, title: &str, body: &str) {
 }
 
 fn run(
-    cfg: &Config,
+    cfg_in: &Config,
     start: Option<NaiveDate>,
     end: Option<NaiveDate>,
     overwrite: bool,
     notify_on: bool,
     dry_run: bool,
 ) -> Result<()> {
+    let mut cfg_owned = cfg_in.clone();
+    let cfg = cfg_in;
     let _lock = if dry_run {
         None
     } else {
@@ -763,7 +795,26 @@ fn run(
         "cn-daily: pending {:?}",
         days.iter().map(|d| d.to_string()).collect::<Vec<_>>()
     );
+    let today = Utc::now()
+        .with_timezone(&chrono_tz::Asia::Shanghai)
+        .date_naive()
+        .to_string();
+    let decision = sessions_upgrade::check(&cfg.baseline_root, &cfg.session_api, &today);
     if dry_run {
+        match &decision {
+            Ok(sessions_upgrade::Decision::Unchanged) => {}
+            Ok(sessions_upgrade::Decision::Upgrade {
+                as_of, products, ..
+            }) => println!(
+                "session snapshot: would upgrade {} -> {as_of} (new {})",
+                cfg.session_as_of,
+                products.iter().cloned().collect::<Vec<_>>().join(" ")
+            ),
+            Ok(sessions_upgrade::Decision::Review { detail, .. }) => {
+                println!("session snapshot: needs review: {detail}")
+            }
+            Err(e) => println!("session snapshot: check failed: {e:#}"),
+        }
         for d in &days {
             if let Some((archive, catalog)) = &inputs.http {
                 archive.prepare_day(None, catalog, *d)?;
@@ -782,6 +833,46 @@ fn run(
         eprintln!("cn-daily: nothing to do");
         return Ok(());
     }
+    match decision {
+        Ok(sessions_upgrade::Decision::Unchanged) => {}
+        Ok(sessions_upgrade::Decision::Upgrade {
+            as_of,
+            added,
+            products,
+            sessions,
+        }) => {
+            sessions_upgrade::apply(
+                &cfg.baseline_root,
+                &cfg.session_api,
+                &as_of,
+                &added,
+                &products,
+                &sessions,
+            )?;
+            let names = products.iter().cloned().collect::<Vec<_>>().join(" ");
+            notify(
+                cfg,
+                notify_on,
+                "时段快照自动升级",
+                &format!(
+                    "{} -> {as_of}：只新增品种 {names} 的交易时段，已有品种不变。\n新品种的乘数仍需核实后写入 PostgreSQL；market-replay-server 重启后实时分钟才包含新品种。",
+                    cfg.session_as_of
+                ),
+            );
+            cfg_owned.session_as_of = as_of;
+        }
+        Ok(sessions_upgrade::Decision::Review { as_of, detail }) => notify(
+            cfg,
+            notify_on,
+            "时段快照需人工确认",
+            &format!(
+                "参考服务的快照 {as_of} 与归档 {} 不同：{detail}。继续按 {} 裁剪；确认后按 AGENTS.md 的流程升级。",
+                cfg.session_as_of, cfg.session_as_of
+            ),
+        ),
+        Err(e) => eprintln!("cn-daily: session snapshot check failed: {e:#}"),
+    }
+    let cfg = &cfg_owned;
     let cache = inputs
         .http
         .as_ref()
@@ -1002,7 +1093,7 @@ fn main() -> Result<()> {
             no_notify,
             dry_run,
         } => {
-            let cfg = load_config(&config)?;
+            let cfg = load_config(config.as_deref())?;
             run(
                 &cfg,
                 start.as_deref().map(parse_day).transpose()?,
@@ -1013,7 +1104,7 @@ fn main() -> Result<()> {
             )
         }
         Cmd::Audit { config, day } => {
-            let cfg = load_config(&config)?;
+            let cfg = load_config(config.as_deref())?;
             let day = parse_day(&day)?;
             let days = Inputs::load(&cfg, day, Some(day))?.days;
             let prev = days.iter().rev().copied().find(|d| *d < day);
@@ -1022,7 +1113,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Status { config } => {
-            let cfg = load_config(&config)?;
+            let cfg = load_config(config.as_deref())?;
             let state = load_state(&cfg.state_file)?;
             println!("last_done: {:?}", state.last_done);
             for r in state.history.iter().rev().take(5) {
@@ -1045,7 +1136,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::TestNotify { config } => {
-            let cfg = load_config(&config)?;
+            let cfg = load_config(config.as_deref())?;
             let d =
                 dingtalk::DingTalk::from_env(&cfg.dingtalk_webhook_env, &cfg.dingtalk_secret_env)?
                     .with_context(|| format!("{} is not set", cfg.dingtalk_webhook_env))?;

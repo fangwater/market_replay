@@ -4,7 +4,7 @@
 
 ## 每日任务 `cn-daily`
 
-代码在 `crates/cn/cn_daily`，配置在 `config/cn_daily.toml`。由 `market-replay-server` 在上海时间 16:30（UTC 08:30）排程运行，任务名 `cn-daily`。
+代码在 `crates/cn/cn_daily`，路径由 `config/market_replay.toml` 推出（见 [config.md](config.md)）。由 `market-replay-server` 在上海时间 16:30（UTC 08:30）排程运行，任务名 `cn-daily`。
 
 每次运行会找出所有**已完成但还没处理**的交易日，按顺序处理：
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 回放 | `cn_futures_l2` | 把通联 msg 写入生产 RocksDB；已经是 `done` 的交易日直接跳过 |
 | 导出 | `export_baseline_1min` | RocksDB → staging（未裁剪），staging 在 NVMe 上 |
-| 时段裁剪 | `trim_cn_futures_continuous_sessions` | staging → 生产 `baseline_data_1min`。时段快照固定为 `session_as_of = 2026-12-18`，必须和生产目录 `_provenance` 里的记录一致，否则工具会拒绝执行；生产目录里已有的文件不会覆盖，`--overwrite` 时才覆盖 |
+| 时段裁剪 | `trim_cn_futures_continuous_sessions` | staging → 生产 `baseline_data_1min`。时段快照取生产目录 `_provenance` 里记录的快照（当前 2026-12-18），工具也会核对两者一致；新品种只增加时段时由 cn-daily 自动升级；生产目录里已有的文件不会覆盖，`--overwrite` 时才覆盖 |
 | 大小单分桶 | `fill_1min_size_buckets --start <本次第一天> --end <本次最后一天>` | **2024 年起的正式归档口径**（和实时 gRPC bar 同一套文件）：阈值 = 上一个完整上海自然月里**主力合约逐交易日合并**（换月前用旧主力、换月后用新主力）的区间成交额 P50/P90，按每笔成交所属月份取上月的阈值。只改写 `--start/--end` 范围内的日文件（必须显式给出，没有全历史模式）；某品种上月没有阈值（新上市、没有主力成交）时该品种当天文件保持原样并在输出里打印 `MISSING-THRESHOLDS`，绝不编造。2023 年及以前的文件使用旧的"同月、品种全部合约合并"阈值 |
 | 审计与通知 | 内置 | 统计文件数、行数、有成交分钟数、合约数、各所文件数，VWAP 落在快照高低价外的比例，与上一交易日相比缺少或新增的品种，以及没有已验证乘数的品种。结果写入 `logs/cn_daily/cn_daily_YYYYMMDD_audit.json`，然后发钉钉 |
 
@@ -21,15 +21,15 @@
 - **交易日的认定：** 只有含中金所 `mdl_21_1_0.csv` 的行情目录才算开市日。当天上海时间 `ready_after`（16:00）之后才认为 D 已完成：此时 15:15 国债已收盘，20:55 夜盘集合竞价还没开始，D 的 msg 文件不再追加。
 - **状态文件：** `cn_daily_state.json` 记录 `last_done`。只有四步全部成功、staging 清理完毕后，才标记为完成。中途失败会停止整次运行并发钉钉，重跑时会自动跳过已经完成的部分。
 - **需要人工处理的情况：** 回放中断后，RocksDB 里该交易日会留下 `writing` 状态。按 [cn_futures_l2](cn_futures_l2.md) 的 reset 流程处理后再重跑。
-- **钉钉：** webhook 和加签 secret 只从环境变量 `CN_FUTURES_DB_DINGTALK_WEBHOOK_URL` / `CN_FUTURES_DB_DINGTALK_SECRET` 读取。启动脚本从仓库外的 `~/.config/market_replay/env`（权限必须是 600）加载它们。没有配置时只写日志，不发通知。用 `cn-daily test-notify --config config/cn_daily.toml` 测试连通性。
+- **钉钉：** webhook 和加签 secret 只从环境变量 `CN_FUTURES_DB_DINGTALK_WEBHOOK_URL` / `CN_FUTURES_DB_DINGTALK_SECRET` 读取。启动脚本从仓库外的 `~/.config/market_replay/env`（权限必须是 600）加载它们。没有配置时只写日志，不发通知。用 `cn-daily test-notify` 测试连通性。
 
 常用命令：
 
 ```bash
-target/release/cn-daily status --config config/cn_daily.toml
-target/release/cn-daily run --config config/cn_daily.toml --dry-run          # 只打印计划
-target/release/cn-daily run --config config/cn_daily.toml --start 2026-08-27  # 首次运行或补跑
-target/release/cn-daily audit --config config/cn_daily.toml --day 2026-11-13
+target/release/cn-daily status
+target/release/cn-daily run --dry-run          # 只打印计划
+target/release/cn-daily run --start 2026-08-27  # 首次运行或补跑
+target/release/cn-daily audit --day 2026-11-13
 # 服务与调度：market-replay-server（docs/market_replay_server.md）；手动运行：/admin 页面或 POST /api/admin/jobs/cn-daily/run
 ```
 
@@ -37,7 +37,7 @@ target/release/cn-daily audit --config config/cn_daily.toml --day 2026-11-13
 
 生产配置在 2026-12-14 切换到 HTTP，盘中和盘后使用独立的本地缓存。
 
-如需另建环境，将 [HTTP 示例](../config/cn_msg_http.example.toml) 中的两段分别合并到 `cn_daily.toml` 和 `cn_kline_server.toml` 的副本中，保留原有的品种、交易时段、阈值、产物和状态配置。示例本身不能直接当作完整配置运行。旧版程序会拒绝新字段。未配置 `msg_http_url` 时仍按原方式读取 `msg_root`。
+如需另建环境，复制 `config/market_replay.toml` 并改 `roots`、`sources` 等本机取值；缓存目录都在 `roots.cn_data` 下（见 [config.md](config.md)）。
 
 - **盘中补缺**由后台每轮同步六所单腿行情。HTTP 模式要求 `background_s > 0`。网络请求在交易所锁外执行，`GetMinuteBars` 不触发下载或 CSV 追读。首次加载和恢复期间，未就绪的交易所仍可使用从开盘连续的本地 ZMQ 分钟缓存。HTTP 失败保留上次已处理的水位，下轮重试，不回退到 NFS。实时订阅和分钟连续性校验保持原样。
 - **盘后归档**先检查六所单腿行情和大商所、广期所的两路最优价委托队列，全部同步成功后才开始当日回放及主力截面提取。已发布的历史分钟、HFQ 和策略预热接口不变。HTTP 提供原始消息，不能直接替代已发布的分钟文件。
@@ -104,7 +104,7 @@ target/release/examples/kline_check http://127.0.0.1:18312 \
 
 `cn-daily` 16:30 才产出当天 parquet。盘中 `GetMinuteBars` 返回最近归档日之后的当天 bar。服务从 MDL 计算前缀，并用本机 ZMQ 分钟缓存补上经过核对的连续缺口，供实盘策略初始化或恢复。[盘中分钟缓存](cn_intraday_cache.md)
 
-- **配置：** `config/cn_kline_server.toml` 的 `[live]`：`msg_root`；`products`（`["*"]` 或空表示全部六个交易所的全部品种，也可以只列几个）；`min_refresh_ms`（请求触发刷新的最小间隔，默认 2000）；`background_s`（后台刷新周期，默认 5，0 为关闭）；`lookback_days`（默认 16）；`segment_dir`（见下，不配置则整天都留在内存里，和以前一样）、`finalize_margin_s`、`tail_quiet_s`、`step_mb`、`manifest_every_s`。不配置 `[live]` 则行为和以前完全一样。收口在后台任务里做，`background_s = 0` 时不收口。
+- **配置：** 由 `config/market_replay.toml` 推出（`live::Config::http`），各项的含义：`msg_root`；`products`（`["*"]` 或空表示全部六个交易所的全部品种，也可以只列几个）；`min_refresh_ms`（请求触发刷新的最小间隔，默认 2000）；`background_s`（后台刷新周期，默认 5，0 为关闭）；`lookback_days`（默认 16）；`segment_dir`（见下，不配置则整天都留在内存里，和以前一样）、`finalize_margin_s`、`tail_quiet_s`、`step_mb`、`manifest_every_s`。不配置 `[live]` 则行为和以前完全一样。收口在后台任务里做，`background_s = 0` 时不收口。
 - **做法：** 用 `source::read_tail` 只读 MDL 文件里新增的完整行（残行留到下次），只保留配置品种的快照（内存里，重启后重读）。每个交易所各自加锁，另有后台任务每 `background_s` 秒追一次文件，所以请求基本都命中已追平的状态。每次请求对被查合约重跑盘后导出的同一条链：`process_instrument` → `synthesize_minutes` → `fill_session_minutes_with_twap` → 按 `session_as_of` 的时段快照裁剪。当天由所在交易所最新目录最后一行的 `TradDay` 决定，必须大于 `last_done`；`cn-daily` 处理完这一天后自动回到读 parquet。
 - **分段落盘（内存不随全天增长）：** 一个合约的一天由若干连续段组成，段与段之间是至少 30 分钟的空档（夜盘、上午、下午，和盘后导出从数据里切段的规则相同）。一旦证明空档存在，空档之前的段就不会再变：用盘后导出的同一条链算好分钟行，写成 parquet，然后把这个段的快照从内存里丢掉，只带着快照到成交状态机的携带状态（`InstrumentCarry`）往后走。内存里只留当前还没收口的段。
   - **切点：** 排序后的相邻两行相差 ≥ 1800 秒时，切在前一行所在分钟的末尾（`C = floor_minute + 60 s`）。空档里没有可用的深度秒，所以 `C` 两边的段、分钟累加、按秒的盘口桶互相独立；`C` 之前那一片用 `flush_pending` 收尾，等价于单次处理时下一行到来时才吐出那条待发的盘口。切点还要求交易所的 MDL 时钟（已读到的最新快照）至少越过 `C + finalize_margin_s`（默认 60）。

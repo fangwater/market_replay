@@ -12,7 +12,6 @@ import os
 import re
 import signal
 import tempfile
-import tomllib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -31,9 +30,10 @@ import pyarrow.csv as arrow_csv
 import pyarrow.parquet as pq
 
 if __package__:
-    from . import usstock_raw_daily
+    from . import mr_config, usstock_raw_daily
     from .usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 else:
+    import mr_config
     import usstock_raw_daily
     from usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 
@@ -60,8 +60,8 @@ class Config:
     status_port: int
     refresh_sessions: int
     poll_seconds: int
-    # Optional LSEG RAW daily pipeline (scripts/usstock_raw_daily.py) run in its own thread.
-    raw_config: Path | None = None
+    # LSEG RAW daily pipeline settings (scripts/usstock_raw_daily.py), run in its own thread.
+    raw_config: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -358,7 +358,7 @@ def run(config, start, end, rics, stop, status):
 
 def raw_loop(config, stop, status):
     """Run the RAW daily cycle until stopped; it has its own poll interval and status."""
-    raw_config = tomllib.loads(config.raw_config.read_text())
+    raw_config = config.raw_config
     poll = int(raw_config.get("poll_seconds", 1800))
     status["raw"] = {"state": "starting"}
 
@@ -425,7 +425,8 @@ def serve(config, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path,
+                        help="config/market_replay.toml (default: $MARKET_REPLAY_CONFIG)")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve")
     backfill = commands.add_parser("backfill")
@@ -433,12 +434,8 @@ def main():
     backfill.add_argument("--end", type=date.fromisoformat, required=True)
     backfill.add_argument("--ric", action="append", default=[])
     args = parser.parse_args()
-    raw = tomllib.loads(args.config.read_text())
-    raw["output_root"] = Path(raw["output_root"])
-    raw["scratch_root"] = Path(raw["scratch_root"])
-    if "raw_config" in raw:
-        raw["raw_config"] = Path(raw["raw_config"])
-    config = Config(**raw)
+    site = mr_config.load(args.config)
+    config = Config(**mr_config.usstock_server(site), raw_config=mr_config.usstock_raw(site))
     if config.poll_seconds <= 0 or config.refresh_sessions <= 0:
         parser.error("poll_seconds and refresh_sessions must be positive")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

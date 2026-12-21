@@ -2,7 +2,7 @@
 //!
 //! Fetches `https://www.interactivebrokers.com/webrest/futures/physicaldelivery`, archives the
 //! immutable raw JSON payload on NVMe, normalizes local timestamps + exchange IANA timezones into
-//! UTC instants, cross-checks against `config/cme_roll/risk_days.csv`, and writes an incremental
+//! UTC instants, cross-checks against `data/cme_roll/risk_days.csv`, and writes an incremental
 //! versioned history + normalized Layer-2 `contract_deadlines` table into PostgreSQL
 //! `market_metadata.cme_roll`.
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -412,7 +412,7 @@ pub fn parse_payload(bytes: &[u8]) -> Result<(String, Vec<NormalizedIbkrRow>)> {
     Ok((raw_sha256, rows))
 }
 
-/// Loads `config/cme_roll/ibkr_product_map.csv` keyed by `(ibkr_exchange, ibkr_trading_class)`.
+/// Loads `data/cme_roll/ibkr_product_map.csv` keyed by `(ibkr_exchange, ibkr_trading_class)`.
 pub fn load_product_map(path: &Path) -> Result<BTreeMap<(String, String), ProductMapEntry>> {
     let mut rdr = csv::Reader::from_path(path)
         .with_context(|| format!("open IBKR product map {}", path.display()))?;
@@ -441,7 +441,7 @@ struct RiskDayCsvRow {
     kind: String,
 }
 
-/// Cross-checks mapped IBKR contracts against `config/cme_roll/risk_days.csv`.
+/// Cross-checks mapped IBKR contracts against `data/cme_roll/risk_days.csv`.
 pub fn cross_check_risk_days(
     rows: &[NormalizedIbkrRow],
     product_map: &BTreeMap<(String, String), ProductMapEntry>,

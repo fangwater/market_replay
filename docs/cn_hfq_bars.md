@@ -6,7 +6,7 @@
 
 `/mnt/hdd-raid5-72t/liang_torch/cn_futures_data/baseline_data_{5min,15min,1h,1day}_hfq/<交易所>/<品种>/<YYYYMMDD>.parquet`，
 以及各目录下的 `_segments/<交易所>/<品种>/<YYYYMMDD>.json`（连续段起点、bar 的 ts / end_ts、每根 bar 的分钟数）。
-75 个研究品种（`config/cn_hfq_universe_75.json`），2021-01-01 起，源是 `baseline_data_1min_hfq`。
+75 个研究品种（`data/cn_hfq_universe_75.json`），2021-01-01 起，源是 `baseline_data_1min_hfq`。
 `baseline_factor_*_hfq`、`ylabel_*_hfq`、`backtest_1s` 不再更新。
 
 ## 切 bar 规则（和 2026-10-14 / 10-28 发布时一致，没有改动）
@@ -19,7 +19,7 @@
 
 ## 每日运行
 
-服务器任务 `cn-hfq-bars-daily`（上海 18:00，排在 `cn-hfq-daily` 之后的同一个队列），命令 `cn-hfq-bars --config config/cn_daily.toml`。
+服务器任务 `cn-hfq-bars-daily`（上海 18:00，排在 `cn-hfq-daily` 之后的同一个队列），命令 `cn-hfq-bars`。
 
 - 水位：`baseline_data_1min_hfq/_provenance/hfq/generation.json` 的 `through`。
 - 状态：`<数据根>/_provenance/hfq_multi/state.json`，每个品种记录已处理到的日期和每个 1min 源文件的修改时间与大小。

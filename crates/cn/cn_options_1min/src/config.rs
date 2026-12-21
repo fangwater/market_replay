@@ -49,11 +49,29 @@ fn default_workers() -> usize {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let raw =
-            fs::read_to_string(path).with_context(|| format!("read config {}", path.display()))?;
-        let cfg: Self =
-            toml::from_str(&raw).with_context(|| format!("parse config {}", path.display()))?;
+    /// cn-options-1min of `config/market_replay.toml`: the option archive root,
+    /// the Tonglian option sources and `[cn_options].cutoff_day`.
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::from_site(&mr_config::Site::load(path)?)
+    }
+
+    pub fn from_site(site: &mr_config::Site) -> Result<Self> {
+        let cfg = Self {
+            out_root: site.roots.cn_option_archive.clone(),
+            hist_base_url: format!("{}future_opt_pricemin/", site.sources.tonglian_options),
+            idx_hist_base_url: Some(format!(
+                "{}idx_opt_pricemin/",
+                site.sources.tonglian_options
+            )),
+            daily_base_url: site.sources.tonglian_options_daily.clone(),
+            cutoff_day: site.cn_options.cutoff_day.clone(),
+            state_file: site.cn("cn_options_1min_state.json"),
+            ready_after: default_ready_after(),
+            host_tag: site.host_tag(),
+            dingtalk_webhook_env: Some(mr_config::DINGTALK_WEBHOOK_ENV.into()),
+            dingtalk_secret_env: Some(mr_config::DINGTALK_SECRET_ENV.into()),
+            default_workers: default_workers(),
+        };
         let _ = cfg.cutoff_date()?;
         Ok(cfg)
     }

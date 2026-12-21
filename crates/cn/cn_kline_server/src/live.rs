@@ -93,6 +93,33 @@ pub struct Config {
     #[serde(default = "d_manifest_s")]
     pub manifest_every_s: u64,
 }
+impl Config {
+    /// The production live day: every product, tailed from the HTTP mirror in
+    /// the background (30 s), finished segments and size buckets on disk.
+    pub fn http(
+        msg_root: PathBuf,
+        msg_http_url: String,
+        segment_dir: PathBuf,
+        size_threshold_dir: PathBuf,
+    ) -> Self {
+        Self {
+            msg_root,
+            msg_http_url: Some(msg_http_url),
+            products: vec!["*".into()],
+            min_refresh_ms: d_refresh_ms(),
+            background_s: 30,
+            lookback_days: d_lookback(),
+            segment_dir: Some(segment_dir),
+            size_threshold_dir: Some(size_threshold_dir),
+            finalize_margin_s: d_margin(),
+            tail_quiet_s: d_tail(),
+            delay_s: d_delay(),
+            tail_grace_s: d_grace(),
+            step_mb: d_step_mb(),
+            manifest_every_s: d_manifest_s(),
+        }
+    }
+}
 fn d_refresh_ms() -> u64 {
     2000
 }

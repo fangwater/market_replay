@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -61,10 +61,25 @@ fn d_ttl() -> u64 {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("read config {path:?}"))?;
-        let cfg: Self = toml::from_str(&text).with_context(|| format!("parse config {path:?}"))?;
+    /// mdl-replay of `config/market_replay.toml`: shards cached under
+    /// `roots.cn_data/mdl_replay_cache`; every other setting is a default.
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::from_site(&mr_config::Site::load(path)?)
+    }
+
+    pub fn from_site(site: &mr_config::Site) -> Result<Self> {
+        let cfg = Self {
+            msg_root: d_msg_root(),
+            cache_root: site.cn("mdl_replay_cache"),
+            control_endpoint: d_control(),
+            bind_host: d_local(),
+            advertise_host: d_local(),
+            build_threads: d_threads(),
+            max_sessions: d_sessions(),
+            max_jobs: d_jobs(),
+            cache_max_gb: d_cache_max_gb(),
+            session_ttl_s: d_ttl(),
+        };
         anyhow::ensure!(
             cfg.cache_root != cfg.msg_root && !cfg.cache_root.starts_with(&cfg.msg_root),
             "cache_root must not be inside the read-only msg_root"

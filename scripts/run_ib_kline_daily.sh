@@ -3,9 +3,11 @@
 # kline_ib.parquet on the delivery disk, then refresh the catalog IB tables.
 # Independent of cn-daily / lseg-daily; sends its own DingTalk message.
 set -uo pipefail
-BIN=/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin
-ROOT=/mnt/nfs/30.100_cta_data/lseg
-LOG_DIR=/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/logs/ib_kline_daily
+# Roots from config/market_replay.toml (MR_* is set by market-replay-server).
+[[ -n "${MR_BIN:-}" ]] || eval "$(python3 "$(dirname "$0")/mr_config.py" env)"
+BIN=$MR_BIN
+ROOT=$MR_LSEG_DELIVERY
+LOG_DIR=$MR_LSEG_DATA/logs/ib_kline_daily
 mkdir -p "$LOG_DIR"
 RUN="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ).log"
 

@@ -25,7 +25,7 @@ struct Args {
     /// Audited risk_days.csv for secondary regression checking.
     #[arg(
         long,
-        default_value = "/home/fanghaizhou/market_replay/config/cme_roll/risk_days.csv"
+        default_value = "/home/fanghaizhou/market_replay/data/cme_roll/risk_days.csv"
     )]
     risk_days: PathBuf,
     /// LSEG HRD CSV for cash-settled Last Trading Days (optional; omit with --no-hrd).

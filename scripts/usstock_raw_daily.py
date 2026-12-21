@@ -26,7 +26,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-import tomllib
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -35,6 +34,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, unquote
 from urllib.request import ProxyHandler, Request, build_opener
+
+if __package__:
+    from . import mr_config
+else:
+    import mr_config
 
 RIC_DIR = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.^-]*\.(?:O|N|P|BAT)/")
 PACKAGE_PREFIX = "shanghai_evolution_equities_raw_ric_list_0_raw_"
@@ -765,7 +769,8 @@ def _daily_cycle(config, runtime, stop, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path,
+                        help="config/market_replay.toml (default: $MARKET_REPLAY_CONFIG)")
     commands = parser.add_subparsers(dest="command", required=True)
     mirror_cmd = commands.add_parser("mirror")
     mirror_cmd.add_argument("--start", type=date.fromisoformat)
@@ -791,7 +796,7 @@ def main():
     build_cmd.add_argument("--last-day", type=date.fromisoformat, required=True)
     commands.add_parser("daily")
     args = parser.parse_args()
-    config = tomllib.loads(args.config.read_text())
+    config = mr_config.usstock_raw(mr_config.load(args.config))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         if args.command == "daily":

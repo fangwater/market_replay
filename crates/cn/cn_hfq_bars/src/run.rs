@@ -16,7 +16,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub const START: &str = "20210101";
 
 pub struct Options {
-    pub config: PathBuf,
+    /// Production `baseline_data_1min`; the HFQ datasets are its siblings.
+    pub baseline_root: PathBuf,
     pub universe: PathBuf,
     pub workers: usize,
     pub rebuild: bool,
@@ -159,9 +160,8 @@ fn server_busy(address: &str) -> bool {
 }
 
 pub fn run(o: &Options) -> Result<()> {
-    let cfg: toml::Value = toml::from_str(&fs::read_to_string(&o.config)?)?;
-    let baseline = PathBuf::from(cfg["baseline_root"].as_str().context("baseline_root")?);
-    let data = baseline
+    let data = o
+        .baseline_root
         .parent()
         .context("baseline_root has no parent")?
         .to_path_buf();
@@ -348,15 +348,6 @@ mod tests {
         for (i, d) in days.iter().enumerate() {
             write_day(&data, d, i as i64);
         }
-        let config = dir.path().join("cn_daily.toml");
-        fs::write(
-            &config,
-            format!(
-                "baseline_root = \"{}\"\n",
-                data.join("baseline_data_1min").display()
-            ),
-        )
-        .unwrap();
         let universe = dir.path().join("universe.json");
         fs::write(
             &universe,
@@ -364,7 +355,7 @@ mod tests {
         )
         .unwrap();
         let options = Options {
-            config,
+            baseline_root: data.join("baseline_data_1min"),
             universe,
             workers: 1,
             rebuild: false,

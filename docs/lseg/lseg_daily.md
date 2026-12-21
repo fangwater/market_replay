@@ -1,6 +1,6 @@
 # lseg-daily：LSEG TAS 日包每日交付
 
-代码 `crates/cme/lseg_daily`，配置 `config/lseg_daily.toml`（生产）和 `config/lseg_daily_staging.toml`（NVMe 暂存核对）。取代 2026-11-09 的一次性 Python 流程（`scripts/lseg/{inventory_tas_remote,download_tas_daily,process_tas_daily,finalize_tas_daily,run_tas_daily_delivery}.py`）。由 market-replay-server 的 `[[job]]` 调度；IB 是另一个任务。
+代码 `crates/cme/lseg_daily`，配置在 `config/market_replay.toml` 的 `[lseg_daily]`（生产）；NVMe 暂存核对用 `--staging-root <目录>`（见 [config.md](../config.md)）。取代 2026-11-09 的一次性 Python 流程（`scripts/lseg/{inventory_tas_remote,download_tas_daily,process_tas_daily,finalize_tas_daily,run_tas_daily_delivery}.py`）。由 market-replay-server 的 `[[job]]` 调度；IB 是另一个任务。
 
 ## 一次运行做什么
 
@@ -46,10 +46,10 @@
 
 ```bash
 R=/home/fanghaizhou/market_replay/target/release
-$R/lseg-daily run --config config/lseg_daily.toml --dry-run   # 只盘点和列计划
-$R/lseg-daily run --config config/lseg_daily.toml
-$R/lseg-daily status --config config/lseg_daily.toml
-$R/lseg-daily test-notify --config config/lseg_daily.toml
+$R/lseg-daily run --dry-run   # 只盘点和列计划
+$R/lseg-daily run
+$R/lseg-daily status
+$R/lseg-daily test-notify
 # 选项：--products A,B  --dates YYYY-MM-DD,...  --no-new  --skip kline,open_interest,catalog  --no-notify
 ```
 
@@ -60,9 +60,9 @@ $R/lseg-daily test-notify --config config/lseg_daily.toml
 每天约新增 120 个日包库；K 线一组要同时打开该品种的全部来源。每月 2 日把上月的日包库按品种合并成一个库：
 
 ```bash
-$R/lseg-daily merge --config config/lseg_daily.toml --month previous --dry-run   # 只列来源和目标
-$R/lseg-daily merge --config config/lseg_daily.toml --month 2026-11              # 合并 + 校验 + 切换
-$R/lseg-daily merge --config config/lseg_daily.toml --month 2026-11 --delete-sources  # 删除已停用的旧库
+$R/lseg-daily merge --month previous --dry-run   # 只列来源和目标
+$R/lseg-daily merge --month 2026-11              # 合并 + 校验 + 切换
+$R/lseg-daily merge --month 2026-11 --delete-sources  # 删除已停用的旧库
 ```
 
 - **来源：** lseg-daily 状态里已完成的日包库（`Done` + `kline_done`，且 `catalog_dirty` 为假；否则整次不合并）。**20261109 批次不合并**：它在基础计划里（基础计划原样使用，作业 JSON 是提取缓存的身份），而且已经是每品种一个库。

@@ -18,9 +18,15 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+if __package__:
+    from . import mr_config
+else:
+    import mr_config
 
+
+SITE = mr_config.load()
 DATA_ROOT = Path("/mnt/hdd-raid5-72t/liang_torch")
-RUNTIME = Path("/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data")
+RUNTIME = Path(SITE["roots"]["cn_data"])
 OUTPUT = DATA_ROOT / "cn_option_factor_1min/futures_guide"
 EXCHANGES = ("ccfx", "xdce", "xgfe", "xsge", "xsie", "xzce")
 INDEX_FUTURES = {"IO": "IF", "HO": "IH", "MO": "IM"}
@@ -333,8 +339,8 @@ def publish(tasks, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--futures", type=Path, default=DATA_ROOT / "cn_futures_data/baseline_data_1min")
-    parser.add_argument("--options", type=Path, default=DATA_ROOT / "cn_futures_option_data/baseline_data_1min")
+    parser.add_argument("--futures", type=Path, default=Path(SITE["roots"]["cn_archive"]))
+    parser.add_argument("--options", type=Path, default=Path(SITE["roots"]["cn_option_archive"]))
     parser.add_argument("--roll", type=Path, default=RUNTIME / "roll/result")
     parser.add_argument("--futures-state", type=Path, default=RUNTIME / "cn_daily_state.json")
     parser.add_argument("--options-state", type=Path, default=RUNTIME / "cn_options_1min_state.json")

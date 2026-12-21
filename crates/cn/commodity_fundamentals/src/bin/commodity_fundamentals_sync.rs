@@ -1,7 +1,7 @@
 //! `commodity-fundamentals-sync`: scheduled PIT sync of objective commodity fundamentals
 //! into PostgreSQL `market_metadata.commodity_fundamentals`.
 //!
-//! Run by `market-replay-server` via `config/market_replay_server.toml`.
+//! Run by `market-replay-server` via `config/market_replay.toml`.
 use anyhow::{bail, Context, Result};
 use chrono::{Datelike, NaiveDate, Utc};
 use clap::Parser;

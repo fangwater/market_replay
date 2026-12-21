@@ -70,10 +70,44 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let cfg: Self = toml::from_str(&std::fs::read_to_string(path)?)
-            .with_context(|| format!("parse {path:?}"))?;
-        if let Some(live_cfg) = &cfg.live {
+    /// The CN market service of `config/market_replay.toml` (see [`Config::from_site`]).
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::from_site(&mr_config::Site::load(path)?)
+    }
+
+    /// gRPC on `ports.grpc`, the dominant HTTP API on `ports.http`, the live
+    /// day from the Tonglian HTTP mirror and the ZMQ minute cache, all under
+    /// `roots.cn_data`; the session snapshot is the archive's provenance.
+    pub fn from_site(site: &mr_config::Site) -> Result<Self> {
+        let cfg = Self {
+            listen: format!("0.0.0.0:{}", site.ports.grpc),
+            baseline_root: site.roots.cn_archive.clone(),
+            daily_state_file: site.cn("cn_daily_state.json"),
+            reference_api: site.reference_api(),
+            session_as_of: site.cn_session_as_of()?,
+            metadata_refresh_s: d_refresh(),
+            http_listen: Some(format!("0.0.0.0:{}", site.ports.http)),
+            roll_dir: Some(site.cn("roll/result")),
+            intraday: None,
+            minute_cache: Some(minute_cache::Config {
+                directory: site.cn("zmq_baseline_1min"),
+                secondary_directory: site.cn("zmq_baseline_1min_secondary"),
+                zmq_endpoint: site.sources.tonglian_zmq.clone(),
+            }),
+            live: Some(live::Config::http(
+                site.cn("msg_http_live"),
+                site.sources.tonglian_msg.clone(),
+                site.cn("live_segments_http"),
+                site.cn("size_thresholds"),
+            )),
+            replay: None,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if let Some(live_cfg) = &self.live {
             if let Some(url) = &live_cfg.msg_http_url {
                 cn_futures_l2::source::http::Archive::validate(url, &live_cfg.msg_root)?;
                 anyhow::ensure!(
@@ -90,7 +124,7 @@ impl Config {
                 }
             }
         }
-        Ok(cfg)
+        Ok(())
     }
 }
 fn d_refresh() -> u64 {

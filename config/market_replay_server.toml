@@ -90,7 +90,7 @@ name = "cn-hfq-bars-daily"
 description = "国内 HFQ 5min/15min/1h/1day 底表：从 1min HFQ 增量聚合，换月重建受影响品种"
 cwd = "/home/fanghaizhou/market_replay"
 command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/cn-hfq-bars"
-args = ["--config", "config/cn_daily.toml", "--universe", "config/cn_hfq_universe_75.json"]
+args = ["--config", "config/cn_daily.toml", "--universe", "data/cn_hfq_universe_75.json"]
 schedule = { tz = "Asia/Shanghai", at = ["18:00"] }
 timeout_minutes = 120
 
@@ -172,8 +172,8 @@ cwd = "/home/fanghaizhou/market_replay"
 command = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/ibkr-delivery-sync"
 args = [
   "--state-dir", "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/ibkr_delivery",
-  "--product-map", "/home/fanghaizhou/market_replay/config/cme_roll/ibkr_product_map.csv",
-  "--risk-days", "/home/fanghaizhou/market_replay/config/cme_roll/risk_days.csv",
+  "--product-map", "/home/fanghaizhou/market_replay/data/cme_roll/ibkr_product_map.csv",
+  "--risk-days", "/home/fanghaizhou/market_replay/data/cme_roll/risk_days.csv",
 ]
 schedule = { tz = "Asia/Shanghai", at = ["00:30"] }
 timeout_minutes = 10

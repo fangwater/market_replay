@@ -9,7 +9,7 @@
   - 5 个数据源适配器：[`sources/{eastmoney,westmetall,fred,eia,usda}.rs`](../crates/cn/commodity_fundamentals/src/sources/)
 - 同步二进制：`commodity-fundamentals-sync`（[`src/bin/commodity_fundamentals_sync.rs`](../crates/cn/commodity_fundamentals/src/bin/commodity_fundamentals_sync.rs)）
 - 建表 SQL：[`crates/cn/commodity_fundamentals/sql/commodity_fundamentals.sql`](../crates/cn/commodity_fundamentals/sql/commodity_fundamentals.sql)
-- 定时调度：[`config/market_replay_server.toml`](../config/market_replay_server.toml)
+- 定时调度：[`config/market_replay.toml`](../config/market_replay.toml)
   - `cn-warrants-daily`（上海时间 `17:30`）：拉取国内五大商品交易所日度注册仓单（`--sources eastmoney`）
   - `global-fundamentals-daily`（上海时间 `07:30`）：拉取海外宏观、LME 六金属库存/升贴水、EIA 能源周报与 USDA 农产品供需（`--sources westmetall,fred,eia,usda`）
 - 运行目录（NVMe）：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/fundamentals_runtime/`

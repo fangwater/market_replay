@@ -53,16 +53,16 @@ session：XPUB socket，zmq_send(mmap 切片)，按原始节奏、N 倍速或不
 ```bash
 scripts/build-release.sh                 # cargo build --release --locked
 # 运行：market-replay-server 的服务 mdl-replay（taskset -c 0-31）。
-# 在 config/market_replay_server.toml 设 enabled = true 后 pm2 restart market-replay-server；
+# 在 config/market_replay.toml 设 enabled = true 后 pm2 restart market-replay-server；
 # 也可以在 /admin 页面重启该服务。
 ```
 
-配置文件 `config/mdl_replay.toml`。控制面和会话 socket 默认只绑定 `127.0.0.1`；对内网开放时把 `control_endpoint`、`bind_host`、`advertise_host` 改成本机内网地址。
+缓存目录为 `roots.cn_data/mdl_replay_cache`（[config/market_replay.toml](../config/market_replay.toml)），其余都是代码默认值。控制面和会话 socket 默认只绑定 `127.0.0.1`；对内网开放时改 `crates/mdl_replay/src/config.rs` 里 `control_endpoint`、`bind_host`、`advertise_host` 的默认值。
 
 预热缓存（可选，例如盘后跑一遍）：
 
 ```bash
-target/release/mdl-replay build --config config/mdl_replay.toml --trade-day 20261113
+target/release/mdl-replay build --trade-day 20261113
 ```
 
 ## 请求/响应协议

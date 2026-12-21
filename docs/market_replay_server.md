@@ -1,11 +1,11 @@
 # market-replay-server：统一服务进程
 
-期货、期权和参考数据由 `market-replay-server` 集中管理（代码 `crates/server/market_replay_server`，配置 `config/market_replay_server.toml`）。PM2 还直接管理数据库 `pg-domestic-futures` 和独立的美股盘后服务。 [美股服务](usstock_replay_server.md)
+期货、期权和参考数据由 `market-replay-server` 集中管理（代码 `crates/server/market_replay_server`，配置 `config/market_replay.toml`）。PM2 还直接管理数据库 `pg-domestic-futures` 和独立的美股盘后服务。 [美股服务](usstock_replay_server.md)
 
 ```bash
 ./scripts/market_replay_server.sh start --execute   # 首次注册
 ./scripts/market_replay_server.sh restart --execute # 升级二进制或改配置后
-target/release/market-replay-server --config config/market_replay_server.toml --check  # 只校验配置
+target/release/market-replay-server --check  # 只校验配置
 ```
 
 数据库不放进这个进程托管：服务升级、重启都不应该连带重启数据库。
@@ -25,8 +25,8 @@ scripts/market_replay_server.sh restart --execute   # 有任务在跑时会拒�
 
 | 部分 | 说明 |
 | --- | --- |
-| gRPC `cn_market.v1` | `0.0.0.0:18312`，配置取自 `config/cn_kline_server.toml`。逻辑在 `cn_kline_server` 库里，独立二进制 `cn-kline-server` 仍可单独运行 |
-| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、CME 参考数据 `/cme-reference` 和 `/api/cme-reference/*`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，`[dashboard]` 段指向 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页，没配看板时仍是内置的简易页） |
+| gRPC `cn_market.v1` | `0.0.0.0:18312`，配置由 `config/market_replay.toml` 推出（见 [config.md](config.md)）。逻辑在 `cn_kline_server` 库里，独立二进制 `cn-kline-server` 仍可单独运行 |
+| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、CME 参考数据 `/cme-reference` 和 `/api/cme-reference/*`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，路径由 `config/market_replay.toml` 推出；`/admin` 跳到看板的“服务与任务”页） |
 | 常驻服务 `[[service]]` | 子进程，退出后按 2 秒起、最长 60 秒的退避自动重启：`cn-reference-ui`（Python，仅 127.0.0.1:18766，:8765 转发给它）、`exchange-mcp`（:8780），以及 `mdl-replay`（默认关闭，按需在配置里启用） |
 | 定时任务 `[[job]]` | 按时区和时刻排程，所有任务走同一个队列依次执行：`cn-daily`（上海 16:30）、`ib-kline-daily`（上海 09:30）、`cn-reference-daily`（上海 18:15）。每个任务各自发钉钉 |
 
@@ -67,6 +67,6 @@ Market Replay 主站在 `/cme-reference` 提供历史合约定义和交易状态
 
 ## 新增任务或服务
 
-在 `config/market_replay_server.toml` 里加一个 `[[job]]` 或 `[[service]]`，先用 `--check` 校验，再通过 `scripts/market_replay_server.sh restart --execute` 重启。**不要再为单个任务注册新的 PM2 进程。**
+在 `config/market_replay.toml` 里加一个 `[[job]]` 或 `[[service]]`，先用 `--check` 校验，再通过 `scripts/market_replay_server.sh restart --execute` 重启。**不要再为单个任务注册新的 PM2 进程。**
 
 环境脚本重启前检查队列和运行任务；有任务时保留当前服务，并归档相关 PM2 日志后再执行空闲服务的重启。

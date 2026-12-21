@@ -14,7 +14,9 @@ chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 clap = { version = "4.5", features = ["derive"] }
 cn_futures_l2 = { path = "../cn_futures_l2" }
+cn_futures_trim = { path = "../cn_futures_trim" }
 dingtalk = { path = "../../common/dingtalk" }
+mr_config = { path = "../../common/mr_config" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"

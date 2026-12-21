@@ -16,7 +16,7 @@
 /home/fanghaizhou/market_replay/reference_cme/.venv/bin/python scripts/lseg/maintain_cme_notices.py
 ```
 
-配置为 `config/lseg/cme_notices.json`。本轮官网发现入口停用，不反复请求被封页面；
+配置为 `data/lseg/cme_notices.json`。本轮官网发现入口停用，不反复请求被封页面；
 已知官方帖子按配置的24小时缓存检查。当前任务返回退出码2及`status=partial`，
 表示已知公告证据可用、但新公告发现入口仍不可用，不把缓存命中伪装成采集完整。
 没有擅自安排定时器；入口可供已有每日调度调用。

@@ -29,7 +29,7 @@ for p in rows:
   if source.is_file():shutil.copy2(source,backup/source.name)
 if action=='stop':subprocess.run(['pm2','delete','market-replay-server'],check=True)
 else:
- subprocess.run([str(Path('/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/market-replay-server')),'--config',str(base/'config/market_replay_server.toml'),'--check'],check=True)
+ subprocess.run([str(Path('/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/market-replay-server')),'--config',str(base/'config/market_replay.toml'),'--check'],check=True)
  subprocess.run(['pm2','startOrRestart',str(base/'deploy/pm2/market-replay-server.config.cjs'),'--only','market-replay-server'],check=True)
 subprocess.run(['pm2','save','--force'],check=True,stdout=subprocess.DEVNULL)
 PY

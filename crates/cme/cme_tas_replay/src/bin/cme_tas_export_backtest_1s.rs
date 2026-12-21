@@ -29,7 +29,7 @@ const DEFAULT_SECONDARY: &str =
     "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/cme_tas_backtest_1s.secondary";
 const DEFAULT_OUT: &str = "/mnt/hdd-raid5-72t/liang_torch/lseg_data/backtest_1s";
 const DEFAULT_PSQL: &str = "/mnt/nvme-raid0-28t/apps/pgsql16/bin/psql";
-const DEFAULT_OVERRIDES: &str = "config/cme_tas_backtest_session_overrides.json";
+const DEFAULT_OVERRIDES: &str = "data/cme_tas_backtest_session_overrides.json";
 const NS_PER_SEC: u64 = 1_000_000_000;
 const HALF_DAY_NS: u64 = 43_200 * NS_PER_SEC;
 

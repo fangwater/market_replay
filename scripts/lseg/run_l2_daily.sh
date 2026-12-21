@@ -6,12 +6,14 @@
 # every step, so a file that arrived late is picked up. Only failures are pushed (DingTalk).
 # One-off backfill limits (8 workers) are NOT used here: the daily job runs with the default 2.
 set -uo pipefail
-BIN=${BIN:-/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin}
-REPO=/home/fanghaizhou/market_replay
-RT=/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/l2_daily
+# Roots from config/market_replay.toml (MR_* is set by market-replay-server).
+[[ -n "${MR_BIN:-}" ]] || eval "$(python3 "$(dirname "$0")/../mr_config.py" env)"
+BIN=${BIN:-$MR_BIN}
+REPO=$MR_REPO
+RT=$MR_LSEG_DATA/runtime/l2_daily
 DBROOT=/mnt/hdd-raid5-72t/fanghaizhou/lseg_data/l2_db
-LSEG=/mnt/nfs/30.100_cta_data/lseg
-ART=/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/artifacts
+LSEG=$MR_LSEG_DELIVERY
+ART=$MR_LSEG_DATA/artifacts
 WINDOW_DAYS=${WINDOW_DAYS:-3}
 mkdir -p "$RT"
 RUN="$RT/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -62,7 +64,7 @@ python3 -I "$REPO/scripts/lseg/l2_exchange_map.py" ALL --plan "$ART/tas_status_2
 
 nice -n 10 "$BIN/lseg_l2_slice" deliver --db-root "$DBROOT" --exchange-map "$RUN/exchange_map.tsv" \
   --exchange-conflicts "$RUN/exchange_conflicts.tsv" --from "$START" --to "$END" --extract-workers 2 --publish-threads 8 \
-  --batch-files 3000 --staging "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/l2_deliver_stage/daily" \
+  --batch-files 3000 --staging "$MR_LSEG_DATA/runtime/l2_deliver_stage/daily" \
   --progress "$RUN/deliver_progress.json" --ric-years-out "$RUN/ric_years.tsv" --allow-mixed --no-gate \
   > "$RUN/deliver.json" 2> "$RUN/deliver.err" || fail "交付失败：$(tail -n 2 "$RUN/deliver.err" | cut -c1-200)"
 PROBLEMS=$(python3 -I -c "import json,sys;t=open('$RUN/deliver.json').read();print(json.loads(t[t.index('{'):]).get('problems',0))" 2>/dev/null || echo "?")

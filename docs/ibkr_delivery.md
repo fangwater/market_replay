@@ -7,9 +7,9 @@
 - 核心实现：[`crates/cme/cme_roll/src/ibkr_delivery.rs`](../crates/cme/cme_roll/src/ibkr_delivery.rs)
 - 同步二进制：`ibkr-delivery-sync`（[`crates/cme/cme_roll/src/bin/ibkr_delivery_sync.rs`](../crates/cme/cme_roll/src/bin/ibkr_delivery_sync.rs)）
 - 建表 SQL：[`crates/cme/cme_roll/sql/ibkr_physical_delivery.sql`](../crates/cme/cme_roll/sql/ibkr_physical_delivery.sql)
-- IBKR ↔ LSEG 品种映射表：[`config/cme_roll/ibkr_product_map.csv`](../config/cme_roll/ibkr_product_map.csv)（65 个已核实实物交割品种）
-- 定时调度：[`config/market_replay_server.toml`](../config/market_replay_server.toml) 中的任务 `ibkr-delivery-daily`（每日上海时间 `00:30` = UTC `16:30`，位于 IBKR 每日 UTC `15:00` 刷新之后）
-- 数据看板：[`config/data_dashboard.toml`](../config/data_dashboard.toml) `[ib].delivery_state` 只读读取 `state.json`，在首页“任务进度”显示 `ibkr-delivery-daily` 的数据日期
+- IBKR ↔ LSEG 品种映射表：[`data/cme_roll/ibkr_product_map.csv`](../data/cme_roll/ibkr_product_map.csv)（65 个已核实实物交割品种）
+- 定时调度：[`config/market_replay.toml`](../config/market_replay.toml) 中的任务 `ibkr-delivery-daily`（每日上海时间 `00:30` = UTC `16:30`，位于 IBKR 每日 UTC `15:00` 刷新之后）
+- 数据看板：看板（路径由 [`config/market_replay.toml`](../config/market_replay.toml) 推出） 只读读取 `state.json`，在首页“任务进度”显示 `ibkr-delivery-daily` 的数据日期
 - 运行目录（NVMe）：`/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/runtime/ibkr_delivery/`
   - `snapshots/<YYYYMMDD>/<YYYYMMDDTHHMMSSZ>_<sha12>.json`：不可变原始响应快照
   - `state.json`：最近一次同步摘要
@@ -30,7 +30,7 @@
 ## 3. 口径与注意事项
 
 - **时区映射**：按 IBKR 页面脚注，所有时刻均为交易所当地时间；已核实 19 家交易所（`CBOT`/`CME` → `America/Chicago`，`COMEX`/`NYMEX`/`NYBOT`/`ICEUS` → `America/New_York`，`EUREX` → `Europe/Berlin`，`ENDEX` → `Europe/Amsterdam`，`MATIF` → `Europe/Paris`，`ICEEU`/`ICEEUSOFT`/`IPE` → `Europe/London`，`CDE` → `America/Toronto`，`OSE.JPN` → `Asia/Tokyo`，`BURSAMY` → `Asia/Kuala_Lumpur`，`KSE` → `Asia/Seoul`，`SGX` → `Asia/Singapore`，`HKFE` → `Asia/Hong_Kong`，`MEXDER` → `America/Mexico_City`）。如出现新交易所则保留 `NULL` 并触发钉钉提醒。
-- **自动对账**：每次同步自动与 [`config/cme_roll/risk_days.csv`](../config/cme_roll/risk_days.csv) 逐合约核对；若出现日期不一致，仍落盘记录但发出钉钉告警并返回非零退出码。
+- **自动对账**：每次同步自动与 [`data/cme_roll/risk_days.csv`](../data/cme_roll/risk_days.csv) 逐合约核对；若出现日期不一致，仍落盘记录但发出钉钉告警并返回非零退出码。
 - **非 CME 交易所空头截止口径**：在部分非 CME 交易所（例如 ICE US 可可 `CC`），IBKR 会把 `shortFutCallsLongPutsCutOff` 也设为更早的首次通知日；它作为多/空风控红线安全保守，但不等同于交易所的最后交易日。
 - **钉钉策略**：正常无修订的每日同步保持静默；仅在**失败、与 `risk_days.csv` 对账不一致、出现未映射交易所、或已有合约期限被 IBKR 修订**时发钉钉。
 

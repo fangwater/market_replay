@@ -6,6 +6,6 @@ Market Replay 通过只读 RocksDB secondary 读取缓存。常规查询直接�
 
 同一合约的重叠闭合分钟逐字段比较。服务日志的 `minute_cache_comparison` 记录相符数、差异数、单边缺失数和首次差异时间。
 
-配置在 `config/cn_kline_server.toml` 的 `[minute_cache]`。RocksDB 只保留一个原生交易日，自然日零点按交易所 `TradDay` 归属。盘后 `cn-daily` 确认该日归档后，采集进程在下一轮维护删除缓存并回收空间。下一交易日开始写入时，旧交易日退出可读范围。
+目录为 `roots.cn_data/zmq_baseline_1min`，ZMQ 地址为 `sources.tonglian_zmq`（[config/market_replay.toml](../config/market_replay.toml)，见 [config.md](config.md)）。RocksDB 只保留一个原生交易日，自然日零点按交易所 `TradDay` 归属。盘后 `cn-daily` 确认该日归档后，采集进程在下一轮维护删除缓存并回收空间。下一交易日开始写入时，旧交易日退出可读范围。
 
 旧版 `[intraday]` 配置对应上期所 SN 原始帧回放服务。启用该配置的环境可继续使用 `StreamIntradayFrames`。

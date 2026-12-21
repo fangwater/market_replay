@@ -7,10 +7,11 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "cn-hfq-bars")]
 struct Args {
-    /// cn-daily config (only `baseline_root` is read)
+    /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml
+    /// (only `roots.cn_archive` is read).
     #[arg(long)]
-    config: PathBuf,
-    #[arg(long, default_value = "config/cn_hfq_universe_75.json")]
+    config: Option<PathBuf>,
+    #[arg(long, default_value = "data/cn_hfq_universe_75.json")]
     universe: PathBuf,
     #[arg(long, default_value_t = 8)]
     workers: usize,
@@ -32,7 +33,7 @@ fn main() -> Result<()> {
     let a = Args::parse();
     anyhow::ensure!(a.workers >= 1 && a.workers <= 8, "--workers must be 1..=8");
     run(&Options {
-        config: a.config,
+        baseline_root: mr_config::Site::load(a.config.as_deref())?.roots.cn_archive,
         universe: a.universe,
         workers: a.workers,
         rebuild: a.rebuild,

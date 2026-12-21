@@ -9,6 +9,7 @@ name = "market-replay-server"
 path = "src/main.rs"
 
 [dependencies]
+mr_config = { path = "../../common/mr_config" }
 anyhow = "1.0"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }

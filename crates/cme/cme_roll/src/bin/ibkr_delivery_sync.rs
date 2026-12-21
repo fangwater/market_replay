@@ -1,7 +1,7 @@
 //! `ibkr-delivery-sync`: scheduled daily sync of IBKR physical delivery cutoffs &
 //! broker liquidation deadlines into PostgreSQL `market_metadata.cme_roll`.
 //!
-//! Run by `market-replay-server` as job `ibkr-delivery-daily` (config/market_replay_server.toml).
+//! Run by `market-replay-server` as job `ibkr-delivery-daily` (config/market_replay.toml).
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use clap::Parser;
@@ -33,13 +33,13 @@ struct Args {
     /// Verified IBKR -> LSEG product mapping CSV.
     #[arg(
         long,
-        default_value = "/home/fanghaizhou/market_replay/config/cme_roll/ibkr_product_map.csv"
+        default_value = "/home/fanghaizhou/market_replay/data/cme_roll/ibkr_product_map.csv"
     )]
     product_map: PathBuf,
     /// Optional risk_days.csv for automated cross-check.
     #[arg(
         long,
-        default_value = "/home/fanghaizhou/market_replay/config/cme_roll/risk_days.csv"
+        default_value = "/home/fanghaizhou/market_replay/data/cme_roll/risk_days.csv"
     )]
     risk_days: PathBuf,
     /// PostgreSQL URL (defaults to $IBKR_DELIVERY_DATABASE_URL, $LSEG_OI_DATABASE_URL, or local market_metadata socket).

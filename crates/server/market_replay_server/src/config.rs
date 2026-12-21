@@ -1,70 +1,47 @@
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{NaiveTime, Weekday};
-use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The server's view of `config/market_replay.toml`: listeners, the
+/// reference APIs, and the service/job table with every path resolved.
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Run history and per-process logs.
     pub state_dir: PathBuf,
     /// Private KEY=VALUE file (mode 600) loaded into the server environment
     /// and therefore inherited by every child (DingTalk, admin token).
-    #[serde(default)]
     pub env_file: Option<PathBuf>,
     pub http: Http,
-    /// `cn-kline-server` config (gRPC `listen`, baseline root, roll dir).
-    pub cn_market: CnMarket,
     /// Reference data (OpenCTP fees, ticks, sessions) API, served in-process.
-    /// Omit to leave :8765 to the Python service.
-    #[serde(default)]
     pub reference: Option<Reference>,
     /// CME historical definitions and status on the shared HTTP listener.
-    #[serde(default)]
     pub cme_reference: Option<CmeReference>,
-    /// Read-only dashboard 数据处理进度与品种查询 (`data_dashboard`): UI at
-    /// `/`, JSON at `/api/dashboard/*`. Omit to serve without it.
-    #[serde(default)]
-    pub dashboard: Option<Dashboard>,
-    #[serde(default)]
     pub backtest: Option<Dashboard>,
-    #[serde(default, rename = "service")]
     pub services: Vec<Service>,
-    #[serde(default, rename = "job")]
     pub jobs: Vec<Job>,
+    pub site: mr_config::Site,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Http {
     pub listen: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CnMarket {
-    pub config: PathBuf,
 }
 
 /// `cn_reference` API: Rust owns the listen port; paths it does not handle
 /// (web UI, announcements, message fees, fee estimates, imports) are proxied
 /// to the Python process at `fallback`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Reference {
     pub listen: String,
     pub fallback: String,
     /// KEY=VALUE file with CN_FUTURES_REF_DATABASE_URL (the Python `.env`),
     /// used when the variable is not in the environment.
-    #[serde(default)]
     pub env_file: Option<PathBuf>,
-    #[serde(default = "d_ref_schema")]
     pub schema: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct CmeReference {
     pub parsed_dir: PathBuf,
 }
@@ -73,80 +50,53 @@ fn d_ref_schema() -> String {
     "cn_futures_reference".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Dashboard {
-    /// `config/data_dashboard.toml` (its `listen` is ignored here).
     pub config: PathBuf,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Command {
     pub cwd: PathBuf,
     pub command: PathBuf,
-    #[serde(default)]
     pub args: Vec<String>,
-    #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
 
 /// Long-running child, restarted with backoff when it exits.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Service {
     pub name: String,
-    #[serde(default = "yes")]
     pub enabled: bool,
     pub description: String,
-    #[serde(flatten)]
     pub run: Command,
     /// SIGTERM -> SIGKILL grace period on stop.
-    #[serde(default = "d_stop")]
     pub stop_timeout_s: u64,
 }
 
 /// One-shot task started on a daily schedule (or from the page). Jobs run
 /// one at a time through a single queue.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Job {
     pub name: String,
-    #[serde(default = "yes")]
     pub enabled: bool,
     pub description: String,
-    #[serde(flatten)]
     pub run: Command,
     pub schedule: Schedule,
-    #[serde(default = "d_timeout")]
     pub timeout_minutes: u64,
-    #[serde(default = "d_stop")]
     pub stop_timeout_s: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Schedule {
     /// IANA zone, e.g. "Asia/Shanghai" or "UTC".
     pub tz: String,
     /// Local start times "HH:MM".
     pub at: Vec<String>,
     /// Optional weekday filter ("Mon".."Sun"); empty = every day.
-    #[serde(default)]
     pub weekdays: Vec<String>,
     /// Optional day-of-month filter (1..=28); empty = every day.
-    #[serde(default)]
     pub month_days: Vec<u32>,
-}
-
-fn yes() -> bool {
-    true
-}
-fn d_stop() -> u64 {
-    30
-}
-fn d_timeout() -> u64 {
-    12 * 60
 }
 
 impl Schedule {
@@ -175,15 +125,81 @@ impl Schedule {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)
-            .with_context(|| format!("parse {path:?}"))?;
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::from_site(mr_config::Site::load(path)?)
+    }
+
+    pub fn from_site(site: mr_config::Site) -> Result<Self> {
+        let repo = site.repo();
+        let env: Vec<(String, String)> = site.child_env();
+        let command = |run: &mr_config::Command| Command {
+            cwd: site.cwd(run),
+            command: site.resolve(&run.command),
+            args: site.args(run),
+            env: env.iter().cloned().chain(run.env.clone()).collect(),
+        };
+        let services = site
+            .services
+            .iter()
+            .map(|s| Service {
+                name: s.name.clone(),
+                enabled: s.enabled,
+                description: s.description.clone(),
+                run: command(&s.run),
+                stop_timeout_s: s.stop_timeout_s,
+            })
+            .collect();
+        let jobs = site
+            .jobs
+            .iter()
+            .map(|j| Job {
+                name: j.name.clone(),
+                enabled: j.enabled,
+                description: j.description.clone(),
+                run: command(&j.run),
+                schedule: Schedule {
+                    tz: j.tz.clone(),
+                    at: j.at.clone(),
+                    weekdays: j.weekdays.clone(),
+                    month_days: j.month_days.clone(),
+                },
+                timeout_minutes: j.timeout_minutes,
+                stop_timeout_s: j.stop_timeout_s,
+            })
+            .collect();
+        let cfg = Config {
+            state_dir: site.state_dir.clone(),
+            env_file: site.env_file.clone(),
+            http: Http {
+                listen: format!("0.0.0.0:{}", site.ports.http),
+            },
+            reference: Some(Reference {
+                listen: format!("0.0.0.0:{}", site.ports.reference),
+                fallback: format!("http://127.0.0.1:{}", mr_config::REFERENCE_FALLBACK_PORT),
+                env_file: Some(repo.join("reference/.env")),
+                schema: d_ref_schema(),
+            }),
+            cme_reference: Some(CmeReference {
+                parsed_dir: repo.join("reference_cme/parsed"),
+            }),
+            backtest: site.backtest.as_ref().map(|b| Dashboard {
+                config: site.resolve(&b.config),
+            }),
+            services,
+            jobs,
+            site,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
         let mut names = BTreeSet::new();
-        for n in cfg
+        for n in self
             .services
             .iter()
             .map(|s| &s.name)
-            .chain(cfg.jobs.iter().map(|j| &j.name))
+            .chain(self.jobs.iter().map(|j| &j.name))
         {
             ensure!(
                 !n.is_empty()
@@ -195,7 +211,7 @@ impl Config {
                 bail!("duplicate service/job name {n}");
             }
         }
-        for j in &cfg.jobs {
+        for j in &self.jobs {
             j.schedule.zone()?;
             ensure!(
                 !j.schedule.times()?.is_empty(),
@@ -209,7 +225,7 @@ impl Config {
                 j.name
             );
         }
-        Ok(cfg)
+        Ok(())
     }
 }
 

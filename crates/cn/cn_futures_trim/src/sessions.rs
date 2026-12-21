@@ -294,6 +294,23 @@ impl SessionMatcher<'_> {
     }
 }
 
+/// `_provenance/continuous_sessions.json` of a trimmed archive: the snapshot
+/// a trim requested and exactly what it got. Trim refuses a root whose
+/// recorded `session_identity` differs.
+pub fn provenance_record(
+    session_api: &str,
+    requested_as_of: Option<&str>,
+    sessions: &ContinuousSessions,
+) -> Value {
+    json!({
+        "tool": "trim_cn_futures_continuous_sessions",
+        "session_api": session_api,
+        "requested_session_as_of": requested_as_of,
+        "session_identity": sessions.identity(),
+        "session_response": sessions.provenance(),
+    })
+}
+
 pub fn reference_venue(exchange_dir: &str) -> Result<&'static str> {
     match exchange_dir.trim().to_ascii_lowercase().as_str() {
         "ccfx" => Ok("CFFEX"),

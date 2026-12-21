@@ -38,20 +38,20 @@
 
 ## 命令行用法
 
-配置文件：[config/cn_options_1min.toml](../config/cn_options_1min.toml)，状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。
+配置文件：[config/market_replay.toml](../config/market_replay.toml) 的 `[cn_options]`（推导规则见 [config.md](config.md)），状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。
 
 ```bash
 # 历史日包回补 (TradDay <= cutoff_day；可加 --exchange ccfx 仅补单交易所，不改写 state_file)
-cn-options-1min backfill-hist --config config/cn_options_1min.toml --workers 6
+cn-options-1min backfill-hist --workers 6
 
 # 每日 MDL 回补 (TradDay > cutoff_day；可加 --exchange ccfx 仅补单交易所)
-cn-options-1min backfill-daily --config config/cn_options_1min.toml --workers 4
+cn-options-1min backfill-daily --workers 4
 
 # 盘后增量日更（含钉钉通知，供 market-replay-server 定时调度）
-cn-options-1min run --config config/cn_options_1min.toml
+cn-options-1min run
 
 # 重叠日两层逐行对账（含商品五所与中金所股指）
-cn-options-1min verify-overlap --config config/cn_options_1min.toml --day 2026-08-03
+cn-options-1min verify-overlap --day 2026-08-03
 ```
 
 ## 主力月期权比值底表

@@ -845,7 +845,9 @@ dependencies = [
  "chrono-tz 0.10.4",
  "clap",
  "cn_futures_l2",
+ "cn_futures_trim",
  "dingtalk",
+ "mr_config",
  "serde",
  "serde_json",
  "tempfile",
@@ -945,6 +947,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "mr_config",
  "parquet",
  "rayon",
  "serde",
@@ -971,6 +974,7 @@ dependencies = [
  "csv",
  "futures-util",
  "mdl_replay",
+ "mr_config",
  "prost",
  "reqwest",
  "rocksdb",
@@ -1007,6 +1011,7 @@ dependencies = [
  "chrono-tz 0.10.4",
  "clap",
  "dingtalk",
+ "mr_config",
  "parquet",
  "rayon",
  "reqwest",
@@ -1285,6 +1290,7 @@ dependencies = [
  "chrono-tz 0.10.4",
  "clap",
  "csv",
+ "mr_config",
  "reqwest",
  "serde",
  "serde_json",
@@ -2488,6 +2494,7 @@ dependencies = [
  "dingtalk",
  "flate2",
  "lseg_delivery",
+ "mr_config",
  "parquet",
  "reqwest",
  "serde",
@@ -2572,6 +2579,7 @@ dependencies = [
  "cn_reference",
  "data_dashboard",
  "libc",
+ "mr_config",
  "serde",
  "serde_json",
  "tempfile",
@@ -2604,6 +2612,7 @@ dependencies = [
  "clap",
  "memchr",
  "memmap2 0.9.12",
+ "mr_config",
  "serde",
  "serde_json",
  "tempfile",
@@ -2676,6 +2685,16 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mr_config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

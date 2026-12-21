@@ -13,8 +13,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import tomllib
 from collections import defaultdict
+
+if __package__:
+    from . import mr_config
+else:
+    import mr_config
 
 
 PROVENANCE = Path("_provenance/hfq")
@@ -179,8 +183,9 @@ def build(root, stage, roll, raw, through, exporter, workers, staged, rebuild):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--exporter", type=Path, required=True)
+    parser.add_argument("--config", type=Path,
+                        help="config/market_replay.toml (default: $MARKET_REPLAY_CONFIG)")
+    parser.add_argument("--exporter", type=Path, help="default: export_hfq_1min of the current release")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--rebuild", action="store_true")
     parser.add_argument("--staged-root", type=Path)
@@ -188,7 +193,10 @@ def main():
     args = parser.parse_args()
     if bool(args.staged_root) != bool(args.roll_snapshot) or args.workers < 1:
         parser.error("provide both staged inputs together, with a positive worker count")
-    cfg = tomllib.loads(args.config.read_text())
+    site = mr_config.load(args.config)
+    cfg = mr_config.cn_daily(site)
+    if args.exporter is None:
+        args.exporter = Path(mr_config.env(site)["MR_BIN"]) / "export_hfq_1min"
     raw = Path(cfg["baseline_root"])
     root = raw.with_name("baseline_data_1min_hfq")
     state = Path(cfg["state_file"])

@@ -16,12 +16,14 @@
 set -euo pipefail
 export TZ=Asia/Shanghai
 shopt -s nullglob
-DEPLOY=/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin
+# Roots from config/market_replay.toml (MR_* is set by market-replay-server).
+[[ -n "${MR_BIN:-}" ]] || eval "$(python3 "$(dirname "$0")/mr_config.py" env)"
+DEPLOY=$MR_BIN
 BIN="${FILL_BIN:-$DEPLOY/fill_1min_size_buckets}"
-OUT="${SIZE_THRESHOLD_DIR:-/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/size_thresholds}"
-BASE="${BASELINE_ROOT:-/mnt/hdd-raid5-72t/liang_torch/cn_futures_data/baseline_data_1min}"
-RDB="${ROCKSDB_DIR:-/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_l2_rocksdb}"
-DOM="${DOMINANT_DIR:-/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/roll/result}"
+OUT="${SIZE_THRESHOLD_DIR:-$MR_CN_DATA/size_thresholds}"
+BASE="${BASELINE_ROOT:-$MR_CN_ARCHIVE}"
+RDB="${ROCKSDB_DIR:-$MR_CN_DATA/cn_l2_rocksdb}"
+DOM="${DOMINANT_DIR:-$MR_CN_DATA/roll/result}"
 JOBS="${JOBS:-4}"
 (( JOBS >= 1 && JOBS <= 4 )) || JOBS=4
 # Push only problems (a normal month is silent): any script error, or products

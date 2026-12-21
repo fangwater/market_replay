@@ -2,7 +2,7 @@
 
 ## 代码目录与参考项目
 
-- 本项目代码目录：`/home/fanghaizhou/market_replay/crates/cme/lseg_delivery`（代码），`scripts/lseg`、`config/lseg`、`docs/lseg`。
+- 本项目代码目录：`/home/fanghaizhou/market_replay/crates/cme/lseg_delivery`（代码），`scripts/lseg`、`data/lseg`、`docs/lseg`。
 - 实现参考 `/home/fanghaizhou/mkt_signal` 的 Rust/Cargo 项目组织方式和相关代码。
 - 本项目的代码在当前目录编写和维护；参考项目用于查阅和复用设计。
 

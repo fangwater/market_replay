@@ -708,7 +708,7 @@ fn send_bar(
     ));
 }
 
-pub fn check(path: &Path) -> Result<()> {
+pub fn check(path: Option<&Path>) -> Result<()> {
     let market = MarketConfig::load(path)?;
     market
         .minute_cache
@@ -721,7 +721,7 @@ pub fn check(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run(path: &Path) -> Result<()> {
+pub fn run(path: Option<&Path>) -> Result<()> {
     check(path)?;
     let market = MarketConfig::load(path)?;
     let config = market.minute_cache.as_ref().expect("validated");

@@ -38,7 +38,7 @@ lseg/<交易所小写>/<年份>/<原始RIC>/<YYYYMMDD>/quote.parquet
 
 ## 输入适配与验证
 
-日包表头是 293 列：相对旧 294 列模板新增 `Alias Underlying RIC`，不含 `Vega`／`Rho`。项目专用 `config/lseg/tas_daily_column_rules.json` 明确认识新字段为可选身份参考信息，保留原始 `#RIC`，不使用别名字段改写或合并身份。为兼容既有固定 294 项规则目录校验，用该字段替换此日包模板不出现的 `Vega` 条目；未出现的旧 `Rho` 仍可识别。其它规则不变，未知字段仍报错。
+日包表头是 293 列：相对旧 294 列模板新增 `Alias Underlying RIC`，不含 `Vega`／`Rho`。项目专用 `data/lseg/tas_daily_column_rules.json` 明确认识新字段为可选身份参考信息，保留原始 `#RIC`，不使用别名字段改写或合并身份。为兼容既有固定 294 项规则目录校验，用该字段替换此日包模板不出现的 `Vega` 条目；未出现的旧 `Rho` 仍可识别。其它规则不变，未知字段仍报错。
 
 每个日包都有独立表头，而原年度分包仅 part 0 有表头。新增 `tas_daily_stage` 仅完成格式适配：完整解压并验证源 gzip、读回压缩源 SHA256 与字节数、每文件只移除首行表头、逐字节复制其余数据行到 zstd、为每个源文件分配独立 part。使用既有 `TasShardManifest`，之后直接复用原 `cme_tas_replay_all`，不复制清洗实现。零字节占位不尝试 gzip 解码，并在高层完成回执中明确标记源缺口。
 

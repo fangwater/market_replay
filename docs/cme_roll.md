@@ -17,7 +17,7 @@
   - `risk.rs`：风险日表；
   - `calendar.rs`：营业日；
   - `contract.rs`：RIC 和交割月的对应关系。
-- 风险日表：[`config/cme_roll/risk_days.csv`](../config/cme_roll/risk_days.csv)，共 1,640 行，每行都带来源。
+- 风险日表：[`data/cme_roll/risk_days.csv`](../data/cme_roll/risk_days.csv)，共 1,640 行，每行都带来源。
 - 证据：`cme_roll_evidence` 生成的输出在 `/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/artifacts/cme_roll_evidence_20261126/`，不进 git。复现方法见第 6 节。
 - OI 数据：PostgreSQL `market_metadata.lseg_open_interest`，见 [lseg/open_interest.md](lseg/open_interest.md)。
 
@@ -148,7 +148,7 @@
 5. **CL 最后交易日：** 交割月前一个月 25 日之前的第 3 个营业日；25 日不是营业日时，取第 4 个。例：CLX26 的 25 日是 10-25（周日），往前数第 4 个营业日是 10-20。
 
 **维护方法：**
-- 服务每看到一个新挂牌的合约，就按上面的规则算出风险日，写进 `config/cme_roll/risk_days.csv`，来源列写 `rule:`。
+- 服务每看到一个新挂牌的合约，就按上面的规则算出风险日，写进 `data/cme_roll/risk_days.csv`，来源列写 `rule:`。
 - CME 每个交割周期发的清算公告（例如 2026 年 3 月美债交割的 Clearing Advisory 26-080）、HRD 或合约页面上的日历，如果能拿到就用来核对，来源一起记下。核对不一致时停止并报出来，不自动采用任何一方。
 - 规则和营业日一旦改动，必须先重新比对全部已审核日期，全部一致才能用。
 - 风险日一律不从 OI 或成交量反推。
@@ -374,7 +374,7 @@ target/release/cme_roll_evidence --out <目录>   # 只读 PostgreSQL 和旧表�
 
 | 文件 | 内容 |
 | --- | --- |
-| `risk_days.csv` | 风险日表，同 `config/cme_roll/risk_days.csv` |
+| `risk_days.csv` | 风险日表，同 `data/cme_roll/risk_days.csv` |
 | `daily.csv` | 每个品种每个交易日的主力、原因、D*、滞后、当前持仓、最佳候选 |
 | `rolls.csv` | 每次换月：原因、风险日、保护日、只用 OI 时的换月日、和旧表的差 |
 | `summary.json` | 汇总：滞后分布、假日拷贝行数、没有风险日的合约、规则与审核日期的核对结果、营业日与交易日的差异、最后持仓日分布 |

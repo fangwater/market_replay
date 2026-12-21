@@ -12,7 +12,7 @@ fi
 if [[ ! -d "$release" ]]; then
   staging=$(mktemp -d "$deploy/releases/.building.XXXXXXXX")
   trap 'rm -r -- "$staging"' EXIT
-  git -C "$repo" archive "$commit" scripts/usstock_replay_server.py scripts/usstock_aggregate_baseline.py \
+  git -C "$repo" archive "$commit" scripts/usstock_replay_server.py scripts/usstock_aggregate_baseline.py scripts/mr_config.py \
     scripts/usstock_raw_daily.py deploy/usstock-replay-requirements.txt | tar -x -C "$staging"
   "$deploy/venv/bin/python" -m pip install -r "$staging/deploy/usstock-replay-requirements.txt"
   # RAW daily binaries, built from a clean worktree of the same commit (never target/release).

@@ -71,9 +71,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(cfg: Config) -> anyhow::Result<Arc<Self>> {
-        let cn_daily = config::CnDaily::load(&cfg.cn.cn_daily_config).map_err(|e| format!("{e:#}"));
-        let mdl =
-            config::MdlReplay::load(&cfg.services.mdl_replay_config).map_err(|e| format!("{e:#}"));
+        let cn_daily: Result<config::CnDaily, String> = Ok(cfg.cn.daily.clone());
+        let mdl: Result<config::MdlReplay, String> = Ok(cfg.services.mdl_replay.clone());
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(8))

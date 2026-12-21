@@ -9,6 +9,7 @@ name = "lseg-daily"
 path = "src/main.rs"
 
 [dependencies]
+mr_config = { path = "../../common/mr_config" }
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }

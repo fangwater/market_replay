@@ -23,8 +23,9 @@ use tokio::sync::watch;
 #[derive(Parser)]
 #[command(name = "market-replay-server")]
 struct Cli {
+    /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
     #[arg(long)]
-    config: PathBuf,
+    config: Option<PathBuf>,
     /// Validate the config and print the schedule, then exit.
     #[arg(long)]
     check: bool,
@@ -32,7 +33,7 @@ struct Cli {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let cfg = config::Config::load(&cli.config)?;
+    let cfg = config::Config::load(cli.config.as_deref())?;
     if let Some(env) = &cfg.env_file {
         if env.exists() {
             let n = config::load_env_file(env)?;
@@ -111,7 +112,7 @@ async fn start_reference(
 
 async fn run(cfg: config::Config) -> Result<()> {
     let (stop_tx, stop_rx) = watch::channel(false);
-    let market_cfg = cn_kline_server::Config::load(&cfg.cn_market.config)?;
+    let market_cfg = cn_kline_server::Config::from_site(&cfg.site)?;
     let grpc_addr: SocketAddr = market_cfg.listen.parse().context("cn_market listen")?;
     // The reference API lives in this process; start it before anything that
     // reads it (cn_market metadata, the dashboard) so there is no ordering
@@ -144,15 +145,15 @@ async fn run(cfg: config::Config) -> Result<()> {
         }
     };
 
-    let mut http = api::router(manager.clone(), cfg.dashboard.is_some());
+    let mut http = api::router(manager.clone(), true);
     if let Some(dominant) = market.http {
         http = http.merge(dominant);
     }
-    if let Some(d) = &cfg.dashboard {
+    {
         // Same port: UI at `/`, `/api/dashboard/*`; the page reads
         // `/api/admin/*` for services and jobs. Its refresher is one task on
         // this runtime, its IO bounded by the dashboard's `io_permits`.
-        let dcfg = data_dashboard::Config::load(&d.config)?;
+        let dcfg = data_dashboard::Config::from_site(&cfg.site)?;
         let state = data_dashboard::AppState::new(dcfg)?;
         data_dashboard::spawn_background(state.clone());
         http = http.merge(data_dashboard::router(state));

@@ -47,7 +47,7 @@
 | 每日 MDL 落盘 | `http://10.61.20.11/users/el01/public/tonglian/data/YYYYMMDD/mdl_13_<id>_0.csv` | `tonglian-idc-pj-deploy` | `2026-07-01` 起（实测已到 `2026-12-01`） | **每日更新** |
 
 - **重叠窗口与切层（2026-11-27 落地商品，2026-12-01 扩展中金所股指）：** 硬切层 `cutoff_day = 2026-07-31`（`<= 2026-07-31` 仅读历史日包，`>= 2026-08-01` 仅读每日 MDL）。重叠日 `2026-08-03` 全 6 所对账显示 `xdce`/`xgfe`/`xsge`/`xsie` 共 671 万行键 100% 一致且 OHLCVA 0 差异，`ccfx` `09:31..=14:57` 全 0 差异（`HO`/`MO` `14:58–14:59` 集合竞价占位行及 `15:00` 收盘撮合价/持仓存在源差异），`xzce` 历史日包在 `15:00` 存在负成交额异常而每日 MDL 正常。
-- **清洗二进制与产物（`crates/cn/cn_options_1min`，bin `cn-options-1min`，配置 `config/cn_options_1min.toml`，文档 [docs/cn_options_1min.md](docs/cn_options_1min.md)）：**
+- **清洗二进制与产物（`crates/cn/cn_options_1min`，bin `cn-options-1min`，配置 `config/market_replay.toml` 的 `[cn_options]`，文档 [docs/cn_options_1min.md](docs/cn_options_1min.md)）：**
   - 输出目录：`/mnt/hdd-raid5-72t/liang_torch/cn_futures_option_data/baseline_data_1min/{exchange}/{PRODUCT}/{TradDay:%Y%m%d}.parquet`（ZSTD、单 Row Group、按 `(contract_id, ts)` 严格升序去重保留最后一条）。
   - 9 列源字段 `contract_id, ts, open, high, low, close, volume, amount, open_interest`，有乘数的品种追加可空 `vwap`。`ts` 为通联右端点 `- 60s`（对齐期货 `baseline_data_1min` 左端点）；商品剔除 `09:00`/`21:00` 集合竞价分钟，中金所股指保留 `09:31..=11:30`、`13:01..=15:00`（剔除 `09:30` 集合竞价分钟，与期货 `ccfx/IF` 240 根 bar 完全对齐），保留连续段内 `volume=0` 行；统一 `XSIE` 历史日包品种前缀为小写以对齐每日 MDL。
   - 状态文件：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/cn_options_1min_state.json`。`cn-options-1min-daily` 由 `market-replay-server` 在上海 18:30 调度。
@@ -64,7 +64,7 @@
 
 文档：[docs/mdl_replay.md](docs/mdl_replay.md)。按交易日或自然日、品种或合约、频道，把 `tonglian_msg` 的行情回放成和公司内网实时转发逐字节一致的 ZMQ 帧（`<topic> || <原行>`）。mkt_signal 的 `cn-futures-pbs --zmq` 只改 endpoint 就能直接消费。
 
-- Release profile 和 mkt_signal 保持一致（`lto="thin"`、`codegen-units=4`、`strip`、`debug=0`）。用 `scripts/build-release.sh` 构建。运行时作为 `market-replay-server` 的服务 `mdl-replay`（默认关闭；在 `config/market_replay_server.toml` 里设 `enabled = true` 后重启服务器）。
+- Release profile 和 mkt_signal 保持一致（`lto="thin"`、`codegen-units=4`、`strip`、`debug=0`）。用 `scripts/build-release.sh` 构建。运行时作为 `market-replay-server` 的服务 `mdl-replay`（默认关闭；在 `config/market_replay.toml` 里设 `enabled = true` 后重启服务器）。
 - 控制面是 ZMQ REQ/ROUTER + JSON，默认 `tcp://127.0.0.1:13100`。每个回放会话一个 XPUB，默认无损（XPUB_NODROP）。
 - 分片缓存在 `/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/mdl_replay_cache/v1/<自然日>/<频道>/`，每个自然日约 8 GB。按自然日 LRU 自动淘汰，上限是 `cache_max_gb`（默认 48，约 6 个交易日）：每次构建后和服务端每 10 分钟各检查一次，10 分钟内用过的日期不淘汰；也可以用 `mdl-replay cache` 或 `{"cmd":"cache"}` 手动触发。NFS 只读。
 - 帧必须原样透传。不得在回放链路里改写、补齐或过滤 CSV 内容；同一频道内保持源文件行序，不按 `LocalTime` 重排。
@@ -75,10 +75,10 @@
 
 期货、期权及其参考数据由 `market-replay-server` 统一管理，数据库 `pg-domestic-futures` 由 PM2 直接管理。2026-12-08 用户要求美股由独立的 PM2 服务 `usstock-replay-server` 处理。说明见 [期货服务](docs/market_replay_server.md) 和 [美股服务](docs/usstock_replay_server.md)。
 
-- **对外接口：** gRPC `cn_market.v1` 在 :18312；HTTP 在 :18313，提供主力合约 API、管理 API `/api/admin/*`，以及数据看板“数据处理进度与品种查询”（`crates/web/data_dashboard`，页面在 `/`，接口 `/api/dashboard/*`，配置 `config/data_dashboard.toml`；`/admin` 跳到看板的“服务与任务”页）。看板严格只读：catalog.sqlite 以 read_only+immutable 打开，PostgreSQL 只走 `default_transaction_read_only` 的 psql，NFS 只做少量 readdir，后台一个任务按固定间隔刷新。页面顶部的“任务进度”表只回答“跑完了没有”（任务、状态、数据到、最近一次结束、下次运行；状态取自 `/api/admin/status`，“数据到”取自各数据集已读取的进度，`size-thresholds-monthly` 另读阈值目录的月份目录列表），“换月”页只读 `/api/v1/dominant`（外加对当天换月品种的一次历史请求，用来取旧合约）；两者都没有新增访问类型。
+- **对外接口：** gRPC `cn_market.v1` 在 :18312；HTTP 在 :18313，提供主力合约 API、管理 API `/api/admin/*`，以及数据看板“数据处理进度与品种查询”（`crates/web/data_dashboard`，页面在 `/`，接口 `/api/dashboard/*`，路径由 `config/market_replay.toml` 推出；`/admin` 跳到看板的“服务与任务”页）。看板严格只读：catalog.sqlite 以 read_only+immutable 打开，PostgreSQL 只走 `default_transaction_read_only` 的 psql，NFS 只做少量 readdir，后台一个任务按固定间隔刷新。页面顶部的“任务进度”表只回答“跑完了没有”（任务、状态、数据到、最近一次结束、下次运行；状态取自 `/api/admin/status`，“数据到”取自各数据集已读取的进度，`size-thresholds-monthly` 另读阈值目录的月份目录列表），“换月”页只读 `/api/v1/dominant`（外加对当天换月品种的一次历史请求，用来取旧合约）；两者都没有新增访问类型。
 - **常驻服务：** CME 参考数据由主进程在 :18313 提供。MCP（:8780）、国内参考数据 Python 页面和按需启用的 `mdl-replay` 是子进程，退出后按退避重启。
 - **国内盘中分钟缓存：** `cn-minute-cache` 由 Market Replay 托管为独立子进程，消费六家交易所的公司 ZMQ 单腿期货行情，把闭合的 baseline_1min 按 Protobuf 写到 NVMe RocksDB。主进程用只读 secondary 从 `GetMinuteBars` 补齐连续缺口。保留一个原生交易日，盘后归档成功后自动清理。见 [盘中分钟缓存](docs/cn_intraday_cache.md)。
-- **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。期货与期权的新任务继续在 `config/market_replay_server.toml` 里加 `[[job]]`。
+- **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。期货与期权的新任务继续在 `config/market_replay.toml` 里加 `[[job]]`。
 - **生产二进制：** 只从 `/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin` 运行，由 `scripts/deploy-release.sh <commit>` 从干净的 checkout 构建。不得让生产配置指向 `target/release`，因为 worktree 和开发构建共用这个目录。
 - 切换前的 PM2 进程列表保存在 `/mnt/nvme-raid0-28t/fanghaizhou/pm2_jlist_before_unify_20261116.json`（权限 600，内含环境变量）。各项目自己的 `ecosystem*.cjs` 和 `pm2-start.sh` 已删除，以免重复启动。
 
@@ -128,7 +128,7 @@
 | `crates/cme/cme_tas_replay` | 从 mkt_signal `7b8d96de` 迁入：CME TAS / LL2 / Raw LL2 回放与 1s/1min/hfq/ylabel 导出 |
 | `crates/usstock/*` | 从 mkt_signal `7b8d96de` 迁入：美股 6 个 crate（TAS/normalised、MBP、RAW、Raw LL2、Nasdaq baseline、聚合）。`usstock_features_1min_hfq` 依赖实盘因子公式，仍留在 mkt_signal 根 crate，等因子公式抽进 core 后再迁 |
 | `config/cme_*`、`config/usstock_*`、`scripts/*cme*`、`scripts/usstock_*`、`scripts/*ll2*`、`tests/scripts/test_cme_*` 等 | 随这些 crate 一起从 mkt_signal 迁入，共 85 个配置、脚本、Python 测试和文档。Python 测试从仓库根目录用 `python3 -m pytest tests/scripts` 运行；`tests/__init__.py` 必须保留，否则 `from scripts.x import ...` 会解析到 `tests/scripts` 上 |
-| `crates/cme/lseg_delivery` | 原 `ly_cme_data` 子项目（2026-11-16 解散并入，见下文"LSEG / CME TAS 交付"）：LSEG/CME TAS tick parquet 导出、只用 LSEG 数据的 K 线与交易状态、改撤回补、SQLite 目录。配套 `scripts/lseg`、`config/lseg`、`docs/lseg` |
+| `crates/cme/lseg_delivery` | 原 `ly_cme_data` 子项目（2026-11-16 解散并入，见下文"LSEG / CME TAS 交付"）：LSEG/CME TAS tick parquet 导出、只用 LSEG 数据的 K 线与交易状态、改撤回补、SQLite 目录。配套 `scripts/lseg`、`data/lseg`、`docs/lseg` |
 | `crates/ref/cme_reference`、`reference_cme/` | CME 参考数据。Rust crate 提供主站的查询和页面，`reference_cme/` 存放离线获取、解析和数据 |
 | `crates/mdl_replay` | 单日 MDL 回放服务 |
 | `crates/web/data_dashboard` | 只读数据看板（库 + 薄的独立二进制 `data-dashboard`），由 `market-replay-server` 挂载：各数据集处理进度、品种中文名查询与合约下钻 |
@@ -186,7 +186,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 
 1. **乘数：** 只能写入 PostgreSQL 的 `domestic_future_product_multipliers`，必须同时有交易所公告和通联成交额恒等式两项证据，并另外写一个增量 SQL 放在 `preprocess/database/`（SO 的是 `domestic_future_product_multipliers_20261115_so.sql`）。不得只凭 OpenCTP 的值写入。
 2. **交易所映射：** 在 `cn_futures_core::segments::exchange_of` 里补上品种。core 的改动只有 mkt_signal 升级 rev 后才会进入实盘。
-3. **时段快照：** 按上面的方法确认新快照只是增加时段，然后升级归档的溯源记录，并修改 `config/cn_daily.toml` 和 `config/cn_kline_server.toml` 里的 `session_as_of`。
+3. **时段快照：** `cn-daily` 每次运行前自动比较：新快照只增加新品种的时段时自动升级归档的溯源记录并发钉钉，已有品种的时段有变化时停下来等人确认（见 [docs/config.md](docs/config.md)）。时段快照只记在归档的 `_provenance` 里，没有配置项；行情服务重启后采用新快照。
 4. **OpenCTP 还没收录时段的新品种（2026-11-26 的 GFEX `LI`，氢氧化锂）：** 在 `crates/ref/cn_reference/src/sessions.rs` 的 `LISTING_ALIASES` 里登记“新品种 ← 参照品种”，同步时才会把参照品种的时段复制为新品种的行（`raw_json` 带 `AliasOf`/`AliasReason`）。必须有证据表明时段相同（如通联当天数据的交易窗口）；OpenCTP 一收录就用它自己的行。登记后重部署并重启服务器，`POST /api/v1/trading-sessions/sync`，再按第 3 步升级 `_provenance`（`continuous_sessions.20261115.json` / `snapshot_upgrade_20261126.json` 是 LI 的记录）。LI 的乘数证据是成交额恒等式和 OpenCTP 合约乘数，交易所公告页当时抓不到，之后要对一下公告。
 5. **没接好也不阻塞：** `cn-daily` 的“导出”或“时段裁剪”报某品种缺已验证乘数 / 缺时段时，只对已在归档里的品种重试这一步，跳过新品种并钉钉“新品种未就绪”（带补齐步骤）；接好后用 `cn-daily run --start D --end D --overwrite` 补跑那一天。不得因此默认乘数。
 
@@ -197,7 +197,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 - **规则：** 见 [docs/cme_roll.md](docs/cme_roll.md)。16 个品种统一按国内 `local_rqdata_rule0` 的方式选主力（持仓超过当前主力 1.1 倍、只往更远月份换、不回切）。
   - **时序：** CME 的 OI 晚一天，用 T−1 的终值决定 T+1；决策时刻是开盘前 5 分钟（16:55 CT）。
   - **期限保护：** 风险日前 1 个交易日强制换月。风险日美债取首次意向日，金属取首次持仓日，外汇、股指、CL 取最后交易日。
-- **风险日表：** `config/cme_roll/risk_days.csv`，每行带来源，由 `cme_roll_evidence` 生成。
+- **风险日表：** `data/cme_roll/risk_days.csv`，每行带来源，由 `cme_roll_evidence` 生成。
   - 营业日 = 周一到周五，去掉美联储假日（周日的顺延到周一，周六的不调休）和耶稣受难日。它不等于 Globex 的交易日：哥伦布日、Juneteenth 等照常交易，但不是营业日。
   - 按规则推算的日期必须和已审核日期全部一致，才能用来补缺。
   - 缺风险日的合约不能成为候选，要报出来。
@@ -238,7 +238,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
     - bin：`lseg_tas_parquet`（原默认 bin `ly_cme_data`）、`lseg_kline`、`lseg_catalog`、`tas_*` 工具，以及 `ib_ric_parquet`（等 IB 导出 crate 接手后删除）。
     - 共用逻辑在库里：`tasdb`（只读打开 TAS RocksDB、事件时间、路径转义、JSON 落盘、sha256）和 `limits`（固定预算）。TAS 记录编解码和 `quote_last` 合并只用 `cme_tas_replay` 里的那一份，不得再复制。
   - Python 在 `scripts/lseg/`，以后逐步改写成 Rust。路径统一从 `lseg_paths.py` 取。测试运行方法：`cd scripts/lseg && ../../reference_cme/.venv/bin/python -m unittest test_*.py`。
-  - 配置在 `config/lseg/`，文档在 `docs/lseg/`。
+  - 配置在 `data/lseg/`，文档在 `docs/lseg/`。
   - 运行状态、证据和报表放在 NVMe 的 `/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/{artifacts,reports}`，不进 git。
 - **历史记录：**
   - 原项目 AGENTS 全文（含逐日历史）归档在 `docs/lseg/agents_history.md`。下面没写到的口径细节以它为准，但其中关于 `ly_cme_run`、LD_PRELOAD 和"禁止服务/定时器"的规定已被本节取代。

@@ -13,7 +13,6 @@ use parquet::file::properties::WriterProperties;
 use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
 use serde::Serialize;
-use serde_json::json;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -374,13 +373,11 @@ fn main() -> Result<()> {
         bail!("no parquet files matched the selected dataset, product, and TradDay range");
     }
 
-    let provenance = json!({
-        "tool": "trim_cn_futures_continuous_sessions",
-        "session_api": args.session_api,
-        "requested_session_as_of": args.session_as_of,
-        "session_identity": sessions.identity(),
-        "session_response": sessions.provenance(),
-    });
+    let provenance = cn_futures_trim::sessions::provenance_record(
+        &args.session_api,
+        args.session_as_of.as_deref(),
+        &sessions,
+    );
     eprintln!(
         "continuous-session trim plan as_of={} sessions={} files={} workers={} dry_run={}",
         sessions.state().as_of,

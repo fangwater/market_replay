@@ -1,5 +1,5 @@
 // market-replay-server serves gRPC :18312 + HTTP :18313 and supervises reference / CME / MCP
-// services and runs the daily jobs; see config/market_replay_server.toml.
+// services and runs the daily jobs; see config/market_replay.toml.
 // Start: pm2 start deploy/pm2/market-replay-server.config.cjs && pm2 save
 module.exports = {
   apps: [{
@@ -7,7 +7,7 @@ module.exports = {
     namespace: "market_replay",
     cwd: "/home/fanghaizhou/market_replay",
     script: "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/market-replay-server",
-    args: "--config /home/fanghaizhou/market_replay/config/market_replay_server.toml",
+    args: "--config /home/fanghaizhou/market_replay/config/market_replay.toml",
     interpreter: "none",
     autorestart: true,
     restart_delay: 5000,

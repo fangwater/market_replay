@@ -9,7 +9,7 @@
 //! - LSEG English: most common per-RIC `reference_description` in
 //!   `ric_catalog.csv`, with the contract-month suffix stripped.
 //! - CN exchanges: the six statutory exchange names.
-//! - Maintained table `config/product_names.toml` ([`ProductNames`]): takes
+//! - Maintained table `data/product_names.toml` ([`ProductNames`]): takes
 //!   priority over all of the above; each entry records its evidence kind.
 use crate::search::{Market, Product};
 use serde::Deserialize;
@@ -348,7 +348,7 @@ struct NamesFile {
     pattern: Vec<NamePattern>,
 }
 
-/// The maintained name table (`config/product_names.toml`).
+/// The maintained name table (`data/product_names.toml`).
 #[derive(Debug, Default)]
 pub struct ProductNames {
     entries: HashMap<(Market, String), NameEntry>,
@@ -453,7 +453,7 @@ impl ProductNames {
     }
 }
 
-pub const PRODUCT_NAMES_LABEL: &str = "品种中文名表 config/product_names.toml";
+pub const PRODUCT_NAMES_LABEL: &str = "品种中文名表 data/product_names.toml";
 
 fn csv_reader(path: &Path) -> anyhow::Result<csv::Reader<std::fs::File>> {
     Ok(csv::ReaderBuilder::new()
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(e["ICEEUSOFT"], "ICE欧洲软商品市场");
     }
 
-    const REPO_NAMES: &str = include_str!("../../../../config/product_names.toml");
+    const REPO_NAMES: &str = include_str!("../../../../data/product_names.toml");
 
     fn product(market: Market, code: &str, cn: Option<&str>) -> Product {
         Product {
@@ -576,7 +576,7 @@ source = "local_record"
     }
 
     /// Every LSEG product without a Chinese name in the 2026-11-16 catalog
-    /// (and CN LR) is covered by `config/product_names.toml`.
+    /// (and CN LR) is covered by `data/product_names.toml`.
     #[test]
     fn repo_table_covers_known_gaps() {
         let t = ProductNames::parse(REPO_NAMES).unwrap();

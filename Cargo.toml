@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core/cn_futures_core",
     "crates/common/dingtalk",
+    "crates/common/mr_config",
     "crates/common/safe_replace",
     "crates/proto/cn_market_proto",
     "crates/cn/cn_daily",

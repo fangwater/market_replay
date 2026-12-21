@@ -7,7 +7,7 @@ module.exports = {
     cwd: root,
     script: `${root}/current/scripts/usstock_replay_server.py`,
     interpreter: `${root}/venv/bin/python`,
-    args: "--config /home/fanghaizhou/market_replay/config/usstock_replay_server.toml serve",
+    args: "--config /home/fanghaizhou/market_replay/config/market_replay.toml serve",
     autorestart: true,
     restart_delay: 5000,
     kill_timeout: 180000,

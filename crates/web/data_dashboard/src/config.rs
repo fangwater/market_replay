@@ -1,5 +1,6 @@
-//! `config/data_dashboard.toml`. Every path is read-only for the dashboard.
-use anyhow::{Context, Result};
+//! Dashboard settings derived from `config/market_replay.toml`. Every path
+//! is read-only for the dashboard.
+use anyhow::Result;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -24,9 +25,8 @@ pub struct Config {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CnConfig {
-    /// The cn-daily config; state_file / log_dir / baseline_root / roll_root /
-    /// msg_root / ready_after are taken from it.
-    pub cn_daily_config: PathBuf,
+    /// The cn-daily paths the dashboard reads.
+    pub daily: CnDaily,
     /// HTTP dominant-contract API of cn-kline-server.
     pub dominant_api: String,
     /// psql binary + socket for the read-only metadata queries.
@@ -65,7 +65,7 @@ pub struct IbConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServicesConfig {
-    pub mdl_replay_config: PathBuf,
+    pub mdl_replay: MdlReplay,
     pub reference_api: String,
 }
 
@@ -79,7 +79,7 @@ pub struct NamesConfig {
     pub ib_matches_csv: PathBuf,
     /// `ib_tas_all_futures_*/ib_futures_snapshot.json` (IB multipliers, names).
     pub ib_snapshot_json: PathBuf,
-    /// Maintained Chinese-name table (`config/product_names.toml`); its
+    /// Maintained Chinese-name table (`data/product_names.toml`); its
     /// entries take priority over the compiled-in names. Optional: when unset
     /// or unreadable the compiled-in names are used (load error shown as a
     /// warning).
@@ -98,14 +98,75 @@ fn d_io_permits() -> usize {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        let cfg: Config = toml::from_str(&text).with_context(|| format!("parse {path:?}"))?;
-        Ok(cfg)
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::from_site(&mr_config::Site::load(path)?)
+    }
+
+    pub fn from_site(site: &mr_config::Site) -> Result<Self> {
+        let delivery = &site.roots.lseg_delivery;
+        let artifacts = site.lseg("artifacts");
+        Ok(Self {
+            listen: d_listen(),
+            workers: d_workers(),
+            io_permits: d_io_permits(),
+            cn: CnConfig {
+                daily: CnDaily {
+                    msg_root: site.cn("msg_http_daily"),
+                    baseline_root: site.roots.cn_archive.clone(),
+                    log_dir: site.cn("logs/cn_daily"),
+                    state_file: site.cn("cn_daily_state.json"),
+                    ready_after: d_ready(),
+                    roll_root: Some(site.cn("roll")),
+                    session_as_of: Some(site.cn_session_as_of()?),
+                },
+                dominant_api: site.dominant_api(),
+                psql: mr_config::PSQL.into(),
+                pg_host: mr_config::PG_SOCKET.into(),
+                pg_port: mr_config::PG_PORT,
+                pg_db: mr_config::PG_DB.into(),
+                pg_user: mr_config::PG_USER.into(),
+                size_thresholds_dir: Some(site.cn("size_thresholds/dominant_by_day")),
+                fundamentals_state: Some(site.cn("fundamentals_runtime/state.json")),
+            },
+            lseg: LsegConfig {
+                catalog: delivery.join("meta/catalog.sqlite"),
+                problems_dir: delivery.join("meta/problems"),
+                lseg_daily_state: site.lseg("runtime/lseg_daily/state.json"),
+            },
+            ib: IbConfig {
+                state: site.lseg("runtime/ib_kline_export/state.json"),
+                contracts_json: site.lseg("runtime/ib_kline_export/ib_contracts.json"),
+                log_dir: site.lseg("logs/ib_kline_daily"),
+                problems_csv: delivery.join("meta/problems/ib_kline/problems.csv"),
+                delivery_state: Some(site.lseg("runtime/ibkr_delivery/state.json")),
+            },
+            services: ServicesConfig {
+                mdl_replay: MdlReplay {
+                    cache_root: site.cn("mdl_replay_cache"),
+                    cache_max_gb: d_cache_gb(),
+                },
+                reference_api: site.reference_api(),
+            },
+            names: NamesConfig {
+                exchange_summary_csv: artifacts
+                    .join(&site.dashboard.lseg_groups)
+                    .join("exchange_summary.csv"),
+                ric_catalog_csv: artifacts
+                    .join(&site.dashboard.lseg_groups)
+                    .join("ric_catalog.csv"),
+                ib_matches_csv: artifacts
+                    .join(&site.dashboard.ib_tas)
+                    .join("all_ib_futures_tas_matches.csv"),
+                ib_snapshot_json: artifacts
+                    .join(&site.dashboard.ib_tas)
+                    .join("ib_futures_snapshot.json"),
+                product_names_toml: Some(site.data("product_names.toml")),
+            },
+        })
     }
 }
 
-/// The subset of `config/cn_daily.toml` the dashboard reads.
+/// The cn-daily paths the dashboard reads.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CnDaily {
     pub msg_root: PathBuf,
@@ -122,14 +183,7 @@ fn d_ready() -> String {
     "16:00".into()
 }
 
-impl CnDaily {
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        toml::from_str(&text).with_context(|| format!("parse {path:?}"))
-    }
-}
-
-/// The subset of `config/mdl_replay.toml` the dashboard reads.
+/// The mdl-replay cache the dashboard reads.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MdlReplay {
     pub cache_root: PathBuf,
@@ -139,11 +193,4 @@ pub struct MdlReplay {
 
 fn d_cache_gb() -> u64 {
     48
-}
-
-impl MdlReplay {
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        toml::from_str(&text).with_context(|| format!("parse {path:?}"))
-    }
 }

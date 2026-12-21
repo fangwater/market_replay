@@ -166,10 +166,111 @@ fn d_host() -> String {
     "market_replay".into()
 }
 
-fn load_config(path: &Path) -> Result<Config> {
-    let cfg: Config =
-        toml::from_str(&fs::read_to_string(path).with_context(|| format!("read {path:?}"))?)
-            .with_context(|| format!("parse {path:?}"))?;
+/// lseg-daily of `config/market_replay.toml`, or with `staging` a private
+/// copy of every writable root under that directory (production raw files are
+/// reused read-only, the catalog is limited to BTC, nothing reaches delivery).
+fn load_config(path: Option<&Path>, staging: Option<&Path>) -> Result<Config> {
+    let site = mr_config::Site::load(path)?;
+    let cfg = match staging {
+        None => config_from_site(&site),
+        Some(root) => staging_config(config_from_site(&site), root),
+    };
+    validate(cfg)
+}
+
+fn config_from_site(site: &mr_config::Site) -> Config {
+    let l = &site.lseg_daily;
+    let w = &l.workers;
+    let work_root = site.lseg("runtime/lseg_daily");
+    Config {
+        remote_root: format!("{}future_daily/normalised/", site.sources.lseg),
+        raw_root: site.roots.lseg_hdd.join("future_daily/normalised"),
+        raw_read_roots: vec![],
+        state_file: work_root.join("state.json"),
+        work_root,
+        db_root: site.lseg("cme_tas_daily"),
+        monthly_db_root: None,
+        merge_compare_root: None,
+        export_root: site.roots.lseg_hdd.join("tas_tick_parquet/lseg_daily"),
+        delivery_root: site.roots.lseg_delivery.clone(),
+        production: true,
+        project: site.roots.lseg_data.clone(),
+        column_rules: site.data("lseg/tas_daily_column_rules.json"),
+        bootstrap_runs: vec![],
+        approved_exchanges: site.lseg(&l.approved_exchanges),
+        hrd: l.hrd.iter().map(|p| site.lseg(p)).collect(),
+        kline_base_plan: site.lseg(&l.kline_base_plan),
+        kline_cache: site.lseg(&l.kline_cache),
+        kline_witnesses: site.lseg(&l.kline_witnesses),
+        bin_dir: None,
+        settle_minutes: d_settle(),
+        hole_wait_hours: d_hole(),
+        max_new_files: 0,
+        nice: d_nice(),
+        workers: Workers {
+            download: w.download,
+            stage: w.stage,
+            replay: w.replay,
+            parse: w.parse,
+            export: w.export,
+            status: w.status,
+            kline: w.kline,
+            kline_groups: w.kline_groups,
+            merge_compaction: two(),
+        },
+        catalog: true,
+        catalog_extra_args: vec![],
+        catalog_prune_expired_status: false,
+        host_tag: site.host_tag(),
+        dashboard_url: Some(site.dashboard_url()),
+        dingtalk_webhook_env: mr_config::DINGTALK_WEBHOOK_ENV.into(),
+        dingtalk_secret_env: mr_config::DINGTALK_SECRET_ENV.into(),
+        open_interest: Some(OpenInterest {
+            database_url: site.database_url(),
+            workers: one(),
+        }),
+    }
+}
+
+/// Staging check: every writable root under `root`, production downloads
+/// reused read-only, BTC-only catalog, no open interest, half the downloads,
+/// binaries from the development build.
+fn staging_config(prod: Config, root: &Path) -> Config {
+    let delivery = root.join("delivery/lseg");
+    Config {
+        raw_read_roots: vec![prod.raw_root.clone()],
+        raw_root: root.join("raw"),
+        work_root: root.join("work"),
+        db_root: root.join("db"),
+        export_root: root.join("export"),
+        state_file: root.join("state.json"),
+        catalog_extra_args: vec![
+            "--product".into(),
+            "BTC".into(),
+            "--output".into(),
+            delivery.join("meta/catalog.sqlite").display().to_string(),
+            "--ib-manifest".into(),
+            root.join("no_ib_contracts.json").display().to_string(),
+        ],
+        delivery_root: delivery,
+        production: false,
+        bin_dir: Some(PathBuf::from(STAGING_BIN_DIR)),
+        host_tag: format!("{} staging", prod.host_tag),
+        dashboard_url: None,
+        open_interest: None,
+        workers: Workers {
+            download: 2,
+            kline_groups: one(),
+            ..prod.workers.clone()
+        },
+        ..prod
+    }
+}
+
+/// Development build used by `--staging-root` checks.
+const STAGING_BIN_DIR: &str = "/mnt/nvme-raid0-28t/fanghaizhou/cargo-target/market_replay/release";
+
+fn validate(cfg: Config) -> Result<Config> {
     let w = &cfg.workers;
     ensure!(
         (1..=8).contains(&w.download)
@@ -205,6 +306,12 @@ fn load_config(path: &Path) -> Result<Config> {
 #[derive(Parser)]
 #[command(name = "lseg-daily", about = "Daily LSEG TAS download -> delivery job")]
 struct Cli {
+    /// Default: $MARKET_REPLAY_CONFIG, else config/market_replay.toml.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Staging check: write every root under this directory instead of production.
+    #[arg(long, global = true)]
+    staging_root: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -213,8 +320,6 @@ struct Cli {
 enum Cmd {
     /// Resume open batches, then deliver newly published files.
     Run {
-        #[arg(long)]
-        config: PathBuf,
         /// Only these product directories (comma separated).
         #[arg(long, value_delimiter = ',')]
         products: Vec<String>,
@@ -236,8 +341,6 @@ enum Cmd {
     /// Merge a month's finished daily DBs into one DB per product, verify
     /// (record counts + klines reproduced in staging), then switch the plan.
     Merge {
-        #[arg(long)]
-        config: PathBuf,
         /// YYYY-MM, or "previous" (the UTC month before today).
         #[arg(long)]
         month: String,
@@ -254,20 +357,12 @@ enum Cmd {
         no_notify: bool,
     },
     /// Show state, open batches and gaps.
-    Status {
-        #[arg(long)]
-        config: PathBuf,
-    },
+    Status,
     /// Send a DingTalk connectivity test.
-    TestNotify {
-        #[arg(long)]
-        config: PathBuf,
-    },
+    TestNotify,
     /// Read-only: resolve every RIC-year under `<delivery>/review/` (rules in venue_fix.rs)
     /// and write `<out>/venue_plan.csv` plus a summary. Changes nothing.
     VenuesPlan {
-        #[arg(long)]
-        config: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
@@ -276,8 +371,6 @@ enum Cmd {
     /// link is verified), then update the driver state and the kline venue overrides.
     /// Without `--apply` it only checks every file and reports.
     VenuesMigrate {
-        #[arg(long)]
-        config: PathBuf,
         /// `venue_plan.csv` from `venues-plan`.
         #[arg(long)]
         plan: PathBuf,
@@ -2118,9 +2211,10 @@ fn status(cfg: &Config) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().cmd {
+    let cli = Cli::parse();
+    let load = || load_config(cli.config.as_deref(), cli.staging_root.as_deref());
+    match cli.cmd {
         Cmd::Run {
-            config,
             products,
             dates,
             no_new,
@@ -2128,7 +2222,7 @@ fn main() -> Result<()> {
             no_notify,
             dry_run,
         } => {
-            let cfg = load_config(&config)?;
+            let cfg = load()?;
             for s in &skip {
                 ensure!(
                     ["kline", "open_interest", "catalog"].contains(&s.as_str()),
@@ -2149,14 +2243,13 @@ fn main() -> Result<()> {
             run(&cfg, &opts, !no_notify && !dry_run)
         }
         Cmd::Merge {
-            config,
             month,
             products,
             dry_run,
             delete_sources,
             no_notify,
         } => {
-            let cfg = load_config(&config)?;
+            let cfg = load()?;
             let month = merge::resolve_month(&month, Utc::now().date_naive())?;
             merge::run(
                 &cfg,
@@ -2169,24 +2262,23 @@ fn main() -> Result<()> {
                 !no_notify && !dry_run,
             )
         }
-        Cmd::Status { config } => status(&load_config(&config)?),
-        Cmd::VenuesPlan { config, out } => venues_plan(&load_config(&config)?, &out),
+        Cmd::Status => status(&load()?),
+        Cmd::VenuesPlan { out } => venues_plan(&load()?, &out),
         Cmd::VenuesMigrate {
-            config,
             plan,
             journal,
             only,
             apply,
         } => venues_migrate(
-            &load_config(&config)?,
+            &load()?,
             &plan,
             &journal,
             &only,
             apply,
             venue_fix::DELIVERY_WRITERS,
         ),
-        Cmd::TestNotify { config } => {
-            let cfg = load_config(&config)?;
+        Cmd::TestNotify => {
+            let cfg = load()?;
             let d =
                 dingtalk::DingTalk::from_env(&cfg.dingtalk_webhook_env, &cfg.dingtalk_secret_env)?
                     .with_context(|| format!("{} is not set", cfg.dingtalk_webhook_env))?;
@@ -2679,24 +2771,19 @@ kline = 1
     }
 
     #[test]
-    fn shipped_configs_load_and_production_needs_flag() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config");
-        let prod = dir.join("lseg_daily.toml");
-        assert!(load_config(&prod).unwrap().production);
-        assert!(
-            !load_config(&dir.join("lseg_daily_staging.toml"))
-                .unwrap()
-                .production
-        );
+    fn shipped_config_loads_and_production_needs_flag() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config/market_replay.toml");
+        let prod = load_config(Some(&path), None).unwrap();
+        assert!(prod.production);
         let t = tempfile::tempdir().unwrap();
-        let path = t.path().join("c.toml");
-        let src = fs::read_to_string(&prod).unwrap();
-        fs::write(
-            &path,
-            src.replace("production = true", "production = false"),
-        )
-        .unwrap();
-        assert!(load_config(&path).is_err());
+        let staging = load_config(Some(&path), Some(t.path())).unwrap();
+        assert!(!staging.production && staging.delivery_root.starts_with(t.path()));
+        assert_eq!(staging.raw_read_roots, vec![prod.raw_root.clone()]);
+        assert!(validate(Config {
+            production: false,
+            ..prod
+        })
+        .is_err());
     }
 
     #[test]
