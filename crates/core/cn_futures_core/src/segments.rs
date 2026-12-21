@@ -91,7 +91,7 @@ pub fn exchange_of(product: &str) -> Option<&'static str> {
         | "L" | "LG" | "LH" | "M" | "P" | "PG" | "PP" | "RR" | "V" | "Y" => "xdce",
         "LC" | "LI" | "PD" | "PS" | "PT" | "SI" => "xgfe",
         "AD" | "AG" | "AL" | "AO" | "AU" | "BR" | "BU" | "CU" | "FU" | "HC" | "NI" | "OP"
-        | "PB" | "RB" | "RU" | "SN" | "SP" | "SS" | "WR" | "ZN" => "xsge",
+        | "PB" | "RB" | "RU" | "SN" | "SP" | "SS" | "WR" | "ZN" | "CM" => "xsge",
         "BC" | "EC" | "LU" | "NR" | "SC" => "xsie",
         "AP" | "CF" | "CJ" | "CY" | "FG" | "JR" | "LR" | "MA" | "OI" | "PF" | "PK" | "PL"
         | "PM" | "PR" | "PX" | "RI" | "RM" | "RS" | "SA" | "SF" | "SH" | "SM" | "SO" | "SR"
