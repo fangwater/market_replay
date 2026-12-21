@@ -31,6 +31,8 @@ ap.add_argument("--only", help="comma list of unit ids (default: all)")
 ap.add_argument("--workers", type=int, default=8)
 ap.add_argument("--producers", type=int, default=4)
 ap.add_argument("--plan", action="store_true", help="print the units (and batches) and exit")
+ap.add_argument("--from-year", type=int, default=0,
+                help="only stream units of this year or later (2026-12-21: the user left 2010-2019 out)")
 ap.add_argument("--batch-units", type=int, default=4,
                 help="stream units run together in one backfill call (one decompressing producer each)")
 ap.add_argument("--batch-gb", type=float, default=1800, help="source bytes of one batch at most (staging)")
@@ -302,6 +304,8 @@ def free_bytes():
 # ------------------------------------------------------------------ main loop
 units = [("daily:%s" % m, "daily", None) for m in ("2026-11", "2026-10", "2026-09", "2026-08", "2026-07", "2026-06")]
 units += stream_units()
+if a.from_year:
+    units = [u for u in units if u[1] == "daily" or int(re.search(r"(20\d\d)", u[0]).group(1)) >= a.from_year]
 if a.only:
     want = set(a.only.split(","))
     units = [u for u in units if u[0] in want]
