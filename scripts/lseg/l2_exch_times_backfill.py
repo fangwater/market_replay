@@ -33,7 +33,7 @@ ap.add_argument("--producers", type=int, default=4)
 ap.add_argument("--plan", action="store_true", help="print the units (and batches) and exit")
 ap.add_argument("--batch-units", type=int, default=4,
                 help="stream units run together in one backfill call (one decompressing producer each)")
-ap.add_argument("--batch-gb", type=float, default=2000, help="source bytes of one batch at most (staging)")
+ap.add_argument("--batch-gb", type=float, default=1800, help="source bytes of one batch at most (staging)")
 a = ap.parse_args()
 STAGE = os.path.join(a.rt, "staging")
 for d in ("done", "logs", "staging"):
@@ -261,24 +261,42 @@ def run_batch(batch, preps):
     return out
 
 
+def staged_bytes(u):
+    d = os.path.join(STAGE, u[0].replace(":", "_"))
+    if not os.path.isdir(d):
+        return 0
+    return sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs)
+
+
 def batches_of(units):
-    """Daily units alone; stream units in batches of the same kind (Raw or Normalized), keeping the
-    newest-first order inside each kind, at most --batch-units and --batch-gb of sources per batch;
-    the batches run newest first (by their newest unit)."""
-    order = {u[0]: i for i, u in enumerate(units)}
+    """Daily units alone. Stream units of one kind (Raw or Normalized, they need different flags)
+    are packed largest first into batches of at most --batch-units and --batch-gb (first fit
+    decreasing), so the big year packages of a batch run side by side instead of one of them
+    reading alone at the end (a year package is one stream with one decompressing thread). Batches
+    whose sources are already staged run first, then the bigger ones."""
     out = [[u] for u in units if u[1] == "daily"]
+    cap = a.batch_gb * 1e9
     for kind in ("norm", "raw"):
-        cur = []
-        for u in [u for u in units if u[1] != "daily" and ("raw" if u[1] == "raw_segments" else "norm") == kind]:
+        members = [u for u in units if u[1] != "daily" and ("raw" if u[1] == "raw_segments" else "norm") == kind]
+        members.sort(key=lambda u: -SIZE.get(u[0], 0))
+        bins = []
+        for u in members:
             size = SIZE.get(u[0], 0)
-            if cur and (len(cur) >= a.batch_units or sum(SIZE.get(x[0], 0) for x in cur) + size > a.batch_gb * 1e9):
-                out.append(cur)
-                cur = []
-            cur.append(u)
-        if cur:
-            out.append(cur)
-    out.sort(key=lambda b: min(order[u[0]] for u in b))
+            for b in bins:
+                if len(b) < a.batch_units and sum(SIZE.get(x[0], 0) for x in b) + size <= cap:
+                    b.append(u)
+                    break
+            else:
+                bins.append([u])
+        out.extend(bins)
+    staged = {u[0]: staged_bytes(u) for b in out for u in b}
+    out.sort(key=lambda b: (-sum(staged[u[0]] for u in b), -sum(SIZE.get(u[0], 0) for u in b)))
     return out
+
+
+def free_bytes():
+    st = os.statvfs(STAGE)
+    return st.f_bavail * st.f_frsize
 
 
 # ------------------------------------------------------------------ main loop
@@ -288,6 +306,20 @@ if a.only:
     want = set(a.only.split(","))
     units = [u for u in units if u[0] in want]
 units = [u for u in units if not os.path.exists(os.path.join(a.rt, "done", u[0].replace(":", "_") + ".json"))]
+if not a.plan and any(u[1] != "daily" for u in units):
+    # units finished by an interrupted batch have their time marker but no done file yet
+    r = subprocess.run([a.bin, "exch-times-status", "--db-root", a.db_root, "--from", "2026-06-01", "--to", "2026-06-01",
+                        "--streams"], capture_output=True, text=True, check=True)
+    timed = {d["stream"] for d in map(json.loads, (l for l in r.stdout.splitlines() if l.startswith("{")))
+             if "stream" in d and d["times"]}
+    for u in units:
+        if u[1] != "daily" and u[0] in timed:
+            with open(os.path.join(a.rt, "done", u[0] + ".json"), "w") as f:
+                json.dump({"status": "ok", "unit": u[0], "note": "time marker present (finished in an interrupted batch)",
+                           "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f, indent=1)
+            shutil.rmtree(os.path.join(STAGE, u[0]), ignore_errors=True)
+            print("already done:", u[0], flush=True)
+    units = [u for u in units if u[1] == "daily" or u[0] not in timed]
 batches = batches_of(units)
 if a.plan:
     for b in batches:
@@ -299,6 +331,10 @@ nxt = {}
 
 
 def prefetch(i):
+    # download only when the batch fits next to what is staged, with a margin for the other users
+    need = sum(max(SIZE.get(u[0], 0) - staged_bytes(u), 0) for u in batches[i])
+    while free_bytes() < need + 300e9 and running.is_set():
+        time.sleep(60)
     res = []
     for u in batches[i]:
         try:
@@ -321,6 +357,7 @@ def record(uid, res):
             json.dump(res, f, indent=1)
 
 
+running = threading.Event()
 th = threading.Thread(target=prefetch, args=(0,)) if batches else None
 if th:
     th.start()
@@ -328,6 +365,7 @@ for i, batch in enumerate(batches):
     th.join()
     got = nxt.pop(i)
     th = None
+    running.set()
     if i + 1 < len(batches):
         th = threading.Thread(target=prefetch, args=(i + 1,))
         th.start()
@@ -346,6 +384,7 @@ for i, batch in enumerate(batches):
             record(uid, res)
     for _, prep in ready:
         shutil.rmtree(prep["dir"], ignore_errors=True)
+    running.clear()
 if th:
     th.join()
 log("end")
