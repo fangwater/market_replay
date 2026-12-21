@@ -35,7 +35,7 @@ use cn_futures_trim::sessions::{reference_venue, ContinuousSessions};
 use cn_market_proto::{SessionWindow, SizeThreshold};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -153,6 +153,9 @@ struct DayState {
     last_manifest: Instant,
     checked: Instant,
     caught_up: bool,
+    /// Products without a row in the session snapshot (a new listing before
+    /// `session_as_of` is upgraded), reported once per day.
+    unscheduled: BTreeSet<String>,
 }
 
 impl DayState {
@@ -169,6 +172,7 @@ impl DayState {
             last_manifest: Instant::now(),
             checked: Instant::now(),
             caught_up: false,
+            unscheduled: BTreeSet::new(),
         }
     }
 }
@@ -653,11 +657,18 @@ impl Live {
             let Some(product) = product_id(&id) else {
                 continue;
             };
-            let c = s.contracts.get_mut(&id).expect("listed");
             let Ok(matcher) = self.sessions.matcher(venue, &product) else {
-                first_error.get_or_insert(format!("no session snapshot for {venue}.{product}"));
+                // Its rows stay unfinished; the exchange's other contracts must
+                // still finish and publish progress (one unlisted product used
+                // to hide every SHFE live minute).
+                if s.unscheduled.insert(product.clone()) {
+                    eprintln!(
+                        "cn-market: no session snapshot for {venue}.{product}; its live segments stay unfinished until session_as_of is upgraded"
+                    );
+                }
                 continue;
             };
+            let c = s.contracts.get_mut(&id).expect("listed");
             let at_break = |ts: i64| matcher.break_end(ts, 180, SESSION_BREAK_SEC);
             let cuts = c.plan_cuts(through_ns, now, caught_up, self.params(), &at_break);
             if cuts.is_empty() {
