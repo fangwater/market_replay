@@ -60,7 +60,7 @@ contract_selection = "near_secondary_oi"
 
 gRPC 历史流按消费速度背压发送，旧客户端 `replay_speed` 配置已删除；行情/报单/撤单/回报的虚拟延迟配置保留。传输快慢不作为撮合时间。
 
-服务端配置片段在 `config/cn_kline_server_replay.example.toml`，发布支持新 RPC 的二进制时再合入生产配置。现有生产配置保持原状，本次不自动发布或重启生产；仍按统一服务器的干净 checkout 发布流程启用新版本。
+服务端启用回放时在行情服务的配置里加 `[replay]`（`msg_root` 为通联 MDL 目录，`cache_root` 为本地缓存目录），发布支持新 RPC 的二进制时再合入生产配置。现有生产配置保持原状，本次不自动发布或重启生产；仍按统一服务器的干净 checkout 发布流程启用新版本。
 
 ## 本机验证（2026-11-17）
 

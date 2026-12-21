@@ -53,7 +53,7 @@ const EXPECTED_DB_NAME: &str = "cme_ll2_1min_rocksdb_all_products";
 #[command(name = "cme_ll2_replay")]
 #[command(about = "Replay every Normalized LL2 RIC as final Depth10 snapshot per UTC minute")]
 struct Args {
-    #[arg(long, default_value = "config/cme_ll2_replay.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     dry_run: bool,

@@ -17,7 +17,7 @@ const SCALE: i128 = 1_000_000_000;
 #[command(name = "usstock_l1_match_audit")]
 #[command(about = "Audit venue-local L1 decrements after US-stock TAS trades")]
 struct Args {
-    #[arg(long, default_value = "config/usstock_l1_match_audit.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     quote_qualifier_contains: Option<String>,

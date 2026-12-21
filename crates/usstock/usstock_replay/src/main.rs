@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[command(name = "usstock_replay")]
 #[command(about = "Replay LSEG US equity TAS gzip files into RocksDB")]
 struct Args {
-    #[arg(long, default_value = "config/usstock_replay.toml")]
+    #[arg(long)]
     config: PathBuf,
 
     /// Diagnostic cap per input gzip file. A capped run is intentionally not watermarked done.

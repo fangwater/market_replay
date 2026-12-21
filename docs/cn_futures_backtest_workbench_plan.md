@@ -25,11 +25,11 @@
 
 `roll_spread.parquet` 在门槛状态切换和每个有报价的秒级采样点记录估算价差及基准。`roll_batches.parquet` 的 `maker_posted` 记录入场估算，`paired_fill` 按已确认首腿实际成交价 FIFO 配对 IOC 成交，保留两笔订单 ID。`roll_spread_cost_cny` 只累计已配对手数相对基准的有符号滑点，正值为成本，手续费单列。`roll_lead_taker_lots` 统计挂单首腿在到达时主动成交的手数。比较时同时查看 `roll_paired_lots`、`unfilled_lots` 和敞口偏离。
 
-运行示例需要 `market_grpc` 对应的回放服务启用 `StreamReplayFrames`。独立测试实例可加载 `config/cn_kline_server_replay.example.toml` 的回放配置。
+运行示例需要 `market_grpc` 对应的回放服务启用 `StreamReplayFrames`。独立测试实例需在行情服务配置里加 `[replay]`（见 [cn_contract_selection](cn_contract_selection.md)）。
 
 ```sh
-cargo run --release -p cn_futures_backtest -- run --config config/cn_backtest_roll.example.toml
-cargo run --release -p cn_futures_backtest -- compare-roll --config config/cn_backtest_roll.example.toml --spread-ticks 0,1,2
+cargo run --release -p cn_futures_backtest -- run --config docs/examples/cn_backtest_roll.toml
+cargo run --release -p cn_futures_backtest -- compare-roll --config docs/examples/cn_backtest_roll.toml --spread-ticks 0,1,2
 ```
 
 ## 当前实现检查点
@@ -41,7 +41,7 @@ cargo run --release -p cn_futures_backtest -- compare-roll --config config/cn_ba
 - 独立实例回放 2026-11-13 的 `rb2701 → rb2705`，每次核对 78,177 帧。示例 09:00–10:00，初始旧约多头 10 手，等名义金额取整得到新约 9 手。0 tick 门槛完成 9 手配对，首腿 8 手被动、1 手主动成交，另平旧约 1 手。配对价差成本 −5 元，全部成交的参考手续费 58.44 元。1 tick 门槛下两腿均未成交。这组参数用于演示同窗口对比。
 - 全仓位文件的多日端到端回测、跨品种费用和换月完成率仍待验收。
 - 任务状态暂用独立目录中的原子 JSON、取消标记和文件锁持久化；与下文原拟 SQLite 的存储方式不同。后续需继续验证领取/取消/崩溃恢复和同名任务唤醒。
-- 生产配置保留原状，接入片段仅放在 `config/cn_backtest_server.example.toml`；未启用回测服务，未发布或重启生产。继续工作时先补齐上述检查，复核本文的设计与实现差异。
+- 生产配置保留原状，接入片段未合入（原 `config/cn_backtest_server.example.toml` 已于 2026-12-21 删除：其 `schedule.at=[]` 会让服务器拒绝启动，见 git 历史）；未启用回测服务，未发布或重启生产。继续工作时先补齐上述检查，复核本文的设计与实现差异。
 
 ## 1. 目标与当前口径
 

@@ -24,7 +24,7 @@ const INPUT_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 #[command(name = "cme_tas_shard")]
 #[command(about = "Split sequential TAS gzip streams into independent zstd CSV shards")]
 struct Args {
-    #[arg(long, default_value = "config/cme_tas_shard.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     max_source_rows: Option<u64>,

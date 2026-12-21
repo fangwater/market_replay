@@ -58,7 +58,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[command(name = "cme_tas_replay_all")]
 #[command(about = "Replay all TAS products into year+product RocksDB")]
 struct Args {
-    #[arg(long, default_value = "config/cme_tas_replay_all.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     max_source_rows: Option<u64>,

@@ -30,7 +30,7 @@ const OUTPUT_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 #[command(name = "cme_ll2_shard")]
 #[command(about = "Split Normalized LL2 gzip streams at RIC/second-safe boundaries")]
 struct Args {
-    #[arg(long, default_value = "config/cme_ll2_shard.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     period: Option<String>,

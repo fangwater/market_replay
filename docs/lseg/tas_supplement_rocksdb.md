@@ -41,7 +41,7 @@ Cargo 通过路径依赖直接复用 `mkt_signal/crates/cme_tas_replay`，两个
 
 ```bash
 cargo build --release -p cme_tas_replay -p lseg_delivery
-cme_tas_shard --config config/lseg/tas_supplement_shard_2026.toml
+cme_tas_shard --config <补充数据 shard 配置>  # 2026 补充已完成合并；原配置 config/lseg/tas_supplement_shard_2026.toml 见 git 历史
 bash scripts/run_tas_supplement_2026.sh
 ```
 

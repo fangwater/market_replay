@@ -19,7 +19,7 @@ use std::time::Instant;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, default_value = "config/cme_raw_ll2_2026_15s.toml")]
+    #[arg(long)]
     config: PathBuf,
     #[arg(long)]
     period: Option<String>,

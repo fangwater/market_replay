@@ -18,7 +18,7 @@ const CF_PREFIX: &str = "us_stock:";
 #[command(name = "usstock_inference_samples")]
 #[command(about = "Read non-inferable Trade examples from US-stock RocksDB")]
 struct Args {
-    #[arg(long, default_value = "config/usstock_inference_samples.toml")]
+    #[arg(long)]
     config: PathBuf,
 }
 
