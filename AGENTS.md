@@ -270,6 +270,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
        - 原文件先拷贝到交付盘以外的备份目录并逐字节核对（`safe_replace`），再改名覆盖。
        - 某个 RIC-日没有普通成交时，删除它的 `trade.parquet`（同样先备份）。
        - 只在 `lseg-daily` 不运行时进行。
+       - 2026-12-21 第一次改写用了过宽的规则，2026-12-22 用 `--redo` 从备份按收窄后的规则重做（同一例外）。
        - 规则和核对见 [docs/lseg/trade_normal_special.md](docs/lseg/trade_normal_special.md) 第 7 节。
 
        **例外（用户 2026-12-21 批准，一次性，目前暂缓）：** 已交付的历史 `trade.parquet` 可以重写一次，用来加 `qualifiers` 列（原样保存源 `Qualifiers`），并改正文件尾里写错的 `quote_semantics`。原有各列的值必须逐列比对、完全一致；原始 `Qualifiers` 和成交行对不上的文件不发布。报价行不加。见 [docs/lseg/trade_types.md](docs/lseg/trade_types.md)。
@@ -280,7 +281,10 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
   - TAS（`normalised`）、Normalized LL2、Raw LL2 和采购目录里的 `raw` 是不同的源，不能混称。生产 RocksDB 只读。
   - `kline.parquet` 只有这 10 列：`ric, ts_utc_ns, open, high, low, close, volume, trade_count, is_ffill, status`。`status` 的取值是 TRADING / SCHEDULED_CLOSED / HALTED / PARTIAL / UNKNOWN。
   - 改撤按 `correction_policy_version=1` 处理，冲销在原生引擎内完成（见证库 `artifacts/tas_trade_witnesses_20261110`，见 `docs/lseg/tas_trade_revisions.md`）。原 237 个 RIC 没有见证库时拒绝重算；比对窗口外的原 Python 文件不改。
-  - 成交分类（2026-12-21 用户定）：只分普通成交和特殊成交两类，不再使用“隐含成交”的概念。规则（S1–S4）、各产物的用法和依据见 [docs/lseg/trade_normal_special.md](docs/lseg/trade_normal_special.md)。
+  - 成交分类（2026-12-21 用户定，2026-12-22 按全历史核对后收窄）：只分普通成交和特殊成交两类，不再使用“隐含成交”的概念。
+    - **只拆三组交易所：** CME 集团、ICE、Eurex，其他交易所的成交全算普通成交。
+    - **CME 的两个条件：** S2 要求 `aggressor=0`；集合竞价规则 S3 只用在纳秒精度的 RIC-日。
+    - 规则、各交易所的问题和依据见 [docs/lseg/trade_normal_special.md](docs/lseg/trade_normal_special.md)。
     - **交付文件已按类别分开：** `trade.parquet` 只有普通成交，特殊成交在 `special.parquet`。每日导出用 `lseg_tas_parquet --split-special`，历史由 `trade_special_split` 一次性改写。
     - **暂不改的：** K 线（读 RocksDB）和 CME 1 分钟底表的历史日期。
     - 调研记录见 `docs/lseg/trade_types.md`。

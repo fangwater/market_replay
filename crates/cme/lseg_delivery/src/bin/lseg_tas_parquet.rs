@@ -127,7 +127,9 @@ struct Args {
     /// Move special trades (`docs/lseg/trade_normal_special.md`, rules S2-S4 of
     /// `lseg_delivery::trade_split`) from trade.parquet into special.parquet.
     /// RIC-day layout only; needs --exchange-map and both trade and special kinds.
-    /// Moved rows of one CF period are held until the special pass (daily use).
+    /// Only the verified venues are split (see trade_split). One RIC-day of trades
+    /// is held to learn its exchange-time precision; moved rows of one CF period
+    /// are held until the special pass (daily use).
     #[arg(long)]
     split_special: bool,
 }
@@ -670,6 +672,45 @@ fn merge_by_ts(a: Vec<(Row, Vec<u8>)>, b: Vec<(Row, Vec<u8>)>) -> Vec<(Row, Vec<
     }
     out
 }
+/// --split-special: classify one RIC-day of trades (its exchange-time precision
+/// decides rule S3), write the normal rows and hold the special rows for the
+/// special pass.
+fn flush_trade_day(
+    a: &Args,
+    rows: Vec<(Row, Vec<u8>)>,
+    moved: &mut BTreeMap<String, Vec<(Row, Vec<u8>)>>,
+    moved_total: &mut u64,
+    report: &mut CfReport,
+) -> Result<()> {
+    let Some((first, _)) = rows.first() else {
+        return Ok(());
+    };
+    let exchange = a
+        .exchanges
+        .get(&first.ric)
+        .context("RIC absent from exchange map")?
+        .clone();
+    let ns = trade_split::nanosecond_day(rows.iter().map(|(r, _)| r.exch_hms_ns));
+    let mut normal = Vec::with_capacity(rows.len());
+    for (row, value) in rows {
+        if trade_split::special_rule(
+            &exchange,
+            row.aggressor,
+            row.bid,
+            row.ask,
+            row.exch_hms_ns,
+            ns,
+        )
+        .is_some()
+        {
+            *moved_total += 1;
+            moved.entry(row.ric.clone()).or_default().push((row, value));
+        } else {
+            normal.push((row, value));
+        }
+    }
+    write_ric_days(a, KIND_CME_TRADE, normal, report)
+}
 /// Write one RIC's ts-ordered rows of `kind` as RIC-day files.
 fn write_ric_days(
     a: &Args,
@@ -741,6 +782,10 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
     let mut moved_total = 0u64;
     let mut special_ric: Option<String> = None;
     let mut special_buf: Vec<(Row, Vec<u8>)> = Vec::new();
+    // --split-special: one RIC-day of trades is held until its exchange-time
+    // precision is known (rule S3 depends on it).
+    let mut trade_day: Option<(String, u64)> = None;
+    let mut trade_buf: Vec<(Row, Vec<u8>)> = Vec::new();
     for kind in a.selected_kinds() {
         let mut read = ReadOptions::default();
         read.fill_cache(false);
@@ -779,29 +824,20 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
                 bail!("invalid Quote second key");
             }
             if split && kind == KIND_CME_TRADE {
-                let exchange = a
-                    .exchanges
-                    .get(&row.ric)
-                    .context("RIC absent from exchange map")?;
-                if trade_split::special_rule(
-                    exchange,
-                    row.aggressor,
-                    row.bid,
-                    row.ask,
-                    row.exch_hms_ns,
-                )
-                .is_some()
+                let day = row.ts_utc_ns / 86_400_000_000_000;
+                if trade_day
+                    .as_ref()
+                    .is_some_and(|(r, d)| r != &row.ric || *d != day)
                 {
-                    moved
-                        .entry(row.ric.clone())
-                        .or_default()
-                        .push((row, value.to_vec()));
-                    moved_total += 1;
-                    previous = Some(key.to_vec());
-                    seen += 1;
-                    iter.next();
-                    continue;
+                    let rows = std::mem::take(&mut trade_buf);
+                    flush_trade_day(a, rows, &mut moved, &mut moved_total, &mut report)?;
                 }
+                trade_day = Some((row.ric.clone(), day));
+                trade_buf.push((row, value.to_vec()));
+                previous = Some(key.to_vec());
+                seen += 1;
+                iter.next();
+                continue;
             }
             if split && kind == KIND_CME_SPECIAL {
                 if special_ric.as_ref() != Some(&row.ric) {
@@ -904,6 +940,11 @@ fn export_cf(db: &DB, name: &str, a: &Args, progress: &AtomicU64) -> Result<CfRe
                 }
                 report.parts.push(p);
             }
+        }
+        if split && kind == KIND_CME_TRADE {
+            let rows = std::mem::take(&mut trade_buf);
+            flush_trade_day(a, rows, &mut moved, &mut moved_total, &mut report)?;
+            trade_day = None;
         }
         if split && kind == KIND_CME_SPECIAL {
             if let Some(cur) = special_ric.take() {
@@ -1197,6 +1238,13 @@ mod tests {
         put(1, &trade("CLZ6", 40, 41, true, 0)); // normal, no direction
         put(1, &trade("CLA7", 50, 51, false, 0)); // only special, sorts first
         put(1, &trade("CLF7", 60, 61, false, 0)); // only special
+                                                  // A millisecond-only RIC-day: no S3, both prints stay normal.
+        put(1, &trade("CLG7", 70, 70_000_000, true, 0));
+        put(1, &trade("CLG7", 80, 80_000_000, true, 1));
+        // Thin book: a quoteless print with an aggressor is on-book (normal).
+        put(1, &trade("HRCF7", 90, 91, false, 1));
+        // Out of scope (INE 2020 has no quotes at all): stays normal.
+        put(1, &trade("SINRF0", 95, 96, false, 0));
         put(2, &special("CLZ6", 20)); // ties with the block: stays first
         put(2, &special("CLZ6", 35));
         let output = folder.join("output");
@@ -1217,12 +1265,13 @@ mod tests {
             "full",
             "--split-special",
         ]);
-        args.exchanges = ["CLZ6", "CLA7", "CLF7"]
+        args.exchanges = ["CLZ6", "CLA7", "CLF7", "CLG7", "HRCF7"]
             .into_iter()
             .map(|r| (r.to_string(), "nymex".to_string()))
             .collect();
+        args.exchanges.insert("SINRF0".into(), "ine".into());
         let report = export_cf(&db, "p:2026:CL", &args, &AtomicU64::new(0)).unwrap();
-        assert_eq!((report.trade_rows, report.special_rows), (2, 6));
+        assert_eq!((report.trade_rows, report.special_rows), (6, 6));
         let mut paths: Vec<String> = report
             .parts
             .iter()
@@ -1232,10 +1281,13 @@ mod tests {
         assert_eq!(
             paths,
             [
+                "lseg/ine/2026/SINRF0/20260601/trade.parquet",
                 "lseg/nymex/2026/CLA7/20260601/special.parquet",
                 "lseg/nymex/2026/CLF7/20260601/special.parquet",
+                "lseg/nymex/2026/CLG7/20260601/trade.parquet",
                 "lseg/nymex/2026/CLZ6/20260601/special.parquet",
                 "lseg/nymex/2026/CLZ6/20260601/trade.parquet",
+                "lseg/nymex/2026/HRCF7/20260601/trade.parquet",
             ]
         );
         for part in &report.parts {

@@ -1,12 +1,19 @@
 //! Normal / special trade classification of the delivered TAS `trade.parquet`
 //! (standard: `docs/lseg/trade_normal_special.md`, user decision 2026-12-21).
 //!
-//! A row of `trade.parquet` is a **special trade** when any of these holds
-//! (S1 is every row of `special.parquet`):
-//! - S2: `bid` and `ask` are both the missing-price sentinel (any exchange);
-//! - S3: CME Group directory (`cme`, `cbot`, `nymex`, `comex`), `aggressor = 0`
-//!   and a present exchange time on a whole millisecond (auction prints);
-//! - S4: `eurex`, `aggressor = 0` (off-book prints, which carry a quote).
+//! Only the verified venues are split: CME Group (`cme`, `cbot`, `nymex`,
+//! `comex`), ICE (`ice_europe`, `ice_us`, `ice_endex`) and Eurex (`eurex`); every
+//! other directory keeps all of `trade.parquet` normal. A row of `trade.parquet`
+//! is a **special trade** when any of these holds (S1 is every row of
+//! `special.parquet`):
+//! - S2a (CME Group): `bid` and `ask` both missing and `aggressor = 0` (blocks;
+//!   thin books also print on-book trades without a quote, those keep an aggressor);
+//! - S2b (ICE, Eurex): `bid` and `ask` both missing (legs, off-book, opening match);
+//! - S3 (CME Group): `aggressor = 0`, a present exchange time on a whole
+//!   millisecond, and the RIC-day has nanosecond exchange times (auction prints;
+//!   on millisecond-only days every print is on a whole millisecond and auctions
+//!   cannot be told apart, so S3 does not apply there);
+//! - S4 (Eurex): `aggressor = 0` (off-book prints, which carry a quote).
 //!
 //! Everything else is a normal trade. The split moves special rows from
 //! `trade.parquet` into `special.parquet` (merged by `ts_utc_ns`, existing
@@ -31,8 +38,10 @@ use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
 pub const CME_GROUP: [&str; 4] = ["cme", "cbot", "nymex", "comex"];
 /// Delivery directory of Eurex (rule S4).
 pub const EUREX: &str = "eurex";
+/// Delivery directories of ICE venues (rule S2b).
+pub const ICE: [&str; 3] = ["ice_europe", "ice_us", "ice_endex"];
 /// Footer value naming the standard the split follows.
-pub const STANDARD: &str = "docs/lseg/trade_normal_special.md (2026-12-21): S1-S4";
+pub const STANDARD: &str = "docs/lseg/trade_normal_special.md (2026-12-22): S1-S4";
 /// Corrected meaning of the quote columns on trade-like files. The exporter's old
 /// text described `quote.parquet`, not the per-trade quote of the source row.
 pub const QUOTE_SEMANTICS: &str =
@@ -72,27 +81,53 @@ impl SpecialRule {
     }
 }
 
-/// The rule that makes a `trade.parquet` row special, if any.
+/// Whether trades of this delivery directory are split at all.
+pub fn in_scope(exchange: &str) -> bool {
+    CME_GROUP.contains(&exchange) || ICE.contains(&exchange) || exchange == EUREX
+}
+
+/// Whether a RIC-day's exchange times are nanosecond precise: at least one
+/// present time is not on a whole millisecond.
+pub fn nanosecond_day(exch_hms_ns: impl IntoIterator<Item = u64>) -> bool {
+    exch_hms_ns
+        .into_iter()
+        .any(|h| h != MISSING_EXCH_HMS_NS && !h.is_multiple_of(1_000_000))
+}
+
+/// The rule that makes a `trade.parquet` row special, if any. `nanosecond_day`
+/// is [`nanosecond_day`] over all trade rows of the row's RIC-day.
 pub fn special_rule(
     exchange: &str,
     aggressor: u8,
     bid: i64,
     ask: i64,
     exch_hms_ns: u64,
+    nanosecond_day: bool,
 ) -> Option<SpecialRule> {
-    if bid == MISSING_PRICE && ask == MISSING_PRICE {
-        return Some(SpecialRule::NoQuote);
-    }
-    if aggressor == 0 {
-        if CME_GROUP.contains(&exchange)
+    let no_quote = bid == MISSING_PRICE && ask == MISSING_PRICE;
+    if CME_GROUP.contains(&exchange) {
+        if aggressor != 0 {
+            return None;
+        }
+        if no_quote {
+            return Some(SpecialRule::NoQuote);
+        }
+        if nanosecond_day
             && exch_hms_ns != MISSING_EXCH_HMS_NS
             && exch_hms_ns.is_multiple_of(1_000_000)
         {
             return Some(SpecialRule::CmeAuction);
         }
-        if exchange == EUREX {
-            return Some(SpecialRule::EurexNoAggressor);
+        return None;
+    }
+    if ICE.contains(&exchange) {
+        return no_quote.then_some(SpecialRule::NoQuote);
+    }
+    if exchange == EUREX {
+        if no_quote {
+            return Some(SpecialRule::NoQuote);
         }
+        return (aggressor == 0).then_some(SpecialRule::EurexNoAggressor);
     }
     None
 }
@@ -197,8 +232,23 @@ fn ts(b: &RecordBatch) -> Result<&UInt64Array> {
     col::<UInt64Array>(b, "ts_utc_ns")
 }
 
-/// Rule of every row (None = normal).
+/// Rule of every row of one RIC-day's trades (None = normal).
 pub fn classify(exchange: &str, b: &RecordBatch) -> Result<Vec<Option<SpecialRule>>> {
+    let ns = nanosecond_day(
+        col::<UInt64Array>(b, "exch_hms_ns")?
+            .values()
+            .iter()
+            .copied(),
+    );
+    classify_with(exchange, b, ns)
+}
+
+/// Rule of every row, with the RIC-day's precision given.
+fn classify_with(
+    exchange: &str,
+    b: &RecordBatch,
+    nanosecond_day: bool,
+) -> Result<Vec<Option<SpecialRule>>> {
     let agg = col::<UInt8Array>(b, "aggressor")?;
     let bid = col::<Int64Array>(b, "bid")?;
     let ask = col::<Int64Array>(b, "ask")?;
@@ -211,6 +261,7 @@ pub fn classify(exchange: &str, b: &RecordBatch) -> Result<Vec<Option<SpecialRul
                 bid.value(i),
                 ask.value(i),
                 hms.value(i),
+                nanosecond_day,
             )
         })
         .collect())
@@ -419,13 +470,19 @@ pub fn check_conservation(
         rows_in == rows_out,
         "row count {rows_in} in, {rows_out} out"
     );
+    let ns = nanosecond_day(
+        col::<UInt64Array>(trade_in, "exch_hms_ns")?
+            .values()
+            .iter()
+            .copied(),
+    );
     ensure!(
-        classify(exchange, &split.trade)?
+        classify_with(exchange, &split.trade, ns)?
             .iter()
             .all(|r| r.is_none()),
         "trade.parquet output still holds a special row"
     );
-    let rules = classify(exchange, trade_in)?;
+    let rules = classify_with(exchange, trade_in, ns)?;
     let key = |b: &RecordBatch, i: usize| -> Result<Vec<String>> {
         b.columns()
             .iter()
@@ -499,33 +556,71 @@ mod tests {
 
     #[test]
     fn rules_by_exchange() {
-        // S2 anywhere.
+        let ns = true;
+        // Out of scope: never special, whatever the row looks like.
+        for ex in ["hkex_futures", "sgx", "ine", "indices", "review", "cfe"] {
+            assert_eq!(special_rule(ex, 0, M, M, 3_000_000, ns), None, "{ex}");
+        }
+        // CME Group S2a: no quote and no aggressor; a quoteless on-book print
+        // with an aggressor (thin book) stays normal.
         assert_eq!(
-            special_rule("ice_europe", 0, M, M, 1),
+            special_rule("nymex", 0, M, M, 5, ns),
             Some(SpecialRule::NoQuote)
         );
+        assert_eq!(special_rule("nymex", 1, M, M, 5, ns), None);
+        // CME Group S3 only on nanosecond days, aggressor 0, whole milliseconds.
         assert_eq!(
-            special_rule("hkex_futures", 1, M, M, 1),
-            Some(SpecialRule::NoQuote)
-        );
-        // One-sided quote is not S2.
-        assert_eq!(special_rule("ice_europe", 1, 5, M, 1), None);
-        // S3 only on CME Group, only aggressor 0, only whole milliseconds.
-        assert_eq!(
-            special_rule("nymex", 0, 1, 2, 3_000_000),
+            special_rule("cbot", 0, 1, 2, 3_000_000, ns),
             Some(SpecialRule::CmeAuction)
         );
-        assert_eq!(special_rule("nymex", 1, 1, 2, 3_000_000), None);
-        assert_eq!(special_rule("nymex", 0, 1, 2, 3_000_001), None);
-        assert_eq!(special_rule("nymex", 0, 1, 2, MISSING_EXCH_HMS_NS), None);
-        assert_eq!(special_rule("ice_europe", 0, 1, 2, 3_000_000), None);
-        // S4 only on Eurex.
+        assert_eq!(special_rule("cbot", 0, 1, 2, 3_000_000, false), None);
+        assert_eq!(special_rule("cbot", 1, 1, 2, 3_000_000, ns), None);
+        assert_eq!(special_rule("cbot", 0, 1, 2, 3_000_001, ns), None);
+        assert_eq!(special_rule("cbot", 0, 1, 2, MISSING_EXCH_HMS_NS, ns), None);
+        // ICE S2b: any print without a quote, with or without aggressor; no S3.
         assert_eq!(
-            special_rule("eurex", 0, 1, 2, 7),
+            special_rule("ice_us", 2, M, M, 1, ns),
+            Some(SpecialRule::NoQuote)
+        );
+        assert_eq!(
+            special_rule("ice_endex", 0, M, M, 1, ns),
+            Some(SpecialRule::NoQuote)
+        );
+        assert_eq!(special_rule("ice_europe", 1, 5, M, 1, ns), None);
+        assert_eq!(special_rule("ice_europe", 0, 1, 2, 3_000_000, ns), None);
+        // Eurex: S2b, then S4.
+        assert_eq!(
+            special_rule("eurex", 1, M, M, 7, ns),
+            Some(SpecialRule::NoQuote)
+        );
+        assert_eq!(
+            special_rule("eurex", 0, 1, 2, 7, ns),
             Some(SpecialRule::EurexNoAggressor)
         );
-        assert_eq!(special_rule("eurex", 2, 1, 2, 7), None);
-        assert_eq!(special_rule("review", 0, 1, 2, 3_000_000), None);
+        assert_eq!(special_rule("eurex", 2, 1, 2, 7, ns), None);
+        // Precision of a RIC-day.
+        assert!(nanosecond_day([3_000_000, 7, MISSING_EXCH_HMS_NS]));
+        assert!(!nanosecond_day([3_000_000, 4_000_000, MISSING_EXCH_HMS_NS]));
+        assert!(!nanosecond_day([]));
+    }
+
+    #[test]
+    fn millisecond_day_keeps_no_aggressor_prints_normal() {
+        // Every time on a whole millisecond: nothing is S3, the block is still S2a.
+        let trade = Loaded {
+            batch: batch(&[
+                (10, 11_000_000, 100, 99, 100, 1),
+                (20, 20_000_000, 100, 99, 101, 0),
+                (30, 31_000_000, 100, M, M, 0),
+            ]),
+            kv: vec![],
+        };
+        let s = split("cbot", &trade, None).unwrap().unwrap();
+        assert_eq!((s.trade.num_rows(), s.special.num_rows()), (2, 1));
+        assert_eq!(s.by_rule, [1, 0, 0]);
+        check_conservation("cbot", &trade.batch, None, &s).unwrap();
+        // Out of scope: nothing to split.
+        assert!(split("ine", &trade, None).unwrap().is_none());
     }
 
     fn batch(rows: &[(u64, u64, i64, i64, i64, u8)]) -> RecordBatch {

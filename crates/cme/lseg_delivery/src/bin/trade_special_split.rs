@@ -18,6 +18,15 @@
 //!   that had no `special.parquet` gets a `special.absent` marker in the backup.
 //!   The user approved this one-off rewrite of the delivered history on 2026-12-21.
 //!   Run it only while no `lseg-daily` task is publishing.
+//! - `--in-place --redo`: walk the backup root instead of the delivery tree, i.e.
+//!   every RIC-day an earlier run changed, and bring it to the current rules from
+//!   the backed-up originals: split again, or restore the originals exactly when
+//!   the current rules find no special trade there (2026-12-22: the first run used
+//!   wider rules, see the standard's section 5).
+//!
+//! A RIC-day is finished when its delivered files carry the current standard in
+//! the footer (`trade_class_standard`), or, for a restored RIC-day, when they are
+//! the originals again (no `trade_class` key).
 //!
 //! Only problems are written (`--report` JSON summary plus a CSV of failed
 //! directories next to it); a failed directory is left untouched.
@@ -47,6 +56,9 @@ struct Args {
     /// Off-delivery directory for the originals (`--in-place`).
     #[arg(long)]
     backup_root: Option<PathBuf>,
+    /// Redo every RIC-day of the backup root under the current rules (`--in-place`).
+    #[arg(long, requires = "in_place")]
+    redo: bool,
     /// First UTC day directory, YYYYMMDD.
     #[arg(long)]
     from: String,
@@ -76,6 +88,7 @@ struct Stats {
     split: u64,
     already_done: u64,
     no_special: u64,
+    restored: u64,
     failed: u64,
     trade_rows_in: u64,
     special_rows_in: u64,
@@ -92,6 +105,8 @@ enum Outcome {
     /// In place: replaced by an earlier run (trade backup present and the
     /// delivered trade.parquet already carries the normal class).
     Finished,
+    /// In place: the current rules find no special trade; originals restored.
+    Restored,
     NoSpecial {
         trade_rows: u64,
         special_rows: u64,
@@ -143,7 +158,10 @@ fn main() -> Result<()> {
             "staging must be off the delivery disk"
         );
     }
-    if args.in_place {
+    // The writer guard protects a delivery tree (one with meta/catalog.sqlite),
+    // not a scratch copy used for testing.
+    let guarded = args.in_place && args.root.join("meta/catalog.sqlite").is_file();
+    if guarded {
         let w = trade_writers();
         ensure!(w.is_empty(), "delivery trade writers are running: {w:?}");
     }
@@ -177,6 +195,7 @@ fn main() -> Result<()> {
             st.dirs += 1;
             match &r {
                 Ok(Outcome::Finished) => st.already_done += 1,
+                Ok(Outcome::Restored) => st.restored += 1,
                 Ok(Outcome::NoSpecial {
                     trade_rows,
                     special_rows,
@@ -286,6 +305,8 @@ fn trade_writers() -> Vec<(u32, String)> {
 #[derive(Clone)]
 struct ArgsRef {
     in_place: bool,
+    guarded: bool,
+    redo: bool,
     root: PathBuf,
     staging: Option<PathBuf>,
     backup_root: Option<PathBuf>,
@@ -298,6 +319,8 @@ impl From<&Args> for ArgsRef {
     fn from(a: &Args) -> Self {
         Self {
             in_place: a.in_place,
+            guarded: a.in_place && a.root.join("meta/catalog.sqlite").is_file(),
+            redo: a.redo,
             root: a.root.clone(),
             staging: a.staging.clone(),
             backup_root: a.backup_root.clone(),
@@ -328,18 +351,24 @@ fn sorted_dirs(dir: &Path) -> Result<Vec<String>> {
 fn walk(a: &ArgsRef, tx: &crossbeam_channel::Sender<Job>) -> Result<()> {
     let (y0, y1) = (&a.from[..4], &a.to[..4]);
     let mut checked = std::time::Instant::now();
-    for ex in sorted_dirs(&a.root)? {
+    // --redo walks the backups: exactly the RIC-days an earlier run changed.
+    let base = if a.redo {
+        a.backup_root.clone().context("--backup-root")?
+    } else {
+        a.root.clone()
+    };
+    for ex in sorted_dirs(&base)? {
         if ex == "meta" || ex.starts_with('.') {
             continue;
         }
         if !a.exchanges.is_empty() && !a.exchanges.contains(&ex) {
             continue;
         }
-        for year in sorted_dirs(&a.root.join(&ex))? {
+        for year in sorted_dirs(&base.join(&ex))? {
             if year.len() != 4 || year.as_str() < y0 || year.as_str() > y1 {
                 continue;
             }
-            let ydir = a.root.join(&ex).join(&year);
+            let ydir = base.join(&ex).join(&year);
             for ric in sorted_dirs(&ydir)? {
                 let rdir = ydir.join(&ric);
                 let days: Vec<String> = if a.from == a.to {
@@ -355,7 +384,7 @@ fn walk(a: &ArgsRef, tx: &crossbeam_channel::Sender<Job>) -> Result<()> {
                         .collect()
                 };
                 for day in days {
-                    if a.in_place && checked.elapsed() >= std::time::Duration::from_secs(30) {
+                    if a.guarded && checked.elapsed() >= std::time::Duration::from_secs(30) {
                         let w = trade_writers();
                         ensure!(
                             w.is_empty(),
@@ -365,7 +394,12 @@ fn walk(a: &ArgsRef, tx: &crossbeam_channel::Sender<Job>) -> Result<()> {
                         checked = std::time::Instant::now();
                     }
                     let rel = PathBuf::from(&ex).join(&year).join(&ric).join(&day);
-                    if a.root.join(&rel).join("trade.parquet").is_file()
+                    let wanted = if a.redo {
+                        true // every backed-up RIC-day, with or without a live trade.parquet
+                    } else {
+                        a.root.join(&rel).join("trade.parquet").is_file()
+                    };
+                    if wanted
                         && tx
                             .send(Job {
                                 exchange: ex.clone(),
@@ -423,15 +457,88 @@ fn originals(a: &ArgsRef, rel: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     Ok((live.join("trade.parquet"), ls.is_file().then_some(ls)))
 }
 
-fn process(a: &ArgsRef, job: &Job) -> Result<Outcome> {
-    if let (true, Some(b)) = (a.in_place, &a.backup_root) {
-        let live = a.root.join(&job.rel).join("trade.parquet");
-        if b.join(&job.rel).join("trade.parquet").is_file()
-            && trade_split::footer_kv(&live)?
-                .contains(&("trade_class".to_string(), "normal".to_string()))
-        {
-            return Ok(Outcome::Finished);
+/// In place: the delivered files already follow the current rules. Split RIC-days
+/// carry the current standard in their footer; restored ones are back to the
+/// original files (no class key on trade.parquet, special.parquet as it was).
+fn finished(a: &ArgsRef, rel: &Path) -> Result<bool> {
+    let Some(b) = &a.backup_root else {
+        return Ok(false);
+    };
+    let bdir = b.join(rel);
+    let live = a.root.join(rel);
+    let (t, s) = (live.join("trade.parquet"), live.join("special.parquet"));
+    if !bdir.join("trade.parquet").is_file() {
+        return Ok(false); // not (fully) replaced by any run yet
+    }
+    let current = (
+        "trade_class_standard".to_string(),
+        trade_split::STANDARD.to_string(),
+    );
+    let class_key = |kv: &[(String, String)]| kv.iter().any(|(k, _)| k == "trade_class");
+    if s.is_file() && trade_split::footer_kv(&s)?.contains(&current) {
+        // Split under the current rules: trade.parquet absent or current too.
+        return Ok(!t.exists() || trade_split::footer_kv(&t)?.contains(&current));
+    }
+    // Restored: original trade.parquet, and special.parquet as originally.
+    let original_special = bdir.join("special.parquet").is_file();
+    Ok(t.is_file()
+        && !class_key(&trade_split::footer_kv(&t)?)
+        && (if original_special {
+            s.is_file() && !class_key(&trade_split::footer_kv(&s)?)
+        } else {
+            !s.exists()
+        }))
+}
+
+/// In place: put the backed-up originals back (the current rules find no special
+/// trade). trade.parquet first, so a row is never missing from both files.
+fn restore(a: &ArgsRef, rel: &Path, trade: &Path, special: Option<&Path>) -> Result<()> {
+    let live = a.root.join(rel);
+    let (t, s) = (live.join("trade.parquet"), live.join("special.parquet"));
+    let put_back = |original: &Path, target: &Path| -> Result<()> {
+        if original == target || (target.is_file() && safe_replace::same_bytes(original, target)?) {
+            return Ok(());
         }
+        let tmp = live.join(format!(
+            ".{}.restore.partial",
+            target.file_name().unwrap().to_string_lossy()
+        ));
+        if tmp.exists() {
+            fs::remove_file(&tmp)?;
+        }
+        backup_copy_any(original, &tmp)?;
+        fs::rename(&tmp, target)?; // the backup keeps the replaced original
+        Ok(())
+    };
+    put_back(trade, &t)?;
+    match special {
+        Some(orig) => put_back(orig, &s)?,
+        None => {
+            if s.exists() {
+                fs::remove_file(&s)?; // created by an earlier run of ours
+            }
+        }
+    }
+    safe_replace::sync_dir(&live);
+    ensure!(
+        safe_replace::same_bytes(trade, &t)?,
+        "{} not restored",
+        t.display()
+    );
+    match special {
+        Some(orig) => ensure!(
+            safe_replace::same_bytes(orig, &s)?,
+            "{} not restored",
+            s.display()
+        ),
+        None => ensure!(!s.exists(), "{} still present", s.display()),
+    }
+    Ok(())
+}
+
+fn process(a: &ArgsRef, job: &Job) -> Result<Outcome> {
+    if a.in_place && finished(a, &job.rel)? {
+        return Ok(Outcome::Finished);
     }
     let (trade_path, special_path) = originals(a, &job.rel)?;
     let trade = trade_split::read(&trade_path)?;
@@ -439,6 +546,14 @@ fn process(a: &ArgsRef, job: &Job) -> Result<Outcome> {
     let trade_rows = trade.batch.num_rows() as u64;
     let special_rows = special.as_ref().map_or(0, |s| s.batch.num_rows() as u64);
     let Some(split) = trade_split::split(&job.exchange, &trade, special.as_ref())? else {
+        let changed_before = a
+            .backup_root
+            .as_ref()
+            .is_some_and(|b| b.join(&job.rel).is_dir());
+        if a.in_place && changed_before {
+            restore(a, &job.rel, &trade_path, special_path.as_deref())?;
+            return Ok(Outcome::Restored);
+        }
         return Ok(Outcome::NoSpecial {
             trade_rows,
             special_rows,
@@ -573,6 +688,26 @@ fn replace(a: &ArgsRef, job: &Job, split: &Split, had_special: bool) -> Result<b
     }
     trade_split::verify(&s_live, &split.special, &split.special_kv)?;
     Ok(false)
+}
+
+/// Create-new copy, fsync and byte comparison into an existing directory.
+fn backup_copy_any(src: &Path, dst: &Path) -> Result<()> {
+    {
+        let mut i = fs::File::open(src)?;
+        let mut o = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(dst)
+            .with_context(|| format!("create {}", dst.display()))?;
+        std::io::copy(&mut i, &mut o)?;
+        o.sync_all()?;
+    }
+    ensure!(
+        safe_replace::same_bytes(src, dst)?,
+        "copy differs: {}",
+        dst.display()
+    );
+    Ok(())
 }
 
 /// Create-new copy, fsync and byte comparison (as `safe_replace` does).
