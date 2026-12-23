@@ -429,7 +429,7 @@ async fn sync_eia(
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let url = eia::xls_url(spec.id);
-        match clients.get_bytes_direct_then_proxy(&url).await {
+        match clients.get_bytes_via_curl(&url, args.timeout_seconds).await {
             Ok(payload) => match eia::parse_eia_series(*spec, &payload.bytes, min_date) {
                 Ok(rows) => {
                     datasets_fetched += 1;
@@ -586,7 +586,7 @@ async fn sync_usda(
     })
 }
 
-async fn run(args: &Args) -> Result<OverallSyncState> {
+async fn run(args: &Args) -> Result<(OverallSyncState, Vec<SourceRunSummary>)> {
     validate_schema_name(&args.schema)?;
     let min_date = NaiveDate::parse_from_str(&args.min_date, "%Y-%m-%d")
         .with_context(|| format!("invalid --min-date {:?}", args.min_date))?;
@@ -694,7 +694,7 @@ async fn run(args: &Args) -> Result<OverallSyncState> {
         write_atomic(&state_path, &serde_json::to_vec_pretty(&state)?)?;
     }
 
-    Ok(state)
+    Ok((state, run_summaries))
 }
 
 #[tokio::main]
@@ -702,14 +702,15 @@ async fn main() {
     env_logger::init();
     let args = Args::parse();
     match run(&args).await {
-        Ok(state) => {
+        Ok((state, run_summaries)) => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&state).unwrap_or_default()
             );
-            let bad: Vec<String> = state
-                .sources
-                .values()
+            // state.sources also carries the last result of sources other jobs own;
+            // alert only on what this run fetched.
+            let bad: Vec<String> = run_summaries
+                .iter()
                 .filter(|s| s.status != "ok" && s.status != "dry_run_ok")
                 .map(|s| {
                     format!(

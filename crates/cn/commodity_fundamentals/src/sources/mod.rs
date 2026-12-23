@@ -67,8 +67,9 @@ impl HttpClients {
         }
     }
 
-    /// Fetches a URL using the genuine system `curl` binary (direct first, proxy fallback).
-    /// Used for FRED's public `fredgraph.csv` endpoint when `$FRED_API_KEY` is unset.
+    /// Fetches a URL with the system `curl` binary (direct connection, with retries).
+    /// Used for FRED's public `fredgraph.csv` endpoint when `$FRED_API_KEY` is unset, and for
+    /// EIA workbooks: since 2026-12-19 eia.gov answers 403 to this program's own User-Agent.
     pub async fn get_bytes_via_curl(
         &self,
         url: &str,
@@ -85,6 +86,8 @@ impl HttpClients {
                 let out = std::process::Command::new("curl")
                     .args([
                         "-fsSL",
+                        "--write-out",
+                        "%{stderr}%header{last-modified}",
                         "--noproxy",
                         "*",
                         "--connect-timeout",
@@ -98,7 +101,7 @@ impl HttpClients {
                 if out.status.success() && !out.stdout.is_empty() {
                     return Ok(FetchedPayload {
                         bytes: out.stdout,
-                        last_modified_utc: None,
+                        last_modified_utc: parse_http_date(&String::from_utf8_lossy(&out.stderr)),
                     });
                 }
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -113,6 +116,12 @@ impl HttpClients {
         .await
         .context("join curl task")?
     }
+}
+
+fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc2822(value.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
 }
 
 async fn fetch_with_retry(
@@ -133,8 +142,7 @@ async fn fetch_with_retry(
                     .headers()
                     .get(reqwest::header::LAST_MODIFIED)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| DateTime::parse_from_rfc2822(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
+                    .and_then(parse_http_date);
                 if status.is_success() {
                     let bytes = resp
                         .bytes()

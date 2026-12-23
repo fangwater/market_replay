@@ -12,6 +12,7 @@
 - 定时调度：[`config/market_replay.toml`](../config/market_replay.toml)
   - `cn-warrants-daily`（上海时间 `17:30`）：拉取国内五大商品交易所日度注册仓单（`--sources eastmoney`）
   - `global-fundamentals-daily`（上海时间 `07:30`）：拉取海外宏观、LME 六金属库存/升贴水、EIA 能源周报与 USDA 农产品供需（`--sources westmetall,fred,eia,usda`）
+  - EIA 用系统 `curl` 直连下载（2026-12-19 起 eia.gov 对本程序自带的 User-Agent 返回 403）。两个任务共用 `state.json`，但只对自己本次拉取的数据源报错和告警
 - 运行目录（NVMe）：`/mnt/nvme-raid0-28t/fanghaizhou/cn_futures_data/fundamentals_runtime/`
   - `snapshots/<source>/<YYYYMMDD>/<dataset>_<sha12>.<ext>`：不可变原始响应快照
   - `state.json`：最近一次同步摘要（按数据源合并保留，`data-dashboard` 只读消费）
