@@ -24,14 +24,21 @@ pub struct ProductMultiplier {
     pub verified: bool,
 }
 
+/// `MR_PSQL` / `MR_PG_SOCKET` come from `[postgres]` through market-replay-server.
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_string())
+}
+
 pub fn load_multiplier_catalog() -> Result<HashMap<String, ProductMultiplier>> {
-    if !Path::new(DEFAULT_PSQL).is_file() {
-        bail!("psql not found: {DEFAULT_PSQL}");
+    let psql = env_or("MR_PSQL", DEFAULT_PSQL);
+    let socket = env_or("MR_PG_SOCKET", DEFAULT_SOCKET);
+    if !Path::new(&psql).is_file() {
+        bail!("psql not found: {psql}");
     }
-    let output = Command::new(DEFAULT_PSQL)
+    let output = Command::new(&psql)
         .args([
             "-h",
-            DEFAULT_SOCKET,
+            socket.as_str(),
             "-p",
             DEFAULT_PORT,
             "-U",

@@ -25,7 +25,8 @@ else:
 
 
 SITE = mr_config.load()
-DATA_ROOT = Path("/mnt/hdd-raid5-72t/liang_torch")
+# cn_futures_option_data/baseline_data_1min sits two levels below the data root.
+DATA_ROOT = Path(SITE["roots"]["cn_option_archive"]).parents[1]
 RUNTIME = Path(SITE["roots"]["cn_data"])
 OUTPUT = DATA_ROOT / "cn_option_factor_1min/futures_guide"
 EXCHANGES = ("ccfx", "xdce", "xgfe", "xsge", "xsie", "xzce")

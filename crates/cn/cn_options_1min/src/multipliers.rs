@@ -16,10 +16,12 @@ pub fn load_multipliers(only_exchange: Option<Exchange>) -> Result<Multipliers> 
         return Ok(result);
     }
 
-    let output = Command::new("/mnt/nvme-raid0-28t/apps/pgsql16/bin/psql")
+    let env_or = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+    let socket = env_or("MR_PG_SOCKET", mr_config::PG_SOCKET);
+    let output = Command::new(env_or("MR_PSQL", mr_config::PSQL))
         .env("PGOPTIONS", "-c default_transaction_read_only=on")
         .args([
-            "-X", "-h", "/mnt/nvme-raid0-28t/fanghaizhou/postgresql/domestic_futures/16/run",
+            "-X", "-h", socket.as_str(),
             "-p", "5433", "-U", "u171", "-d", "market_metadata", "-At", "-F", "\t",
             "-v", "ON_ERROR_STOP=1", "-c",
             "SELECT exchange, product, volume_multiple FROM public.domestic_future_product_multipliers WHERE verified",

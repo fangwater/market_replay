@@ -17,6 +17,7 @@ pub mod hfq;
 pub mod multipliers;
 pub mod size_thresholds;
 pub mod source;
+pub mod window;
 pub mod ylabel_1m;
 
 pub use codec::{

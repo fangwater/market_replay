@@ -223,7 +223,7 @@ pub fn finish_day(db: &L2Db, exchange: Exchange, day: NaiveDate) -> Result<()> {
     Ok(())
 }
 
-fn ensure_cf(db: &L2Db, lock: &Mutex<()>, name: &str) -> Result<()> {
+pub(crate) fn ensure_cf(db: &L2Db, lock: &Mutex<()>, name: &str) -> Result<()> {
     if db.cf_handle(name).is_some() {
         return Ok(());
     }

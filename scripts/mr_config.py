@@ -35,7 +35,7 @@ def repo(site):
 
 
 def env(site):
-    r = site["roots"]
+    r, pg = site["roots"], site.get("postgres", {})
     return {
         ENV_CONFIG: str(site["_path"]),
         "MR_HOST": site["host"],
@@ -45,6 +45,7 @@ def env(site):
         "MR_CN_ARCHIVE": r["cn_archive"],
         "MR_LSEG_DATA": r["lseg_data"],
         "MR_LSEG_DELIVERY": r["lseg_delivery"],
+        **{key: pg[name] for key, name in (("MR_PSQL", "psql"), ("MR_PG_SOCKET", "socket")) if name in pg},
     }
 
 

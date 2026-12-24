@@ -20,7 +20,8 @@ pub const DEFAULT_PATH: &str = "config/market_replay.toml";
 pub const DINGTALK_WEBHOOK_ENV: &str = "CN_FUTURES_DB_DINGTALK_WEBHOOK_URL";
 pub const DINGTALK_SECRET_ENV: &str = "CN_FUTURES_DB_DINGTALK_SECRET";
 
-/// Local PostgreSQL `market_metadata` (read through psql or a URL).
+/// Local PostgreSQL `market_metadata` (read through psql or a URL). `[postgres]`
+/// in the config overrides the first two on hosts with another layout.
 pub const PSQL: &str = "/mnt/nvme-raid0-28t/apps/pgsql16/bin/psql";
 pub const PG_SOCKET: &str = "/mnt/nvme-raid0-28t/fanghaizhou/postgresql/domestic_futures/16/run";
 pub const PG_PORT: u16 = 5433;
@@ -43,6 +44,8 @@ pub struct Site {
     pub ports: Ports,
     pub roots: Roots,
     pub sources: Sources,
+    #[serde(default)]
+    pub postgres: Postgres,
     pub cn_options: CnOptions,
     pub lseg_daily: LsegDaily,
     pub usstock: Usstock,
@@ -99,6 +102,23 @@ pub struct Sources {
     pub tonglian_options_daily: String,
     /// LSEG packages (`future_daily/normalised/`, `stock_daily/{normalised,raw}/`).
     pub lseg: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Postgres {
+    pub psql: PathBuf,
+    /// Unix socket directory.
+    pub socket: PathBuf,
+}
+
+impl Default for Postgres {
+    fn default() -> Self {
+        Self {
+            psql: PSQL.into(),
+            socket: PG_SOCKET.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -331,7 +351,11 @@ impl Site {
 
     /// `postgresql://` URL of [`PG_DB`] over the local socket.
     pub fn database_url(&self) -> String {
-        let socket: String = PG_SOCKET
+        let socket: String = self
+            .postgres
+            .socket
+            .display()
+            .to_string()
             .bytes()
             .map(|b| match b {
                 b'/' => "%2F".to_string(),
@@ -394,6 +418,8 @@ impl Site {
             ("MR_CN_ARCHIVE".into(), p(&self.roots.cn_archive)),
             ("MR_LSEG_DATA".into(), p(&self.roots.lseg_data)),
             ("MR_LSEG_DELIVERY".into(), p(&self.roots.lseg_delivery)),
+            ("MR_PSQL".into(), p(&self.postgres.psql)),
+            ("MR_PG_SOCKET".into(), p(&self.postgres.socket)),
         ]
     }
 }

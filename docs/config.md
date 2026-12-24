@@ -16,7 +16,7 @@ market_replay 只有这一个配置文件（2026-12-21 起）。`market-replay-s
 | 服务和任务的 `cwd` | 默认仓库根目录；相对路径都相对仓库根目录 |
 | 任务时区 | 默认 `Asia/Shanghai`；服务 `stop_timeout_s` 默认 10 秒，任务默认 30 秒；任务 `timeout_minutes` 默认 720 |
 | 钉钉 | 环境变量名固定为 `CN_FUTURES_DB_DINGTALK_WEBHOOK_URL`、`CN_FUTURES_DB_DINGTALK_SECRET`（由 `env_file` 加载）；消息标签为 `market_replay@` 加 `host` 的后两段，如 `market_replay@30.38` |
-| 本机 PostgreSQL `market_metadata` | 代码常量（`mr_config::PSQL`、`PG_SOCKET`、`PG_PORT`、`PG_DB`、`PG_USER`） |
+| 本机 PostgreSQL `market_metadata` | `[postgres]` 的 `psql`、`socket`，不写时用代码常量（`mr_config::PSQL`、`PG_SOCKET`）；端口、库名、用户固定为 `PG_PORT`、`PG_DB`、`PG_USER`。子进程从 `MR_PSQL`、`MR_PG_SOCKET` 读取 |
 | 国内期货时段快照 | 生产归档 `roots.cn_archive/_provenance/continuous_sessions.json` 的 `requested_session_as_of`；实时分钟、盘后裁剪和看板都用它 |
 | cn-daily | `roots.cn_data` 下的 `msg_http_daily`、`cn_l2_rocksdb`、`staging/baseline_data_1min_untrimmed`、`logs/cn_daily`、`cn_daily_state.json`、`roll` |
 | 行情服务（gRPC） | `roots.cn_data` 下的 `msg_http_live`、`live_segments_http`、`zmq_baseline_1min`(`_secondary`)、`size_thresholds`、`roll/result` |
@@ -38,3 +38,9 @@ market_replay 只有这一个配置文件（2026-12-21 起）。`market-replay-s
 ## 一次性任务
 
 历史回填的配置不放在这里：二进制保留 `--config`，需要时按 git 历史里的旧文件写一份临时配置。
+
+## 国内期货生产机 10.61.10.32
+
+国内期货的服务和任务自 2026-12-24 起准备迁到 10.61.10.32，那台机器用 `config/market_replay.cn-10-32.toml`（通过 `--config` 指定）。LSEG、IB、美股留在 172.16.30.38，用 `config/market_replay.toml`。
+
+新机器的 L2 RocksDB 只保留本月和前两个整月：初始数据用 `cn_l2_window copy --from <日期>` 从全量库复制，之后每月 3 日由 `cn-l2-prune-monthly`（`cn_l2_window prune`）裁剪。`replay_meta` 水位全部保留，已裁剪的日期不会被重新回放。

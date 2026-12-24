@@ -62,6 +62,9 @@ struct Config {
     host_tag: String,
     dingtalk_webhook_env: String,
     dingtalk_secret_env: String,
+    /// Size-class thresholds (`dominant_by_day/<YYYYMM>/<PRODUCT>.json`).
+    #[serde(default)]
+    threshold_dir: Option<PathBuf>,
     /// Dominant-contract maintenance (see roll.rs); disabled when unset.
     #[serde(default)]
     roll_root: Option<PathBuf>,
@@ -76,11 +79,15 @@ fn d_roll_start() -> String {
 fn d_roll_rule() -> String {
     "local_rqdata_rule0".into()
 }
+/// `max`, but never more than the CPUs of this host.
+fn host_workers(max: usize) -> usize {
+    std::thread::available_parallelism().map_or(max, |n| n.get().min(max))
+}
 fn d_replay_workers() -> usize {
-    32
+    host_workers(32)
 }
 fn d_workers() -> usize {
-    8
+    host_workers(8)
 }
 fn d_ready() -> String {
     "16:00".into()
@@ -187,6 +194,7 @@ fn config_from_site(site: &mr_config::Site) -> Result<Config> {
         host_tag: site.host_tag(),
         dingtalk_webhook_env: mr_config::DINGTALK_WEBHOOK_ENV.into(),
         dingtalk_secret_env: mr_config::DINGTALK_SECRET_ENV.into(),
+        threshold_dir: Some(site.cn("size_thresholds")),
         roll_root: Some(site.cn("roll")),
         roll_start: d_roll_start(),
         roll_rule: d_roll_rule(),
@@ -444,7 +452,7 @@ fn fill_step(cfg: &Config, first: NaiveDate, last: NaiveDate) -> Step {
     Step {
         name: "大小单分桶",
         bin: "fill_1min_size_buckets",
-        args: vec![
+        args: [
             "--rocksdb-dir".into(),
             cfg.rocksdb_dir.display().to_string(),
             "--root".into(),
@@ -455,8 +463,26 @@ fn fill_step(cfg: &Config, first: NaiveDate, last: NaiveDate) -> Step {
             last.format("%Y-%m-%d").to_string(),
             "--workers".into(),
             cfg.fill_workers.to_string(),
-        ],
+        ]
+        .into_iter()
+        .chain(size_inputs(cfg))
+        .collect(),
     }
+}
+
+/// Threshold files and dominant tables of this site, never the tool's defaults.
+fn size_inputs(cfg: &Config) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(dir) = &cfg.threshold_dir {
+        args.extend(["--threshold-dir".into(), dir.display().to_string()]);
+    }
+    if let Some(root) = &cfg.roll_root {
+        args.extend([
+            "--dominant-dir".into(),
+            root.join("result").display().to_string(),
+        ]);
+    }
+    args
 }
 
 /// The one range this run fills: first and last processed day (the pending days

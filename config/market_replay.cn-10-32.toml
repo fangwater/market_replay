@@ -1,0 +1,153 @@
+# 国内期货生产机 10.61.10.32 的配置（2026-12-24 从 172.16.30.38 迁来）。只跑国内期货
+# 与国内期权；LSEG、IB、美股仍在 172.16.30.38，相关根目录在这里只是占位。
+# 推导规则见 docs/config.md。
+
+host = "10.61.10.32"
+state_dir = "/mnt/data/fanghaizhou/market_replay_server"
+env_file = "/home/u171/.config/market_replay/env"
+
+[ports]
+http = 18313       # 主力合约 API、看板、/api/admin
+grpc = 18312       # cn_market.v1
+reference = 8765   # 国内期货参考数据
+usstock = 18314    # usstock-replay-server 状态页
+
+[roots]
+deploy = "/mnt/data/fanghaizhou/market_replay_deploy"
+cn_data = "/mnt/data/fanghaizhou/cn_futures_data"
+cn_archive = "/mnt/data/fanghaizhou/cn_archive/baseline_data_1min"
+cn_option_archive = "/mnt/data/fanghaizhou/cn_futures_option_data/baseline_data_1min"
+lseg_data = "/mnt/data/fanghaizhou/lseg_data"
+lseg_hdd = "/mnt/data/fanghaizhou/unused/lseg_data"
+lseg_delivery = "/mnt/data/fanghaizhou/unused/lseg_delivery"
+usstock_hdd = "/mnt/data/fanghaizhou/unused/usstock_data"
+usstock_deploy = "/mnt/data/fanghaizhou/usstock_replay_deploy"
+
+[sources]
+tonglian_msg = "http://10.61.20.12/public/data/massive/future-data/tonglian-data/msg_backup/"
+tonglian_zmq = "tcp://10.61.20.12:13005"
+tonglian_options = "http://10.61.20.12/public/data/massive/future-data/tonglian-opt-etf-2009-2025/"
+tonglian_options_daily = "http://10.61.20.11/users/el01/public/tonglian/data/"
+lseg = "http://10.61.20.12/public/users/u158/public/lseg_data/"
+
+[postgres]
+psql = "/mnt/data/fanghaizhou/pgsql16/bin/psql"
+socket = "/mnt/data/fanghaizhou/postgresql/run"
+
+[cn_options]
+cutoff_day = "2026-07-31"
+
+# 已审核的固定产物（都在 roots.lseg_data 下）。
+[lseg_daily]
+approved_exchanges = "artifacts/tas_status_20261109/plan.json"
+hrd = ["cme_causal_roll_inputs_20261023/hrd.csv", "artifacts/ib_tas_all_futures_20261103/supplement_hrd.csv"]
+kline_base_plan = "artifacts/lseg_full_rocksdb_20261112/plan.json"
+kline_cache = "lseg_full_rocksdb_20261112/extract"
+kline_witnesses = "artifacts/tas_trade_witnesses_20261110"
+workers = { download = 4, stage = 4, replay = 8, parse = 8, export = 2, status = 3, kline = 2, kline_groups = 8 }
+
+[usstock]
+start_date = 2026-11-16
+daily_source_start = "2026-08-14"
+daily_first_month = "2026-09-01"
+calendar = "usstock_raw_calendar/nyse_rth_20210628_20271231.csv"   # roots.lseg_data 下
+first_size_reference = "2026-07-01_2026-09-01"                     # usstock_raw_rocksdb 下
+
+# 看板的品种名称来源（roots.lseg_data/artifacts 下的固定产物）。
+[dashboard]
+lseg_groups = "lseg_exchange_groups_20261109"
+ib_tas = "ib_tas_all_futures_20261103"
+
+# 服务与任务：cwd 默认仓库根目录；command 以 bin/ 开头时指当前发布版本；
+# schedule 时区默认 Asia/Shanghai。各程序从环境变量 MARKET_REPLAY_CONFIG 找到本文件。
+[[service]]
+name = "cn-reference-ui"
+description = "国内期货参考数据：网页、公告、报单费、费用估算（Python，仅本机 :18766，由 :8765 转发）"
+cwd = "reference"
+command = "reference/scripts/run-api.sh"
+env = { PYTHONUNBUFFERED = "1", TZ = "Asia/Shanghai", CN_FUTURES_REF_HOST = "127.0.0.1", CN_FUTURES_REF_PORT = "18766" }
+
+[[service]]
+name = "exchange-mcp"
+description = "交易所 MCP（:8780，同机其他用户在用）"
+cwd = "reference"
+command = "/bin/sh"
+args = ["scripts/run-mcp.sh"]
+env = { EXCHANGE_MCP_HOST = "0.0.0.0", EXCHANGE_MCP_PORT = "8780", PYTHONUNBUFFERED = "1", TZ = "UTC" }
+
+[[service]]
+name = "cn-minute-cache"
+description = "国内全市场 ZMQ 已闭合 baseline_1min 缓存"
+command = "bin/cn-minute-cache"
+
+[[job]]
+name = "cn-daily"
+description = "国内期货：RocksDB 回放、1 分钟导出、裁剪、分桶、主力（钉钉）"
+command = "bin/cn-daily"
+args = ["run"]
+at = ["16:30"]
+timeout_minutes = 600
+
+[[job]]
+name = "cn-hfq-daily"
+description = "国内主力连续 1 分钟 HFQ：从已归档分钟和主力表增量更新，换月重算受影响品种"
+command = "/mnt/data/fanghaizhou/venv/bin/python3"
+args = ["scripts/update_cn_hfq.py"]
+at = ["17:00"]
+timeout_minutes = 180
+
+[[job]]
+name = "cn-hfq-bars-daily"
+description = "国内 HFQ 5min/15min/1h/1day 底表：从 1min HFQ 增量聚合，换月重建受影响品种"
+command = "bin/cn-hfq-bars"
+at = ["18:00"]
+timeout_minutes = 120
+
+[[job]]
+name = "cn-options-1min-daily"
+description = "国内商品与股指期权：通联期权合约 1 分钟底表增量归档（钉钉）"
+command = "bin/cn-options-1min"
+args = ["run"]
+at = ["18:30"]
+timeout_minutes = 90
+
+[[job]]
+name = "cn-option-ratio-daily"
+description = "国内期权：按已发布期货主力月和原价配对看涨、看跌，生成 1 分钟比值底表"
+command = "/mnt/data/fanghaizhou/venv/bin/python3"
+args = ["scripts/cn_option_ratio_baseline.py"]
+at = ["18:45"]
+timeout_minutes = 90
+
+[[job]]
+name = "size-thresholds-monthly"
+description = "大小单分类阈值（上个自然月，主力逐日合并）：只读 RocksDB，≤4 个并发，写 size_thresholds/dominant_by_day/<YYYYMM>/<品种>.json；实时 gRPC 和 baseline_data_1min 工序 4 共用"
+command = "scripts/export_size_thresholds.sh"
+at = ["06:00"]
+month_days = [1]
+timeout_minutes = 90
+
+[[job]]
+name = "cn-reference-daily"
+description = "国内期货参考数据：OpenCTP 手续费保证金与连续交易时段同步（钉钉）"
+command = "bin/cn-reference"
+args = ["--env-file", "reference/.env", "sync"]
+at = ["18:15"]
+timeout_minutes = 30
+
+[[job]]
+name = "cn-warrants-daily"
+description = "国内五大商品交易所日度注册仓单（东财 RPT_FUTU_STOCKDATA，直连 no_proxy）-> PostgreSQL commodity_fundamentals（失败发钉钉）"
+command = "bin/commodity-fundamentals-sync"
+args = ["--sources", "eastmoney", "--state-dir", "/mnt/data/fanghaizhou/cn_futures_data/fundamentals_runtime"]
+at = ["17:30"]
+timeout_minutes = 15
+
+[[job]]
+name = "cn-l2-prune-monthly"
+description = "L2 RocksDB 只保留本月和前两个整月；阈值月任务之后运行"
+command = "bin/cn_l2_window"
+args = ["prune", "--months", "2"]
+at = ["05:00"]
+month_days = [3]
+timeout_minutes = 180
