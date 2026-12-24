@@ -84,45 +84,6 @@ command = "/usr/bin/taskset"
 args = ["-c", "0-31", "bin/mdl-replay", "serve"]
 
 [[job]]
-name = "cn-daily"
-description = "国内期货：RocksDB 回放、1 分钟导出、裁剪、分桶、主力（钉钉）"
-command = "bin/cn-daily"
-args = ["run"]
-at = ["16:30"]
-timeout_minutes = 600
-
-[[job]]
-name = "cn-hfq-daily"
-description = "国内主力连续 1 分钟 HFQ：从已归档分钟和主力表增量更新，换月重算受影响品种"
-command = "/usr/bin/python3"
-args = ["scripts/update_cn_hfq.py"]
-at = ["17:00"]
-timeout_minutes = 180
-
-[[job]]
-name = "cn-hfq-bars-daily"
-description = "国内 HFQ 5min/15min/1h/1day 底表：从 1min HFQ 增量聚合，换月重建受影响品种"
-command = "bin/cn-hfq-bars"
-at = ["18:00"]
-timeout_minutes = 120
-
-[[job]]
-name = "cn-options-1min-daily"
-description = "国内商品与股指期权：通联期权合约 1 分钟底表增量归档（钉钉）"
-command = "bin/cn-options-1min"
-args = ["run"]
-at = ["18:30"]
-timeout_minutes = 90
-
-[[job]]
-name = "cn-option-ratio-daily"
-description = "国内期权：按已发布期货主力月和原价配对看涨、看跌，生成 1 分钟比值底表"
-command = "/mnt/nvme-raid0-28t/fanghaizhou/miniforge3/bin/python3"
-args = ["scripts/cn_option_ratio_baseline.py"]
-at = ["18:45"]
-timeout_minutes = 90
-
-[[job]]
 name = "l2-daily"
 description = "L2 250ms：新的 Normalized LL2 日包 -> 洗库 -> 交付 parquet -> 增量目录索引（只在失败时推钉钉）"
 command = "scripts/lseg/run_l2_daily.sh"
@@ -154,35 +115,11 @@ month_days = [2]
 timeout_minutes = 600
 
 [[job]]
-name = "size-thresholds-monthly"
-description = "大小单分类阈值（上个自然月，主力逐日合并）：只读 RocksDB，≤4 个并发，写 size_thresholds/dominant_by_day/<YYYYMM>/<品种>.json；实时 gRPC 和 baseline_data_1min 工序 4 共用"
-command = "scripts/export_size_thresholds.sh"
-at = ["06:00"]
-month_days = [1]
-timeout_minutes = 90
-
-[[job]]
-name = "cn-reference-daily"
-description = "国内期货参考数据：OpenCTP 手续费保证金与连续交易时段同步（钉钉）"
-command = "bin/cn-reference"
-args = ["--env-file", "reference/.env", "sync"]
-at = ["18:15"]
-timeout_minutes = 30
-
-[[job]]
 name = "ibkr-delivery-daily"
 description = "IBKR 实物交割期限与多空强平时间：每日同步全市场在市合约到 PostgreSQL cme_roll 并核对 risk_days（异常/修订发钉钉）"
 command = "bin/ibkr-delivery-sync"
 at = ["00:30"]
 timeout_minutes = 10
-
-[[job]]
-name = "cn-warrants-daily"
-description = "国内五大商品交易所日度注册仓单（东财 RPT_FUTU_STOCKDATA，直连 no_proxy）-> PostgreSQL commodity_fundamentals（失败发钉钉）"
-command = "bin/commodity-fundamentals-sync"
-args = ["--sources", "eastmoney"]
-at = ["17:30"]
-timeout_minutes = 15
 
 [[job]]
 name = "global-fundamentals-daily"
