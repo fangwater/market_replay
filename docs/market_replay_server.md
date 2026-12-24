@@ -1,5 +1,7 @@
 # market-replay-server：统一服务进程
 
+> **国内期货自 2026-12-24 起在 10.61.10.32 运行。** 接口地址、路径对照、L2 保留范围和发布方法以 [生产机说明](cn_production_host.md) 为准；本文中 172.16.30.38 的路径是迁移前的位置。
+
 期货、期权和参考数据由 `market-replay-server` 集中管理（代码 `crates/server/market_replay_server`，配置 `config/market_replay.toml`）。PM2 还直接管理数据库 `pg-domestic-futures` 和独立的美股盘后服务。 [美股服务](usstock_replay_server.md)
 
 ```bash

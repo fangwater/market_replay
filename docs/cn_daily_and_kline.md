@@ -1,5 +1,7 @@
 # 国内期货每日 1 分钟处理与 gRPC kline 服务
 
+> **国内期货自 2026-12-24 起在 10.61.10.32 运行。** 接口地址、路径对照、L2 保留范围和发布方法以 [生产机说明](cn_production_host.md) 为准；本文中 172.16.30.38 的路径是迁移前的位置。
+
 最后更新：2026-12-14。
 
 ## 每日任务 `cn-daily`
@@ -157,8 +159,8 @@ target/release/examples/kline_check http://127.0.0.1:18312 \
   - `result.prev/`：上一次发布。
 - **每日：** `cn-daily` 先对每个交易日、每个交易所提取截面（工序名"主力截面"），并入累积截面后，从 `roll_start` 全量重算到最新交易日（"主力重算"，约 5 秒）。新结果里所有已发布的主力行都必须保持不变，才会原子替换 `result/`，否则停止并发钉钉。钉钉消息里会列出"今日换月"和"明日换月"。
 - **查询（HTTP JSON，不用 gRPC，内网可访问）：** 由 `cn-kline-server` 提供，监听 `0.0.0.0:18313`。
-  - `GET http://172.16.30.38:18313/api/v1/dominant`：每个品种在最新交易日的 `dominant`（当天生效）、`scheduled_next`（收盘后排给下一交易日）、`rolls_next_day`、`last_roll_day`。
-  - `GET http://172.16.30.38:18313/api/v1/dominant/{品种}?start=YYYY-MM-DD&end=YYYY-MM-DD`：逐日历史。
+  - `GET http://10.61.10.32:18313/api/v1/dominant`：每个品种在最新交易日的 `dominant`（当天生效）、`scheduled_next`（收盘后排给下一交易日）、`rolls_next_day`、`last_roll_day`。
+  - `GET http://10.61.10.32:18313/api/v1/dominant/{品种}?start=YYYY-MM-DD&end=YYYY-MM-DD`：逐日历史。
   - **按交易日取名单（2026-11-18）：** `GET /api/v1/dominant?trading_day=YYYYMMDD`，把柜台返回的交易日（比如 CTP 登录返回的 `20261118`）传进来，返回的名单带明确的生效日：
     - 等于 `latest_trading_day`：`source=dominant`，该日生效的主力；
     - 早于它：`source=history`，那天的历史行；

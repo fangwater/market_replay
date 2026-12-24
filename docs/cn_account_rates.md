@@ -1,5 +1,7 @@
 # 国内期货账户费率记录
 
+> **国内期货自 2026-12-24 起在 10.61.10.32 运行。** 接口地址、路径对照、L2 保留范围和发布方法以 [生产机说明](cn_production_host.md) 为准；本文中 172.16.30.38 的路径是迁移前的位置。
+
 最后更新：2026-11-17
 
 由 `market_replay` 的 `cn_reference` 维护，沿用本机 `market_metadata` PostgreSQL 和现有 :8765 服务。账户费率使用独立的 `cn_futures_reference.account_rate_accounts` / `account_rate_observations` 表；OpenCTP 的 `instrument_versions` 继续保存公共参考数据。

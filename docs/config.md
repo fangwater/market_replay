@@ -41,6 +41,4 @@ market_replay 只有这一个配置文件（2026-12-21 起）。`market-replay-s
 
 ## 国内期货生产机 10.61.10.32
 
-国内期货与期权的每日、每月任务自 2026-12-24 起只在 10.61.10.32 运行，钉钉也由它发送；172.16.30.38 不再运行这些任务，本机的国内归档停在最后一次运行的日期。那台机器用 `config/market_replay.cn-10-32.toml`（通过 `--config` 指定）。LSEG、IB、美股留在 172.16.30.38，用 `config/market_replay.toml`。
-
-新机器的 L2 RocksDB 只保留本月和前两个整月：初始数据用 `cn_l2_window copy --from <日期>` 从全量库复制，之后每月 3 日由 `cn-l2-prune-monthly`（`cn_l2_window prune`）裁剪。`replay_meta` 水位全部保留，已裁剪的日期不会被重新回放。
+国内期货与期权的任务自 2026-12-24 起只在 10.61.10.32 运行，配置是 `config/market_replay.cn-10-32.toml`（通过 `--config` 指定）。LSEG、IB、美股留在 172.16.30.38，用 `config/market_replay.toml`。接口、路径、L2 保留和运维见 [生产机说明](cn_production_host.md)。

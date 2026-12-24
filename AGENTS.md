@@ -73,12 +73,14 @@
 
 ## 统一服务进程 market-replay-server（2026-11-16 起）
 
+**国内期货自 2026-12-24 起在 10.61.10.32 运行**（盘后任务、gRPC / HTTP、CTA 信号、CN Manager、钉钉）；接口地址、路径对照、L2 保留范围和发布方法以 [生产机说明](docs/cn_production_host.md) 为准，本文件其他章节里 172.16.30.38 的国内数据路径是迁移前的位置。旧机器上的国内信号和 Manager 不得再启动。
+
 期货、期权及其参考数据由 `market-replay-server` 统一管理，数据库 `pg-domestic-futures` 由 PM2 直接管理。2026-12-08 用户要求美股由独立的 PM2 服务 `usstock-replay-server` 处理。说明见 [期货服务](docs/market_replay_server.md) 和 [美股服务](docs/usstock_replay_server.md)。
 
 - **对外接口：** gRPC `cn_market.v1` 在 :18312；HTTP 在 :18313，提供主力合约 API、管理 API `/api/admin/*`，以及数据看板“数据处理进度与品种查询”（`crates/web/data_dashboard`，页面在 `/`，接口 `/api/dashboard/*`，路径由 `config/market_replay.toml` 推出；`/admin` 跳到看板的“服务与任务”页）。看板严格只读：catalog.sqlite 以 read_only+immutable 打开，PostgreSQL 只走 `default_transaction_read_only` 的 psql，NFS 只做少量 readdir，后台一个任务按固定间隔刷新。页面顶部的“任务进度”表只回答“跑完了没有”（任务、状态、数据到、最近一次结束、下次运行；状态取自 `/api/admin/status`，“数据到”取自各数据集已读取的进度，`size-thresholds-monthly` 另读阈值目录的月份目录列表），“换月”页只读 `/api/v1/dominant`（外加对当天换月品种的一次历史请求，用来取旧合约）；两者都没有新增访问类型。
 - **常驻服务：** CME 参考数据由主进程在 :18313 提供。MCP（:8780）、国内参考数据 Python 页面和按需启用的 `mdl-replay` 是子进程，退出后按退避重启。
 - **国内盘中分钟缓存：** `cn-minute-cache` 由 Market Replay 托管为独立子进程，消费六家交易所的公司 ZMQ 单腿期货行情，把闭合的 baseline_1min 按 Protobuf 写到 NVMe RocksDB。主进程用只读 secondary 从 `GetMinuteBars` 补齐连续缺口。保留一个原生交易日，盘后归档成功后自动清理。见 [盘中分钟缓存](docs/cn_intraday_cache.md)。
-- **每日任务：** `cn-daily`（上海 16:30）和 `ib-kline-daily`（上海 09:30）由它按时排程，走同一个队列依次执行，各自发钉钉。期货与期权的新任务继续在 `config/market_replay.toml` 里加 `[[job]]`。
+- **每日任务：** `cn-daily`（上海 16:30，在 10.61.10.32）和 `ib-kline-daily`（上海 09:30，在 172.16.30.38）由各自机器上的服务按时排程，走同一个队列依次执行，各自发钉钉。国内的新任务加到 `config/market_replay.cn-10-32.toml`，其余加到 `config/market_replay.toml`。
 - **生产二进制：** 只从 `/mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin` 运行，由 `scripts/deploy-release.sh <commit>` 从干净的 checkout 构建。不得让生产配置指向 `target/release`，因为 worktree 和开发构建共用这个目录。
 - 切换前的 PM2 进程列表保存在 `/mnt/nvme-raid0-28t/fanghaizhou/pm2_jlist_before_unify_20261116.json`（权限 600，内含环境变量）。各项目自己的 `ecosystem*.cjs` 和 `pm2-start.sh` 已删除，以免重复启动。
 
