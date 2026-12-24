@@ -181,6 +181,16 @@ def build(root, stage, roll, raw, through, exporter, workers, staged, rebuild):
     return markets
 
 
+def copy_access(source, target):
+    """Copies the mode and POSIX ACLs of a directory (no acl package needed)."""
+    shutil.copymode(source, target)
+    for name in ("system.posix_acl_access", "system.posix_acl_default"):
+        if name in os.listxattr(source):
+            os.setxattr(target, name, os.getxattr(source, name))
+        elif name in os.listxattr(target):
+            os.removexattr(target, name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path,
@@ -225,8 +235,7 @@ def main():
                 raise ValueError("HFQ stage must be a separate sibling of the archive")
             had_generation = (root / MANIFEST).is_file()
             try:
-                acl = subprocess.check_output(["getfacl", "-cp", root])
-                subprocess.run(["setfacl", "--set-file=-", stage], input=acl, check=True)
+                copy_access(root, stage)
                 markets = build(root, stage, snapshot, raw, through, args.exporter, args.workers,
                                 args.staged_root is not None, args.rebuild)
                 if date.fromisoformat(json.loads(state.read_text())["last_done"]) != through_date:
