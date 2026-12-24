@@ -253,12 +253,15 @@ function renderProgress() {
       !adminStatus ? (adminError || "") : (badSvc.length || badJob.length ? "异常：" + badSvc.concat(badJob).join("、") : `任务 ${adminStatus.jobs.length} 个，队列 ${adminStatus.queue.length}`)],
     ["p-svc", "mdl-replay 缓存", d(mc).status, fmtB(d(mc).total_bytes), `上限 ${fmtB(d(mc).limit_bytes)}，${(d(mc).days || []).length} 个自然日`],
   ];
-  $("tiles").innerHTML = tiles.map(([id, t, s, v, sub]) =>
+  // Domestic futures run on another host: link to its dashboard instead.
+  const cnUrl = progressData && progressData.cn_dashboard;
+  const shown = cnUrl ? tiles.filter(([id]) => id !== "p-cn" && id !== "p-svc") : tiles;
+  $("tiles").innerHTML = shown.map(([id, t, s, v, sub]) =>
     `<div class="tile" data-go="${id}"><div class="t">${esc(t)} ${badge(s)}</div><div class="v">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join("");
   document.querySelectorAll(".tile").forEach((el) => el.onclick = () => el.dataset.go === "admin" ? show("admin") : $(el.dataset.go)?.scrollIntoView({ behavior: "smooth" }));
   $("tasks").innerHTML = panelTasks();
   if (currentTab === "rolls") renderRolls();
-  $("panels").innerHTML = panelCn(cn) + panelLseg(ls) + panelIb(ib) + panelServices(rf, mc) + panelNames(sec("names"));
+  $("panels").innerHTML = (cnUrl ? cnElsewhere(cnUrl) : panelCn(cn)) + panelLseg(ls) + panelIb(ib) + (cnUrl ? "" : panelServices(rf, mc)) + panelNames(sec("names"));
 }
 
 // ---------------------------------------------------------------- 任务进度
@@ -304,6 +307,8 @@ function renderRolls() {
   const s = sec("rolls"), d = (s && s.data) || {};
   const rows = d.rows || [];
   let h = `<h2>国内商品主力合约换月</h2>`;
+  const cnUrl = progressData && progressData.cn_dashboard;
+  if (cnUrl) { $("rolls-main").innerHTML = cnElsewhere(cnUrl); return; }
   if (!rows.length) { $("rolls-main").innerHTML = h + `<div class="muted">${s ? esc(s.error || "暂无数据") : "尚未载入"}</div>`; return; }
   const exs = [...new Map(rows.map((r) => [r.exchange, r.exchange_cn])).entries()].sort();
   const q = rollFilter.q.trim().toLowerCase();
@@ -327,6 +332,9 @@ function renderRolls() {
   };
 }
 
+function cnElsewhere(url) {
+  return `<div class="panel" id="p-cn"><h2>国内期货</h2>国内期货的数据、任务和参考数据在另一台机器上运行，进度、品种与换月请看 <a href="${esc(url)}">${esc(url)}</a></div>`;
+}
 function panelCn(s) {
   const d = (s && s.data) || {};
   const hist = d.history || [];

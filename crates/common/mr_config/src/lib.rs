@@ -36,6 +36,11 @@ pub const REFERENCE_FALLBACK_PORT: u16 = 18766;
 pub struct Site {
     /// This host's LAN address: DingTalk host tag, dashboard links, MCP allow-list.
     pub host: String,
+    /// Host that runs the domestic futures services, when it is not this one.
+    /// This host then serves none of them (gRPC, dominant and reference APIs,
+    /// their dashboard panels); its MCP forwards domestic queries there.
+    #[serde(default)]
+    pub cn_host: Option<String>,
     /// Run history and per-process logs of market-replay-server.
     pub state_dir: PathBuf,
     /// Private KEY=VALUE file (mode 600) loaded into the server environment.
@@ -325,8 +330,23 @@ impl Site {
         format!("market_replay@{}", octets[octets.len() - 2..].join("."))
     }
 
+    /// Whether this host runs the domestic futures services.
+    pub fn serves_cn(&self) -> bool {
+        self.cn_host.is_none()
+    }
+
+    fn cn_api_host(&self) -> &str {
+        self.cn_host.as_deref().unwrap_or("127.0.0.1")
+    }
+
+    /// Dashboard of the host in `cn_host`.
+    pub fn cn_dashboard_url(&self) -> Option<String> {
+        let host = self.cn_host.as_ref()?;
+        Some(format!("http://{host}:{}/", self.ports.http))
+    }
+
     pub fn reference_api(&self) -> String {
-        format!("http://127.0.0.1:{}", self.ports.reference)
+        format!("http://{}:{}", self.cn_api_host(), self.ports.reference)
     }
 
     pub fn session_api(&self) -> String {
@@ -334,7 +354,7 @@ impl Site {
     }
 
     pub fn dominant_api(&self) -> String {
-        format!("http://127.0.0.1:{}", self.ports.http)
+        format!("http://{}:{}", self.cn_api_host(), self.ports.http)
     }
 
     pub fn dashboard_url(&self) -> String {
@@ -420,6 +440,8 @@ impl Site {
             ("MR_LSEG_DELIVERY".into(), p(&self.roots.lseg_delivery)),
             ("MR_PSQL".into(), p(&self.postgres.psql)),
             ("MR_PG_SOCKET".into(), p(&self.postgres.socket)),
+            ("EXCHANGE_MCP_CN_URL".into(), self.reference_api()),
+            ("EXCHANGE_MCP_CN_MARKET_URL".into(), self.dominant_api()),
         ]
     }
 }
@@ -470,6 +492,29 @@ mod tests {
             .jobs
             .iter()
             .all(|j| j.tz == "Asia/Shanghai" && !j.at.is_empty()));
+    }
+
+    #[test]
+    fn domestic_endpoints_follow_cn_host() {
+        let mut s = site();
+        let mcp = |s: &Site| {
+            let env: BTreeMap<_, _> = s.child_env().into_iter().collect();
+            env["EXCHANGE_MCP_CN_URL"].clone()
+        };
+        s.cn_host = None;
+        assert!(s.serves_cn());
+        assert_eq!(s.reference_api(), "http://127.0.0.1:8765");
+        assert_eq!(s.dominant_api(), "http://127.0.0.1:18313");
+        assert_eq!(s.cn_dashboard_url(), None);
+        assert_eq!(mcp(&s), "http://127.0.0.1:8765");
+        s.cn_host = Some("10.0.0.9".into());
+        assert!(!s.serves_cn());
+        assert_eq!(s.dominant_api(), "http://10.0.0.9:18313");
+        assert_eq!(
+            s.cn_dashboard_url().as_deref(),
+            Some("http://10.0.0.9:18313/")
+        );
+        assert_eq!(mcp(&s), "http://10.0.0.9:8765");
     }
 
     #[test]

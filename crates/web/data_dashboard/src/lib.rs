@@ -159,6 +159,18 @@ const SCHEDULE: [(&str, u64); 11] = [
     ("fundamentals", 120),
 ];
 
+/// Sections read from the local domestic futures pipeline; not refreshed when
+/// that pipeline runs on another host (`cn_dashboard`).
+const CN_SECTIONS: [&str; 7] = [
+    "dominant",
+    "baseline",
+    "cn",
+    "mdl_cache",
+    "reference",
+    "rolls",
+    "size_thresholds",
+];
+
 /// Starts the single refresher task. Must be called inside a tokio runtime.
 pub fn spawn_background(state: Arc<AppState>) {
     tokio::spawn(async move {
@@ -167,6 +179,9 @@ pub fn spawn_background(state: Arc<AppState>) {
         loop {
             let mut dirty = false;
             for (name, every) in SCHEDULE {
+                if state.cfg.cn_dashboard.is_some() && CN_SECTIONS.contains(&name) {
+                    continue;
+                }
                 let due = last
                     .get(name)
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(every));
@@ -361,6 +376,7 @@ async fn progress_api(State(st): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "generated_at": util::now_utc(),
         "sections": sections,
+        "cn_dashboard": st.cfg.cn_dashboard,
     }))
 }
 

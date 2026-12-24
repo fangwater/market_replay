@@ -17,6 +17,10 @@ pub struct Config {
     pub io_permits: usize,
 
     pub cn: CnConfig,
+    /// Dashboard of the host that runs the domestic futures pipeline, when it
+    /// is not this one. The domestic panels are then a link to it.
+    #[serde(default)]
+    pub cn_dashboard: Option<String>,
     pub lseg: LsegConfig,
     pub ib: IbConfig,
     pub services: ServicesConfig,
@@ -109,6 +113,7 @@ impl Config {
             listen: d_listen(),
             workers: d_workers(),
             io_permits: d_io_permits(),
+            cn_dashboard: site.cn_dashboard_url(),
             cn: CnConfig {
                 daily: CnDaily {
                     msg_root: site.cn("msg_http_daily"),
@@ -117,7 +122,11 @@ impl Config {
                     state_file: site.cn("cn_daily_state.json"),
                     ready_after: d_ready(),
                     roll_root: Some(site.cn("roll")),
-                    session_as_of: Some(site.cn_session_as_of()?),
+                    session_as_of: if site.serves_cn() {
+                        Some(site.cn_session_as_of()?)
+                    } else {
+                        None
+                    },
                 },
                 dominant_api: site.dominant_api(),
                 psql: site.postgres.psql.clone(),

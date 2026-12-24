@@ -173,7 +173,7 @@ impl Config {
             http: Http {
                 listen: format!("0.0.0.0:{}", site.ports.http),
             },
-            reference: Some(Reference {
+            reference: site.serves_cn().then(|| Reference {
                 listen: format!("0.0.0.0:{}", site.ports.reference),
                 fallback: format!("http://127.0.0.1:{}", mr_config::REFERENCE_FALLBACK_PORT),
                 env_file: Some(repo.join("reference/.env")),

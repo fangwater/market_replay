@@ -325,7 +325,11 @@ const SRC_CHECKLIST: &str =
 /// Builds the product index; returns it plus the name-coverage report.
 pub async fn build_index(st: &Arc<AppState>) -> Result<(Index, Value), String> {
     let ns = name_sources(st).await;
-    let cn_rows = psql(st, CN_SQL).await;
+    let cn_rows = if st.cfg.cn_dashboard.is_some() {
+        Ok(Vec::new())
+    } else {
+        psql(st, CN_SQL).await
+    };
     let baseline = st.baseline.read().await.clone().unwrap_or_default();
     let dominant = st.dominant.read().await.clone();
     let catalog = st.catalog.read().await.clone();

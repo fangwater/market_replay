@@ -2,7 +2,7 @@
 //!
 //! - CN futures market service: gRPC `cn_market.v1` on the cn_market config's
 //!   `listen` (18312) and the dominant-contract HTTP API on the shared HTTP
-//!   port (18313).
+//!   port (18313). Not started when `cn_host` names another host.
 //! - Supervises the long-running children in `[[service]]` (restart with
 //!   backoff) and runs the daily `[[job]]`s on their schedules through one
 //!   queue. Status, history, logs and manual runs: `/admin` + `/api/admin/*`.
@@ -42,7 +42,19 @@ fn main() -> Result<()> {
             eprintln!("market-replay-server: {env:?} not found; DingTalk disabled");
         }
     }
+    // The in-process multiplier reader takes psql and its socket from here.
+    // SAFETY: the runtime, and with it any other thread, starts below.
+    for (key, value) in [
+        ("MR_PSQL", &cfg.site.postgres.psql),
+        ("MR_PG_SOCKET", &cfg.site.postgres.socket),
+    ] {
+        unsafe { std::env::set_var(key, value) };
+    }
     if cli.check {
+        match &cfg.site.cn_host {
+            Some(host) => println!("domestic futures: served by {host}, not by this process"),
+            None => println!("domestic futures: served by this process"),
+        }
         for s in &cfg.services {
             println!(
                 "service {:<28} enabled={} {:?} {:?}",
@@ -112,8 +124,11 @@ async fn start_reference(
 
 async fn run(cfg: config::Config) -> Result<()> {
     let (stop_tx, stop_rx) = watch::channel(false);
-    let market_cfg = cn_kline_server::Config::from_site(&cfg.site)?;
-    let grpc_addr: SocketAddr = market_cfg.listen.parse().context("cn_market listen")?;
+    let market_cfg = if cfg.site.serves_cn() {
+        Some(cn_kline_server::Config::from_site(&cfg.site)?)
+    } else {
+        None
+    };
     // The reference API lives in this process; start it before anything that
     // reads it (cn_market metadata, the dashboard) so there is no ordering
     // race with the Python fallback child.
@@ -126,8 +141,11 @@ async fn run(cfg: config::Config) -> Result<()> {
     let tasks = manager.start();
     let mut tries = 0;
     let market = loop {
+        let Some(market_cfg) = &market_cfg else {
+            break None;
+        };
         match cn_kline_server::components(market_cfg.clone()).await {
-            Ok(m) => break m,
+            Ok(m) => break Some(m),
             Err(e) if tries < 60 => {
                 tries += 1;
                 eprintln!(
@@ -146,8 +164,15 @@ async fn run(cfg: config::Config) -> Result<()> {
     };
 
     let mut http = api::router(manager.clone(), true);
-    if let Some(dominant) = market.http {
-        http = http.merge(dominant);
+    let mut grpc = None;
+    let mut metadata_refresh = None;
+    if let (Some(market), Some(market_cfg)) = (market, &market_cfg) {
+        if let Some(dominant) = market.http {
+            http = http.merge(dominant);
+        }
+        let addr: SocketAddr = market_cfg.listen.parse().context("cn_market listen")?;
+        grpc = Some((addr, market.grpc));
+        metadata_refresh = Some(market.refresh);
     }
     {
         // Same port: UI at `/`, `/api/dashboard/*`; the page reads
@@ -169,8 +194,15 @@ async fn run(cfg: config::Config) -> Result<()> {
         .await
         .with_context(|| format!("bind {}", cfg.http.listen))?;
     eprintln!(
-        "market-replay-server: HTTP on {}, gRPC on {grpc_addr}",
-        cfg.http.listen
+        "market-replay-server: HTTP on {}, gRPC {}",
+        cfg.http.listen,
+        match (&grpc, &cfg.site.cn_host) {
+            (Some((addr, _)), _) => format!("on {addr}"),
+            (None, host) => format!(
+                "not served (domestic futures run on {})",
+                host.as_deref().unwrap_or("-")
+            ),
+        }
     );
 
     let mut s1 = stop_rx.clone();
@@ -185,17 +217,19 @@ async fn run(cfg: config::Config) -> Result<()> {
             eprintln!("market-replay-server: HTTP stopped: {e}");
         }
     });
-    let mut s2 = stop_rx.clone();
-    let grpc_task = tokio::spawn(async move {
-        if let Err(e) = tonic::transport::Server::builder()
-            .add_service(market.grpc)
-            .serve_with_shutdown(grpc_addr, async move {
-                let _ = s2.wait_for(|v| *v).await;
-            })
-            .await
-        {
-            eprintln!("market-replay-server: gRPC stopped: {e}");
-        }
+    let grpc_task = grpc.map(|(addr, service)| {
+        let mut s2 = stop_rx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = tonic::transport::Server::builder()
+                .add_service(service)
+                .serve_with_shutdown(addr, async move {
+                    let _ = s2.wait_for(|v| *v).await;
+                })
+                .await
+            {
+                eprintln!("market-replay-server: gRPC stopped: {e}");
+            }
+        })
     });
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -208,9 +242,13 @@ async fn run(cfg: config::Config) -> Result<()> {
     for t in tasks {
         let _ = t.await;
     }
-    market.refresh.abort();
+    if let Some(t) = metadata_refresh {
+        t.abort();
+    }
     let _ = http_task.await;
-    let _ = grpc_task.await;
+    if let Some(t) = grpc_task {
+        let _ = t.await;
+    }
     if let Some(t) = reference_task {
         let _ = t.await;
     }
