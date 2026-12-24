@@ -3,6 +3,8 @@
 # 根目录按固定子目录推出，其余参数都是代码默认值。推导规则见 docs/config.md。
 
 host = "172.16.30.38"
+# 国内期货的服务与任务都在这台机器上；本机不再提供国内 gRPC、主力和参考接口，MCP 的国内查询转发过去。
+cn_host = "10.61.10.32"
 state_dir = "/mnt/nvme-raid0-28t/fanghaizhou/market_replay_server"
 env_file = "/home/fanghaizhou/.config/market_replay/env"
 
@@ -57,24 +59,12 @@ ib_tas = "ib_tas_all_futures_20261103"
 # 服务与任务：cwd 默认仓库根目录；command 以 bin/ 开头时指当前发布版本；
 # schedule 时区默认 Asia/Shanghai。各程序从环境变量 MARKET_REPLAY_CONFIG 找到本文件。
 [[service]]
-name = "cn-reference-ui"
-description = "国内期货参考数据：网页、公告、报单费、费用估算（Python，仅本机 :18766，由 :8765 转发）"
-cwd = "reference"
-command = "reference/scripts/run-api.sh"
-env = { PYTHONUNBUFFERED = "1", TZ = "Asia/Shanghai", CN_FUTURES_REF_HOST = "127.0.0.1", CN_FUTURES_REF_PORT = "18766" }
-
-[[service]]
 name = "exchange-mcp"
 description = "交易所 MCP（:8780，同机其他用户在用）"
 cwd = "reference"
 command = "/bin/sh"
 args = ["scripts/run-mcp.sh"]
 env = { EXCHANGE_MCP_HOST = "0.0.0.0", EXCHANGE_MCP_PORT = "8780", PYTHONUNBUFFERED = "1", TZ = "UTC" }
-
-[[service]]
-name = "cn-minute-cache"
-description = "国内全市场 ZMQ 已闭合 baseline_1min 缓存"
-command = "bin/cn-minute-cache"
 
 [[service]]
 name = "mdl-replay"

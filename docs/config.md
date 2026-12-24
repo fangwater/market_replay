@@ -41,4 +41,4 @@ market_replay 只有这一个配置文件（2026-12-21 起）。`market-replay-s
 
 ## 国内期货生产机 10.61.10.32
 
-国内期货与期权的任务自 2026-12-24 起只在 10.61.10.32 运行，配置是 `config/market_replay.cn-10-32.toml`（通过 `--config` 指定）。LSEG、IB、美股留在 172.16.30.38，用 `config/market_replay.toml`。接口、路径、L2 保留和运维见 [生产机说明](cn_production_host.md)。
+国内期货与期权的任务自 2026-12-24 起只在 10.61.10.32 运行，配置是 `config/market_replay.cn-10-32.toml`（通过 `--config` 指定）。LSEG、IB、美股留在 172.16.30.38，用 `config/market_replay.toml`，其中 `cn_host` 指向 10.61.10.32：设了它的机器不提供国内 gRPC、主力和参考接口，MCP 的国内查询转发到那台机器。接口、路径、L2 保留和运维见 [生产机说明](cn_production_host.md)。
