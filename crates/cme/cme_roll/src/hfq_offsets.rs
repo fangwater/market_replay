@@ -19,7 +19,7 @@ use arrow_array::{Array, Float64Array, Int64Array, StringArray};
 use chrono::NaiveDate;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ProjectionMask;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap};
 use std::fs::File;
 use std::path::Path;
 
@@ -141,11 +141,15 @@ pub fn read_baseline_day_closes(path: &Path) -> Result<HashMap<String, f64>> {
     Ok(latest.into_iter().map(|(k, (_, c))| (k, c)).collect())
 }
 
-/// Load all daily closes for one product from `{baseline_root}/{EXCHANGE}/{PRODUCT}/{YYYYMMDD}.parquet`.
+/// Load the daily closes `compute_causal_offsets` looks at for one product from
+/// `{baseline_root}/{EXCHANGE}/{PRODUCT}/{YYYYMMDD}.parquet`: for every contract switch, the files before the
+/// effective day, newest first, until one holds both contracts (or the lookback is exhausted).
 pub fn load_product_baseline_closes(
     baseline_root: &Path,
     exchange_upper: &str,
     product: &str,
+    days: &[RollDayInput],
+    max_lookback_days: i64,
 ) -> Result<DailyCloses> {
     let dir = baseline_root.join(exchange_upper).join(product);
     let mut closes = BTreeMap::new();
@@ -163,12 +167,27 @@ pub fn load_product_baseline_closes(
             entries.push((day, path));
         }
     }
-    entries.sort_by_key(|(d, _)| *d);
-    for (day, path) in entries {
-        let map = read_baseline_day_closes(&path)?;
-        if !map.is_empty() {
-            closes.insert(day, map);
+    let files: BTreeMap<NaiveDate, std::path::PathBuf> = entries.into_iter().collect();
+    let mut held: Option<&str> = None;
+    for row in days {
+        let Some(to) = row.contract.as_deref() else {
+            continue;
+        };
+        if let Some(from) = held.filter(|from| *from != to) {
+            for (&day, path) in files.range(..row.trading_day).rev() {
+                if (row.trading_day - day).num_days() > max_lookback_days {
+                    break;
+                }
+                let map = match closes.entry(day) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(read_baseline_day_closes(path)?),
+                };
+                if map.contains_key(from) && map.contains_key(to) {
+                    break;
+                }
+            }
         }
+        held = Some(to);
     }
     Ok(closes)
 }

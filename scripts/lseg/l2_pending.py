@@ -10,12 +10,12 @@ plan lists the remote product directories once and writes to RUN_DIR
   groups.tsv   todo as runs of consecutive days: start, end, days (comma), products (comma)
   overdue.tsv  (product, day) without data upstream OVERDUE_DAYS after the day, not notified before;
                Saturdays and products without any data in the window are left out
-commit adds the todo pairs whose file is on disk (GOT / HAVE in RUN_DIR/fetch*.log) to done.tsv; it is
-called only after wash and delivery succeeded, so anything else is tried again by the next run.
+commit adds the todo pairs that RUN_DIR/wash.log reports as washed to done.tsv; it is called only after
+wash and delivery succeeded, so anything else is tried again by the next run.
 """
 import argparse
 import datetime as dt
-import glob
+import json
 import os
 import re
 import sys
@@ -73,11 +73,15 @@ def groups(todo):
     return [(g[0], g[-1], ",".join(g), ",".join(sorted({p for p, d in todo if d in g}))) for g in out]
 
 
-def on_disk(logs):
-    got = set()
-    for text in logs:
-        got.update(re.findall(r"^(?:GOT|HAVE)\s+([A-Za-z0-9]+)_(\d{4}-\d\d-\d\d)_normll2\.csv\.gz", text, re.M))
-    return got
+def washed(log):
+    """Units the wash reports as being in the database (it leaves out files younger than 10 minutes)."""
+    done = set()
+    for line in log.splitlines():
+        if line.startswith("{") and '"unit"' in line:
+            r = json.loads(line)
+            if r.get("status") in ("washed", "kept_existing", "no_book"):
+                done.add(tuple(r["unit"].split(":")))
+    return done
 
 
 def write(path, rows):
@@ -103,8 +107,8 @@ def main():
     ap.add_argument("--run")
     a = ap.parse_args()
     if a.command == "commit":
-        logs = [open(p, errors="replace").read() for p in glob.glob(os.path.join(a.run, "fetch*.log"))]
-        new = (pairs(os.path.join(a.run, "todo.tsv")) & on_disk(logs)) - pairs(a.done)
+        with open(os.path.join(a.run, "wash.log"), errors="replace") as f:
+            new = (pairs(os.path.join(a.run, "todo.tsv")) & washed(f.read())) - pairs(a.done)
         append(a.done, sorted(new))
         print(len(new))
         return

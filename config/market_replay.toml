@@ -81,6 +81,14 @@ at = ["13:30"]
 timeout_minutes = 720
 
 [[job]]
+name = "cme-baseline-daily"
+description = "CME 底表：主力 -> 1min/5min/15min/1h/1day 原生与复权，只处理 L1、L2 都到齐的交易日（只在有问题时推钉钉）"
+command = "reference_cme/.venv/bin/python"
+args = ["scripts/lseg/cme_baseline_daily.py", "run"]
+at = ["15:30"]
+timeout_minutes = 600
+
+[[job]]
 name = "ib-kline-daily"
 description = "IB 分钟线：MySQL 增量 -> kline_ib.parquet + catalog（钉钉）"
 command = "scripts/run_ib_kline_daily.sh"

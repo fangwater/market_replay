@@ -29,9 +29,10 @@ class L2PendingTests(unittest.TestCase):
         self.assertEqual(rows, [("2026-12-07", "2026-12-08", "2026-12-07,2026-12-08", "ES,TY"),
                                 ("2026-12-11", "2026-12-11", "2026-12-11", "ES")])
 
-    def test_only_files_on_disk_count(self):
-        log = "GOT   ES_2026-12-07_normll2.csv.gz 5\nHAVE  TY_2026-12-07_normll2.csv.gz\nWAIT  GC_2026-12-07_normll2.csv.gz (x)\n"
-        self.assertEqual(l2.on_disk([log]), {("ES", "2026-12-07"), ("TY", "2026-12-07")})
+    def test_only_washed_units_count(self):
+        log = ('{"status":"washed","unit":"ES:2026-12-07","rics":3}\n{"status":"kept_existing","unit":"TY:2026-12-07"}\n'
+               '{"status":"failed","unit":"GC:2026-12-07"}\n{"stage":"backfill","summary":true}\n')
+        self.assertEqual(l2.washed(log), {("ES", "2026-12-07"), ("TY", "2026-12-07")})
 
 
 if __name__ == "__main__":

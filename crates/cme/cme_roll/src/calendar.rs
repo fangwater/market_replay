@@ -35,6 +35,23 @@ fn observed(d: NaiveDate) -> Option<NaiveDate> {
     }
 }
 
+/// Expected CME trade dates after `last` up to `until`: weekdays minus the holidays without their own trade
+/// date. The observed calendars (2020-2026) skip every date of `us_holidays` except Columbus Day and
+/// Veterans Day; Good Friday differs by year and counts as closed. The observed calendar ends at the newest
+/// published OI, so without these days a deadline a few sessions ahead could not be counted back to its exit day.
+pub fn projected_trade_dates(last: NaiveDate, until: NaiveDate) -> Vec<NaiveDate> {
+    last.iter_days()
+        .skip(1)
+        .take_while(|d| *d <= until)
+        .filter(|d| !matches!(d.weekday(), Weekday::Sat | Weekday::Sun))
+        .filter(|d| {
+            let columbus = nth_weekday(d.year(), 10, Weekday::Mon, 2);
+            let veterans = observed(NaiveDate::from_ymd_opt(d.year(), 11, 11).unwrap());
+            *d == columbus || Some(*d) == veterans || !us_holidays(d.year()).contains(d)
+        })
+        .collect()
+}
+
 /// Western Easter Sunday (anonymous Gregorian algorithm).
 fn easter(year: i32) -> NaiveDate {
     let a = year % 19;
@@ -224,5 +241,21 @@ mod tests {
             ]
             .map(d)
         );
+    }
+
+    #[test]
+    fn projected_trade_dates_skip_closed_holidays_only() {
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        // Thanksgiving and Christmas are not trade dates; Columbus Day and Veterans Day are.
+        assert_eq!(
+            projected_trade_dates(d(11, 24), d(11, 30)),
+            [d(11, 25), d(11, 27), d(11, 30)]
+        );
+        assert_eq!(
+            projected_trade_dates(d(12, 23), d(12, 28)),
+            [d(12, 24), d(12, 28)]
+        );
+        assert!(projected_trade_dates(d(10, 9), d(10, 12)).contains(&d(10, 12)));
+        assert!(projected_trade_dates(d(11, 10), d(11, 11)).contains(&d(11, 11)));
     }
 }

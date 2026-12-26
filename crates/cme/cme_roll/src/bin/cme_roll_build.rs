@@ -1,10 +1,11 @@
 //! `cme-roll-build`: runs the three-layer ("三分法") CME roll engine over historical
 //! `lseg_open_interest` + `cme_roll.daily_indicators` + `cme_roll.contract_deadlines`
 //! (2020–present) and writes `cme_roll.roll_daily` and `cme_roll.roll_events` into PostgreSQL.
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use clap::Parser;
 use cme_roll::{
+    calendar::projected_trade_dates,
     contract::{all_verified_products, exchange_of_product, parse_ric, Month, CME_GROUP_PRODUCTS},
     deadlines::{
         load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action_with_soft,
@@ -21,6 +22,9 @@ use std::collections::{BTreeMap, HashMap};
 
 const ROLL_HISTORY_SQL: &str = include_str!("../../sql/roll_history.sql");
 
+/// Calendar days projected behind the newest observed trade date (more than the soft window of any product).
+const PROJECTED_DAYS: i64 = 30;
+
 #[derive(Parser)]
 #[command(
     about = "Build three-layer historical CME roll time series & event attribution into PostgreSQL cme_roll"
@@ -29,6 +33,12 @@ struct Args {
     /// Start trading date.
     #[arg(long, default_value = "2020-01-02")]
     start: NaiveDate,
+    /// Last trading date to write (daily runs: the last day whose data is complete).
+    #[arg(long)]
+    end: Option<NaiveDate>,
+    /// Refuse to write a product whose `long_contract` would change on a day that is already published.
+    #[arg(long)]
+    keep_history: bool,
     /// Products to build (comma-separated; default: CME Group 53 products; use `--all` for all 91 verified global products).
     #[arg(long, value_delimiter = ',')]
     products: Vec<String>,
@@ -208,15 +218,27 @@ async fn build_product(
     schema: &str,
     product: &str,
     start: NaiveDate,
+    end: Option<NaiveDate>,
+    keep_history: bool,
     threshold: f64,
     buffer_sessions: usize,
     soft_cfg: SoftRollConfig,
 ) -> Result<(usize, usize)> {
     let warm = start - chrono::Duration::days(14);
-    let cal = load_calendar(pool, product, warm).await?;
+    let mut cal = load_calendar(pool, product, warm).await?;
     if cal.0.is_empty() {
         log::warn!("{product}: no OI calendar dates; skipping");
         return Ok((0, 0));
+    }
+
+    // Days with a decision; the projected days behind them only serve the deadline arithmetic.
+    let observed = cal.0.partition_point(|d| end.is_none_or(|e| *d <= e));
+    let last = *cal.0.last().unwrap();
+    if CME_GROUP_PRODUCTS.iter().any(|(p, _)| *p == product) {
+        cal.0.extend(projected_trade_dates(
+            last,
+            last + chrono::Duration::days(PROJECTED_DAYS),
+        ));
     }
 
     // Load Layer-2 deadlines from PostgreSQL cme_roll.contract_deadlines.
@@ -298,7 +320,7 @@ async fn build_product(
     let mut events: Vec<EventRec> = Vec::new();
 
     let first = cal.0.partition_point(|d| *d < start);
-    for e_idx in first..cal.0.len() {
+    for e_idx in first..observed {
         let e = cal.0[e_idx];
         let cutoff = session.cutoff_ns(e, cfg.cutoff_minutes);
 
@@ -656,6 +678,34 @@ async fn build_product(
 
     // Write atomically per product.
     let mut tx = pool.begin().await?;
+    if keep_history {
+        let old: Vec<(NaiveDate, Option<String>)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT trading_day, long_contract FROM {schema}.roll_daily WHERE product = $1 ORDER BY 1"
+        )))
+        .bind(product)
+        .fetch_all(&mut *tx)
+        .await?;
+        let new: BTreeMap<NaiveDate, &Option<String>> = daily_recs
+            .iter()
+            .map(|r| (r.trading_day, &r.long_contract))
+            .collect();
+        let changed: Vec<String> = old
+            .iter()
+            .filter(|(d, c)| new.get(d) != Some(&c))
+            .map(|(d, c)| {
+                let show = |c: &Option<String>| c.clone().unwrap_or_else(|| "flat".into());
+                let now = new.get(d).map_or("no row".to_string(), |c| show(c));
+                format!("{d} {}->{now}", show(c))
+            })
+            .collect();
+        if !changed.is_empty() {
+            bail!(
+                "HISTORY-CHANGED {product} {} days: {}",
+                changed.len(),
+                changed[..changed.len().min(10)].join(", ")
+            );
+        }
+    }
     sqlx::query(AssertSqlSafe(format!(
         "DELETE FROM {schema}.roll_daily WHERE product = $1"
     )))
@@ -820,17 +870,28 @@ async fn main() -> Result<()> {
     };
     let mut total_days = 0usize;
     let mut total_events = 0usize;
+    let mut refused = Vec::new();
     for prod in &targets {
-        let (d, ev) = build_product(
+        let built = build_product(
             &pool,
             &args.schema,
             prod,
             args.start,
+            args.end,
+            args.keep_history,
             args.threshold,
             args.buffer_sessions,
             soft_cfg,
         )
-        .await?;
+        .await;
+        let (d, ev) = match built {
+            Err(e) if e.to_string().starts_with("HISTORY-CHANGED") => {
+                eprintln!("{e}");
+                refused.push(prod.clone());
+                continue;
+            }
+            r => r?,
+        };
         total_days += d;
         total_events += ev;
     }
@@ -846,5 +907,8 @@ async fn main() -> Result<()> {
             "soft_top2_threshold": args.soft_top2_threshold,
         })
     );
+    if !refused.is_empty() {
+        bail!("history changed, not written: {}", refused.join(","));
+    }
     Ok(())
 }

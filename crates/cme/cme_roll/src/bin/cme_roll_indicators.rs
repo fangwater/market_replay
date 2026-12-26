@@ -26,6 +26,7 @@ use std::{
 };
 
 const METHOD: &str = "cme_roll_indicators_v1";
+const SINCE_WARMUP_DAYS: i64 = 5; // a long weekend plus the UTC day the session opens on
 const AGGREGATION_WORKERS: usize = 2; // lseg_delivery::limits::AGGREGATION_WORKERS
 
 #[derive(Parser)]
@@ -47,6 +48,10 @@ struct Args {
     /// Default: $LSEG_OI_DATABASE_URL (the market_metadata socket URL).
     #[arg(long)]
     database_url: Option<String>,
+    /// Recompute only trade dates from this day on (daily runs): contracts with data since then, read from
+    /// `SINCE_WARMUP_DAYS` UTC days earlier so that the carried book is known; older rows stay as they are.
+    #[arg(long)]
+    since: Option<NaiveDate>,
     /// Only list the contracts and day directories.
     #[arg(long)]
     dry_run: bool,
@@ -226,7 +231,7 @@ struct Done {
     duplicate_days: Vec<String>,
 }
 
-fn aggregate(c: &Contract) -> Result<Done> {
+fn aggregate(c: &Contract, since: Option<NaiveDate>) -> Result<Done> {
     let mut acc = Accumulator::for_exchange(&c.exchange);
     let session = acc.session();
     let mut owner: BTreeMap<NaiveDate, String> = BTreeMap::new();
@@ -236,6 +241,9 @@ fn aggregate(c: &Contract) -> Result<Done> {
     let mut all: Vec<(NaiveDate, String, PathBuf)> = Vec::new();
     for (ric, dir) in &c.dirs {
         for d in days_of(dir)? {
+            if since.is_some_and(|s| d < s - chrono::Duration::days(SINCE_WARMUP_DAYS)) {
+                continue;
+            }
             all.push((d, ric.clone(), dir.join(d.format("%Y%m%d").to_string())));
         }
     }
@@ -301,6 +309,7 @@ fn aggregate(c: &Contract) -> Result<Done> {
         .into_iter()
         // a date without a session (Friday 17:00 CT onwards counts toward Saturday)
         .filter(|(_, v)| v.trading_minutes > 0 || v.volume > 0)
+        .filter(|(date, _)| since.is_none_or(|s| *date >= s))
         .map(|(date, v)| Row {
             ric: owner.get(&date).cloned().unwrap_or_default(),
             date,
@@ -317,14 +326,18 @@ fn aggregate(c: &Contract) -> Result<Done> {
     })
 }
 
-async fn write(pool: &sqlx::PgPool, d: &Done) -> Result<()> {
+async fn write(pool: &sqlx::PgPool, d: &Done, since: Option<NaiveDate>) -> Result<()> {
     let mut tx = pool.begin().await?;
     let month = d.month.to_string();
-    sqlx::query("DELETE FROM cme_roll.daily_indicators WHERE product = $1 AND contract_month = $2")
-        .bind(&d.product)
-        .bind(&month)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM cme_roll.daily_indicators WHERE product = $1 AND contract_month = $2 \
+         AND ($3::date IS NULL OR trade_date >= $3)",
+    )
+    .bind(&d.product)
+    .bind(&month)
+    .bind(since)
+    .execute(&mut *tx)
+    .await?;
     for chunk in d.rows.chunks(5_000) {
         let col = |f: &dyn Fn(&Row) -> i64| chunk.iter().map(f).collect::<Vec<i64>>();
         let colf =
@@ -367,7 +380,22 @@ fn main() -> Result<()> {
             bail!("unknown product {p}");
         }
     }
-    let list = contracts(&a)?;
+    let since = a.since;
+    let mut list = contracts(&a)?;
+    if let Some(since) = since {
+        let mut keep = Vec::new();
+        for c in list {
+            let mut last = None;
+            for (_, dir) in &c.dirs {
+                last = last.max(days_of(dir)?.last().copied());
+            }
+            // the session of `since` opens on the UTC day before
+            if last.is_some_and(|d| d >= since - chrono::Duration::days(1)) {
+                keep.push(c);
+            }
+        }
+        list = keep;
+    }
     log::info!("{} contracts", list.len());
     if a.dry_run {
         for c in &list {
@@ -410,7 +438,7 @@ fn main() -> Result<()> {
                 let Some(c) = queue.lock().unwrap().pop_front() else {
                     return;
                 };
-                let r = aggregate(c).with_context(|| format!("{} {}", c.product, c.month));
+                let r = aggregate(c, since).with_context(|| format!("{} {}", c.product, c.month));
                 if tx.send(r).is_err() {
                     return;
                 }
@@ -420,7 +448,7 @@ fn main() -> Result<()> {
         let (mut n, mut rows) = (0usize, 0usize);
         for r in rx {
             let d = r?;
-            rt.block_on(write(&pool, &d))?;
+            rt.block_on(write(&pool, &d, since))?;
             n += 1;
             rows += d.rows.len();
             if !d.duplicate_days.is_empty() {

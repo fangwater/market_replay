@@ -148,7 +148,13 @@ async fn main() -> Result<()> {
             );
             continue;
         }
-        let closes = load_product_baseline_closes(&args.baseline_root, &ex_upper, product)?;
+        let closes = load_product_baseline_closes(
+            &args.baseline_root,
+            &ex_upper,
+            product,
+            &roll_days,
+            args.max_lookback_days,
+        )?;
         let offsets = compute_causal_offsets(&roll_days, &closes, args.max_lookback_days);
 
         let rolls = offsets.iter().filter(|r| r.gap_delta_e9.is_some()).count();
