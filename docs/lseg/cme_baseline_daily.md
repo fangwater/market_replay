@@ -7,7 +7,7 @@
 - 交易日 D 用到 UTC 日 D−1 和 D。两天的 L1（`runtime/lseg_daily/state.json` 的 `delivered`）和 L2（`runtime/l2_daily/done.tsv`）都交付了才处理 D。
 - 每个品种停在第一个没到齐的交易日，文件到了自动往后补；不跳过，也不写残缺文件。停了超过 7 天推一次钉钉。
 - 元旦、耶稣受难日、圣诞节全天休市，缺数据不算没到齐。
-- 上游确定不会再补的源文件，登记到 `data/cme_roll/accepted_source_gaps.csv`（`product,utc_day,layer,reason`，layer 为 `l1` 或 `l2`），任务就会越过它。**登记前要用户同意。**
+- 上游确定不会再补的源文件，登记到 `data/cme_roll/accepted_source_gaps.csv`（`product,utc_day,layer,reason`，layer 为 `l1` 或 `l2`），任务就会越过它。D 当天的 L1 被登记时，不生成 D 的文件（否则只有约 1 小时）；D+1 照常生成，但缺开盘后的约 1 小时。**登记前要用户同意。**
 - `IBV`、`JKM`、`PHC`、`TPY`、`ZP` 已没有可用主力，不更新。
 
 ## 步骤

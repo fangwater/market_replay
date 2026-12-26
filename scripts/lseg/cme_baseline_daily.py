@@ -71,7 +71,9 @@ def ready_days(product, frontier, today, l1, l2, accepted):
     while day < today:
         if day.weekday() < 5:
             missing = missing_sources(product, day, l1, l2, accepted)
-            if not missing:
+            if not missing and (product, str(day), "l1") in accepted:
+                pass  # nearly the whole session is gone for good: no file instead of a one-hour stub
+            elif not missing:
                 days.append(day)
             elif not closed(day):
                 return days, day, missing
@@ -210,6 +212,7 @@ class Job:
         with open(self.repo / "data/cme_roll/accepted_source_gaps.csv") as f:
             accepted = {(r["product"], r["utc_day"], r["layer"]) for r in csv.DictReader(f)}
         today = dt.datetime.now(dt.timezone.utc).date()
+        self.accepted = accepted
         self.exchange = {p.name: p.parent.name for p in (self.archive / "baseline_data_1min").glob("*/*")
                          if p.is_dir() and not p.parent.name.startswith("_") and p.name not in UNMAINTAINED}
         plan, overdue = {}, []
@@ -328,7 +331,7 @@ class Job:
             for d, held in v:
                 if (self.staging / family / self.exchange[p] / p / f"{d:%Y%m%d}.parquet").exists():
                     todo.append((p, d))
-                elif held:
+                elif held and (p, str(d), "l1") not in self.accepted:
                     self.problems.append(f"{p} {d} 主力没有分钟数据，复权缺这天")
         if todo:
             self.coarse(family, todo, True)

@@ -17,6 +17,8 @@ class CmeBaselineDailyTests(unittest.TestCase):
         self.assertEqual(missing, [("2026-12-15", "l1")])
         days, stop, _ = job.ready_days("NQ", date(2026, 12, 11), date(2026, 12, 19), l1, l2, {("NQ", "2026-12-15", "l1")})
         self.assertEqual((days[-1], stop), (date(2026, 12, 18), None))
+        self.assertNotIn(date(2026, 12, 15), days)  # no stub file for the lost session
+        self.assertIn(date(2026, 12, 16), days)
 
     def test_monday_needs_sunday_and_closures_do_not_block(self):
         l1 = utc_days(date(2026, 12, 23), date(2026, 12, 24)) | {"2026-12-27", "2026-12-28"}
