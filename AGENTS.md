@@ -321,6 +321,8 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
   - `lseg-daily` 配置有 `[open_interest]` 段时，每天增量入库。这个配置段要等新二进制部署之后才能加，因为旧二进制的配置解析带 `deny_unknown_fields`，遇到它会报错。
   - 详见 [docs/lseg/open_interest.md](docs/lseg/open_interest.md)。
 
+- **CME 底表每日更新（2026-12-26 起）：** 任务 `cme-baseline-daily`（上海 15:30，排在 `lseg-daily`、`l2-daily` 之后）。每个品种只处理 L1、L2 都到齐的交易日，停在第一个没到齐的日子，不写残缺文件；已发布的主力会变时拒绝写入并推钉钉，等人确认。`l2-daily` 按文件记账（`done.tsv`），晚到的文件自动补。见 [docs/lseg/cme_baseline_daily.md](docs/lseg/cme_baseline_daily.md)。
+
 ## 数据目录、表与口径命名规范（2026-12-01，用户硬性要求）
 
 - **严禁使用 `v1` / `v2` / `v3` / `vxxx` 等版本号后缀**命名任何正式数据目录、数据库表、口径标识、配置或产物路径（例如不得创建 `baseline_data_1min_v2`、`baseline_data_1min_hfq_v2`，也不得在口径名或 JSON 字段中附加 `_v1` / `_v2` 后缀，如大小单唯一口径直接用 `prev_calendar_month_dominant_by_day`）。
