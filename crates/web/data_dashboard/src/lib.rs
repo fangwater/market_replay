@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod config;
 mod drill;
 pub mod lseg_guide;
+pub mod missing;
 pub mod names;
 pub mod progress;
 pub mod roll_rules;
@@ -43,6 +44,7 @@ pub use config::Config;
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const ROLL_RULES_HTML: &str = include_str!("assets/roll_rules.html");
 const LSEG_GUIDE_HTML: &str = include_str!("assets/lseg_guide.html");
+const MISSING_HTML: &str = include_str!("assets/missing.html");
 
 #[derive(Clone, Serialize)]
 pub struct Section {
@@ -171,8 +173,10 @@ const CN_SECTIONS: [&str; 7] = [
     "size_thresholds",
 ];
 
-/// Starts the single refresher task. Must be called inside a tokio runtime.
+/// Starts the panel refresher and the 数据缺失 task. Must be called inside a
+/// tokio runtime.
 pub fn spawn_background(state: Arc<AppState>) {
+    missing::spawn(state.clone());
     tokio::spawn(async move {
         let mut last: HashMap<&'static str, Instant> = HashMap::new();
         let mut last_index: Option<Instant> = None;
@@ -213,6 +217,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/index.html", get(index_page))
         .route("/roll-rules", get(roll_rules_page))
         .route("/lseg-data", get(lseg_guide_page))
+        .route("/missing", get(missing_page))
+        .route("/api/dashboard/missing", get(missing_api))
         .route("/api/dashboard/healthz", get(|| async { "ok" }))
         .route("/api/dashboard/progress", get(progress_api))
         .route("/api/dashboard/search", get(search_api))
@@ -274,6 +280,21 @@ async fn lseg_guide_page() -> Response {
         LSEG_GUIDE_HTML,
     )
         .into_response()
+}
+
+async fn missing_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        MISSING_HTML,
+    )
+        .into_response()
+}
+
+async fn missing_api(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(missing::report(&st).await)
 }
 
 async fn lseg_guide_overview_api(State(st): State<Arc<AppState>>) -> Response {

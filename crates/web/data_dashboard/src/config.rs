@@ -25,6 +25,7 @@ pub struct Config {
     pub ib: IbConfig,
     pub services: ServicesConfig,
     pub names: NamesConfig,
+    pub missing: crate::missing::MissingConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -170,6 +171,12 @@ impl Config {
                     .join(&site.dashboard.ib_tas)
                     .join("ib_futures_snapshot.json"),
                 product_names_toml: Some(site.data("product_names.toml")),
+            },
+            missing: crate::missing::MissingConfig {
+                source: site.sources.lseg.clone(),
+                calendar: site.lseg(&site.usstock.calendar),
+                stock_root: site.roots.usstock_hdd.clone(),
+                stock_start: site.usstock.start_date.to_string().parse()?,
             },
         })
     }

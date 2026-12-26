@@ -28,7 +28,7 @@ scripts/market_replay_server.sh restart --execute   # 有任务在跑时会拒�
 | 部分 | 说明 |
 | --- | --- |
 | gRPC `cn_market.v1` | `0.0.0.0:18312`，配置由 `config/market_replay.toml` 推出（见 [config.md](config.md)）。逻辑在 `cn_kline_server` 库里，独立二进制 `cn-kline-server` 仍可单独运行 |
-| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、CME 参考数据 `/cme-reference` 和 `/api/cme-reference/*`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，路径由 `config/market_replay.toml` 推出；`/admin` 跳到看板的“服务与任务”页） |
+| HTTP | `0.0.0.0:18313`：主力合约 `/api/v1/dominant`、CME 参考数据 `/cme-reference` 和 `/api/cme-reference/*`、管理 API `/api/admin/*`、数据看板（页面 `/`，接口 `/api/dashboard/*`，路径由 `config/market_replay.toml` 推出；`/admin` 跳到看板的“服务与任务”页）；数据缺失清单 `/missing`（接口 `/api/dashboard/missing`） |
 | 常驻服务 `[[service]]` | 子进程，退出后按 2 秒起、最长 60 秒的退避自动重启：`cn-reference-ui`（Python，仅 127.0.0.1:18766，:8765 转发给它）、`exchange-mcp`（:8780），以及 `mdl-replay`（默认关闭，按需在配置里启用） |
 | 定时任务 `[[job]]` | 按时区和时刻排程，所有任务走同一个队列依次执行：`cn-daily`（上海 16:30）、`ib-kline-daily`（上海 09:30）、`cn-reference-daily`（上海 18:15）。每个任务各自发钉钉 |
 
@@ -72,3 +72,13 @@ Market Replay 主站在 `/cme-reference` 提供历史合约定义和交易状态
 在 `config/market_replay.toml` 里加一个 `[[job]]` 或 `[[service]]`，先用 `--check` 校验，再通过 `scripts/market_replay_server.sh restart --execute` 重启。**不要再为单个任务注册新的 PM2 进程。**
 
 环境脚本重启前检查队列和运行任务；有任务时保留当前服务，并归档相关 PM2 日志后再执行空闲服务的重启。
+
+## 数据缺失清单（`/missing`）
+
+列出 LSEG 日包缺了什么，分期货（CME 等）和美股两页。代码在 `crates/web/data_dashboard/src/missing.rs`，独立后台任务每 10 分钟检查一次，只读：
+
+- **来源：** 上游 `future_daily/normalised`、`stock_daily/{normalised,raw}` 的 HTTP 目录列表（每个品种一页，6 个并发）；`lseg-daily` 的 `state.json`；美股底表的分区文件名。
+- **漏给：** 某天没有正式文件，但同一品种更晚的日期已经到了。期货按每个自然日检查，美股只查交易日。`.part` 不算到。
+- **还没给到最新：** 最后一个文件之后的日期，不算漏给。
+- **待交付：** 上游有、NFS 或底表还没有。期货中间缺一天时，`lseg-daily` 最多等 72 小时（`hole_wait_hours`），页面显示到什么时候会跳过。
+- **空文件：** 0 字节的正式文件。超过一半是空文件的品种单独列为“长期给空文件”，不计入待交付。

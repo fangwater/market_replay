@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LSEG 数据缺失清单</title>
+<link rel="icon" href="data:," />
+<style>
+:root {
+  --bg: #f7f6f2;
+  --surface: #ffffff;
+  --surface-2: #f3f4f6;
+  --paper: #fbfaf7;
+  --border: #e2e5ea;
+  --border-strong: #c5ccd6;
+  --rule-dark: #18202c;
+  --ink: #111827;
+  --ink-2: #4b5563;
+  --ink-3: #6b7280;
+  --blue: #1d4ed8;
+  --blue-bg: #eff6ff;
+  --blue-bd: #bfdbfe;
+  --green: #15803d;
+  --green-bg: #f0fdf4;
+  --green-bd: #bbf7d0;
+  --orange: #ea580c;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+  --amber-bd: #fde68a;
+  --red: #b91c1c;
+  --red-bg: #fef2f2;
+  --red-bd: #fecaca;
+  --purple: #6d28d9;
+  --purple-bg: #f5f3ff;
+  --purple-bd: #ddd6fe;
+  --teal: #0f766e;
+  --teal-bg: #f0fdfa;
+  --teal-bd: #99f6e4;
+  --serif: "Georgia", "Noto Serif SC", "Songti SC", "Source Han Serif SC", "STSong", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--ink);
+  font-family: var(--sans); font-size: 13px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--ink-3); }
+.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* Topbar */
+.topbar {
+  background: var(--surface);
+  border-bottom: 1.5px solid var(--rule-dark);
+  padding: 10px 26px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+  position: sticky; top: 0; z-index: 50;
+}
+.tb-left { display: flex; align-items: center; gap: 12px; text-decoration: none; }
+.tb-badge {
+  width: 34px; height: 34px; border-radius: 5px;
+  background: var(--rule-dark); color: #fff;
+  font-family: var(--serif); font-weight: 700; font-size: 12px;
+  display: grid; place-items: center; flex-shrink: 0;
+}
+.topbar h1 {
+  margin: 0; font-family: var(--serif); font-size: 16.5px; font-weight: 700; line-height: 1.2;
+}
+.tb-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+.tb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.nav-tabs {
+  display: inline-flex; background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: 5px; padding: 2px; gap: 2px; flex-wrap: wrap;
+}
+.nav-tabs button {
+  background: transparent; border: none; color: var(--ink-2);
+  padding: 5px 13px; border-radius: 4px; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; font-family: var(--sans); transition: background 0.12s, color 0.12s;
+}
+.nav-tabs button:hover { color: var(--ink); }
+.nav-tabs button.active { background: var(--rule-dark); color: #fff; }
+.nav-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink-2); text-decoration: none; font-size: 12px; font-weight: 600;
+}
+.nav-btn:hover { color: var(--ink); border-color: var(--rule-dark); background: var(--paper); }
+
+.wrap { max-width: 1400px; margin: 0 auto; padding: 20px 26px 48px; }
+.pane { display: none; }
+.pane.active { display: block; }
+
+/* Cards & Grid */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 12px; margin-bottom: 18px;
+}
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 13px 15px; border-top: 3px solid var(--rule-dark);
+}
+.kpi.blue { border-top-color: var(--blue); }
+.kpi.green { border-top-color: var(--green); }
+.kpi.amber { border-top-color: var(--amber); }
+.kpi.purple { border-top-color: var(--purple); }
+.kpi.teal { border-top-color: var(--teal); }
+.kpi-label { font-size: 11.5px; color: var(--ink-3); font-weight: 600; }
+.kpi-val { font-family: var(--mono); font-size: 21px; font-weight: 700; margin: 3px 0 2px; letter-spacing: -0.02em; }
+.kpi-sub { font-size: 11px; color: var(--ink-2); }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 16px 20px; margin-bottom: 16px;
+}
+.card-hd {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--border);
+  padding-bottom: 9px; margin-bottom: 13px;
+}
+.card-hd h2 {
+  margin: 0; font-family: var(--serif); font-size: 15.5px; font-weight: 700;
+}
+.card-hd .sub { font-size: 12px; color: var(--ink-3); }
+
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-family: var(--mono); font-size: 10.8px; font-weight: 600;
+  padding: 1.5px 6.5px; border-radius: 3px; white-space: nowrap;
+}
+.b-blue { background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-bd); }
+.b-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-bd); }
+.b-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); }
+.b-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-bd); }
+.b-purple { background: var(--purple-bg); color: var(--purple); border: 1px solid var(--purple-bd); }
+.b-teal { background: var(--teal-bg); color: var(--teal); border: 1px solid var(--teal-bd); }
+.b-gray { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border-strong); }
+
+/* Callout */
+.callout {
+  background: var(--paper); border: 1px solid var(--border);
+  border-left: 3.5px solid var(--blue); border-radius: 5px;
+  padding: 12px 15px; margin: 10px 0 14px; font-size: 12.6px;
+}
+.callout.amber { border-left-color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+.callout.purple { border-left-color: var(--purple); background: var(--purple-bg); border-color: var(--purple-bd); }
+.callout.green { border-left-color: var(--green); background: var(--green-bg); border-color: var(--green-bd); }
+.callout h3 { margin: 0 0 6px; font-size: 13.5px; font-weight: 700; }
+.callout ul { margin: 4px 0 0 18px; padding: 0; }
+.callout li { margin: 3px 0; }
+
+/* Tables */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 5px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+thead th {
+  background: var(--surface-2); color: var(--ink-2); font-weight: 700;
+  text-align: left; padding: 7px 10px; border-bottom: 1.5px solid var(--border-strong);
+  white-space: nowrap; position: sticky; top: 0;
+}
+tbody td { padding: 6.5px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: #fafaf7; }
+tbody tr.clickable { cursor: pointer; }
+tbody tr.clickable.selected { background: var(--blue-bg); }
+
+/* Filters & Pills */
+.toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.pills { display: inline-flex; gap: 5px; flex-wrap: wrap; }
+.pill {
+  border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--ink-2); padding: 4px 11px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; cursor: pointer; font-family: var(--sans);
+}
+.pill:hover { border-color: var(--rule-dark); color: var(--ink); }
+.pill.active { background: var(--rule-dark); color: #fff; border-color: var(--rule-dark); }
+input[type="search"], input[type="text"], select {
+  padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 4px;
+  font-size: 12.5px; font-family: var(--sans); background: var(--surface); color: var(--ink);
+}
+input[type="search"]:focus, select:focus { outline: 2px solid var(--blue-bd); border-color: var(--blue); }
+
+.copy-btn {
+  padding: 3px 9px; font-size: 11.5px; border: 1px solid var(--border-strong);
+  background: var(--surface); border-radius: 4px; cursor: pointer; color: var(--ink-2);
+}
+.copy-btn:hover { color: var(--ink); border-color: var(--rule-dark); }
+.kpi.red { border-top-color: var(--red); }
+.empty { color: var(--green); font-weight: 600; padding: 4px 0; }
+.codes { font-family: var(--mono); font-size: 11.6px; word-break: break-word; }
+details summary { cursor: pointer; color: var(--ink-2); font-weight: 600; margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="tb-left">
+    <div class="tb-badge">缺</div>
+    <div>
+      <h1>LSEG 数据缺失清单</h1>
+      <div class="tb-sub">上游没给的文件 · 给了但还没交付的数据（每 10 分钟自动检查，只读）</div>
+    </div>
+  </div>
+  <div class="tb-right">
+    <div class="nav-tabs" id="mainTabs">
+      <button data-tab="futures" class="active">期货（CME 等）</button>
+      <button data-tab="stocks">美股</button>
+    </div>
+    <a class="nav-btn" href="lseg-data">LSEG 数据手册 ↗</a>
+    <a class="nav-btn" href="./">← 数据看板</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="meta" class="muted" style="margin-bottom:10px;font-size:12px;">正在读取…</div>
+  <div id="error"></div>
+  <section id="pane-futures" class="pane active"></section>
+  <section id="pane-stocks" class="pane"></section>
+</div>
+
+<script>
+const API_BASE = location.pathname.replace(/\/missing\/?$/, "/");
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const WD = ["日", "一", "二", "三", "四", "五", "六"];
+const day = (d) => d ? `<span class="mono">${esc(d)}</span> <span class="muted">周${WD[new Date(d + "T00:00:00Z").getUTCDay()]}</span>` : "—";
+const bj = (t) => t ? new Date(t).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+let names = {}, copies = {};
+
+const code = (c) => {
+  const n = names[c];
+  return `<b class="mono">${esc(c)}</b>${n && n.name ? ` <span class="muted">${esc(n.name)}</span>` : ""}`;
+};
+const kpi = (color, label, val, sub) => `<div class="kpi ${color}"><div class="kpi-label">${label}</div><div class="kpi-val">${val}</div><div class="kpi-sub">${sub}</div></div>`;
+const table = (heads, rows) => `<div class="tbl-wrap"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+const card = (title, sub, body) => `<div class="card"><div class="card-hd"><h2>${title}</h2><span class="sub">${sub}</span></div>${body}</div>`;
+const ok = (t) => `<div class="empty">✓ ${t}</div>`;
+const copyBtn = (id, files) => {
+  copies[id] = files.join("\n");
+  return files.length ? `<button class="copy-btn" data-copy="${id}">复制文件清单</button>` : "";
+};
+const codes = (list, max = 12) => list.length > max
+  ? `<details><summary>${list.length} 个</summary><div class="codes">${list.map(esc).join("、")}</div></details>`
+  : `<span class="codes">${list.map(esc).join("、") || "—"}</span>`;
+
+function behindRows(list) {
+  const by = new Map();
+  for (const r of list) by.set(r.last, [...(by.get(r.last) || []), r]);
+  return [...by].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    .map(([last, rs]) => [day(last), rs[0].days, codes(rs.map((r) => r.code), 20)]);
+}
+// One row per held product; the rest grouped by how far they are.
+function undeliveredRows(list) {
+  const held = list.filter((r) => r.held).map((r) => [
+    code(r.code), day(r.delivered_to), day(r.source_to), r.files,
+    `<span class="badge b-red">在等 ${esc(r.gap.length > 2 ? `${r.gap[0]} 等 ${r.gap.length} 天` : r.gap.join("、"))}</span> <span class="muted">${r.skip_at ? `${bj(r.skip_at)} 后跳过` : ""}</span>`]);
+  const by = new Map();
+  for (const r of list.filter((r) => !r.held)) {
+    const k = `${r.delivered_to}|${r.source_to}|${r.files}`;
+    by.set(k, [...(by.get(k) || []), r]);
+  }
+  const rest = [...by.values()].sort((a, b) => b[0].files - a[0].files || b.length - a.length).map((rs) => [
+    rs.length === 1 ? code(rs[0].code) : codes(rs.map((r) => r.code), 200), day(rs[0].delivered_to), day(rs[0].source_to),
+    rs.length === 1 ? rs[0].files : `每个 ${rs[0].files}`, '<span class="badge b-blue">下一轮处理</span>']);
+  return [...held, ...rest];
+}
+function dayRows(days, total, delivered) {
+  return days.map((d) => [
+    day(d.date),
+    `<span class="badge ${d.files === total ? "b-green" : d.files ? "b-amber" : "b-gray"}">${d.files} / ${total}</span>`,
+    d.empty || "—",
+    d.delivered,
+    d.missing.length === total ? '<span class="muted">还没开始给</span>' : codes(d.missing),
+  ]);
+}
+
+function renderFutures(f) {
+  const held = f.undelivered.filter((r) => r.held);
+  const files = f.undelivered.reduce((a, r) => a + r.files, 0);
+  $("pane-futures").innerHTML = `
+    <div class="kpi-grid">
+      ${kpi(f.missing.length ? "red" : "green", "上游漏给的文件", f.missing.length, "后面的日期到了，中间缺")}
+      ${kpi(f.behind.length ? "amber" : "green", "还没给到最新的品种", `${f.behind.length} / ${f.products}`, `应到 ${esc(f.until)}（UTC）`)}
+      ${kpi(files ? "amber" : "green", "上游有、NFS 还没有", `${files} 个文件`, `${f.undelivered.length} 个品种，其中 ${held.length} 个在等前面缺的日期`)}
+      ${kpi("", "长期给空文件的品种", f.empty_products.length, "补不了，只能找上游")}
+    </div>
+    ${card("上游漏给的文件", copyBtn("fut", f.missing.map((r) => r.file)), f.missing.length ? table(
+      ["品种", "缺的日期", "后面已到的文件数", "上游路径"],
+      f.missing.map((r) => [code(r.code), day(r.date), r.later_files, `<code>${esc(r.file)}</code>`])) : ok("没有漏给的文件"))}
+    ${card("上游有、NFS 还没有", "每天 11:00 自动处理。中间缺一天时最多等 72 小时，超时就跳过那天，先交付后面的", f.undelivered.length ? table(
+      ["品种", "NFS 到", "上游到", "待交付文件", "状态"], undeliveredRows(f.undelivered)) : ok("上游给的都已交付"))}
+    ${card("还没给到最新的品种", `应到 ${esc(f.until)}（UTC）；晚一两天是常态`, f.behind.length ? table(["上游只到", "差几天", "品种"], behindRows(f.behind)) : ok("全部到最新"))}
+    ${card("最近 21 天", "上游每个自然日一个文件，周末也有", table(["日期（UTC）", "上游文件", "其中空文件", "NFS 已交付", "缺的品种"], dayRows(f.days, f.products)))}
+    ${card("空文件", "文件名在，但是 0 字节", `
+      ${f.empty_products.length ? table(["长期为空的品种", "空文件数", "从", "到"], f.empty_products.map((r) => [code(r.code), `${r.days} / ${r.files}`, day(r.first), day(r.last)])) : ""}
+      ${f.empty_days.length ? `<details><summary>其他品种偶尔出现的空文件（可能是休市）：${f.empty_days.length} 天</summary>${table(["日期", "品种"], f.empty_days.map((r) => [day(r.date), codes(r.codes, 40)]))}</details>` : ""}`)}`;
+}
+
+function renderStocks(s) {
+  const KINDS = [["normalised", "逐笔底表", "normalised"], ["raw", "RAW 底表", "raw"]];
+  const sum = (k) => s.normalised[k].length + s.raw[k].length;
+  const files = KINDS.flatMap(([k]) => [...s[k].missing, ...s[k].empty].map((r) => r.file));
+  const n = s.normalised;
+  $("pane-stocks").innerHTML = `
+    <div class="kpi-grid">
+      ${kpi(sum("missing") ? "red" : "green", "上游漏给的文件", sum("missing"), `逐笔 ${s.normalised.missing.length} · RAW ${s.raw.missing.length}`)}
+      ${kpi(sum("empty") ? "red" : "green", "交易日的空文件", sum("empty"), `逐笔 ${s.normalised.empty.length} · RAW ${s.raw.empty.length}`)}
+      ${kpi(sum("behind") ? "amber" : "green", "还没给到最新的 RIC", `${Math.max(s.normalised.behind.length, s.raw.behind.length)} / ${n.products}`, `应到 ${esc(n.until)} 之前最后一个交易日`)}
+      ${kpi(sum("undelivered") ? "amber" : "green", "上游有、底表还没有", sum("undelivered"), `逐笔 ${s.normalised.undelivered.length} · RAW ${s.raw.undelivered.length}`)}
+    </div>
+    ${card("上游漏给或给了空文件", copyBtn("us", files), files.length ? table(
+      ["RIC", "交易日", "数据", "问题", "上游路径"],
+      KINDS.flatMap(([k, label]) => [...s[k].missing.map((r) => [r, "没有文件"]), ...s[k].empty.map((r) => [r, "空文件"])]
+        .map(([r, why]) => [code(r.code), day(r.date), label, `<span class="badge b-red">${why}</span>`, `<code>${esc(r.file)}</code>`]))) : ok("没有漏给的文件"))}
+    ${KINDS.map(([k, label]) => card(`${label}：最近 21 个交易日`, k === "raw" ? "RAW 要等当天 81 个 RIC 到齐，等满 3 天就按已有的出" : "每 15 分钟自动处理新文件",
+      table(["交易日", "上游文件", "其中空文件", "底表已发布", "缺的 RIC"], dayRows(s[k].days, s[k].products))
+      + (s[k].undelivered.length ? `<details><summary>上游有、底表还没有：${s[k].undelivered.length} 个</summary>${table(["RIC", "交易日"], s[k].undelivered.map((r) => [code(r.code), day(r.date)]))}</details>` : ""))).join("")}`;
+}
+
+async function load() {
+  try {
+    const r = await fetch(API_BASE + "api/dashboard/missing");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (!d.section) { $("meta").textContent = "第一次检查还没完成，几秒后自动刷新…"; setTimeout(load, 5000); return; }
+    names = d.names; copies = {};
+    $("meta").innerHTML = `检查时间 ${bj(d.section.updated_at)}（北京时间） · 上游 <code>${esc(d.source)}</code>`;
+    $("error").innerHTML = d.section.ok ? "" : `<div class="callout amber"><h3>这次检查失败，下面是上一次成功的结果</h3>${esc(d.section.error)}</div>`;
+    if (d.section.data) { renderFutures(d.section.data.futures); renderStocks(d.section.data.stocks); }
+  } catch (e) {
+    $("error").innerHTML = `<div class="callout amber"><h3>读取失败</h3>${esc(e.message)}</div>`;
+  }
+  setTimeout(load, 120000);
+}
+document.querySelectorAll("#mainTabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("#mainTabs button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + b.dataset.tab));
+}));
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-copy]");
+  if (!b) return;
+  // navigator.clipboard needs https; the dashboard is plain http.
+  const t = document.createElement("textarea");
+  t.value = copies[b.dataset.copy];
+  document.body.appendChild(t); t.select();
+  b.textContent = document.execCommand("copy") ? "已复制" : "复制失败";
+  t.remove();
+  setTimeout(() => { b.textContent = "复制文件清单"; }, 1500);
+});
+load();
+</script>
+</body>
+</html>
