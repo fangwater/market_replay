@@ -78,7 +78,7 @@ name = "l2-daily"
 description = "L2 250ms：新的 Normalized LL2 日包 -> 洗库 -> 交付 parquet -> 增量目录索引（只在失败时推钉钉）"
 command = "scripts/lseg/run_l2_daily.sh"
 at = ["13:30"]
-timeout_minutes = 360
+timeout_minutes = 720
 
 [[job]]
 name = "ib-kline-daily"

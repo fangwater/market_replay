@@ -445,3 +445,11 @@ select product, rics, kind, reasons from l2_unfillable_products where utc_year=2
 ## RocksDB 搬到 HDD（2026-11-24，用户确认）
 
 L2 的全部 RocksDB（日库 `<YYYYMMDD>/` 和 `_stream/*`，3.22 TB、600,455 个文件）从 NVMe 搬到 `/mnt/hdd-raid5-72t/fanghaizhou/lseg_data/l2_db`。搬完核对：文件数和总字节与原件完全相同，rsync 干跑没有差异；在新位置读 3 个库（`p2026h1`、`p2022`、`raw2025a`）提取的 RIC-日和 NFS 上已交付的 parquet 逐表相同。NVMe 上的原件在核对后删除，不留软链接。`lseg_l2_slice` 的 `--db-root` 默认值已改为新路径；`l2_sources.sqlite` 里的 `database` 列也已改成新路径。
+
+## 每日任务 l2-daily 怎么决定处理哪些文件（2026-12-26 起）
+
+- 上游日包会晚到，也会乱序到（12-07 以后的包 12-23 才开始出现），所以没有“处理到哪天”的水位。`runtime/l2_daily/done.tsv` 记录已洗库并交付的（品种，UTC 日）；每次运行列出上游目录，处理所有“上游有、`done.tsv` 没有”的文件，最早到 45 天前（不早于 2026-11-23）。`scripts/lseg/l2_pending.py` 负责计划和记账。
+- 洗库和交付都成功后才记入 `done.tsv`；没下完、没稳定、下载失败的文件下次再试。
+- 过了 5 天上游还没有的文件（周六和整段没有数据的品种除外）推一次钉钉，记在 `overdue_notified.tsv`，到了仍会自动补。
+- 旧做法每次把进度推到昨天、只回看 3 天：11-24、11-25 的部分品种和 12-07 以后的全部 L2 因此漏掉，2026-12-26 补齐。
+- `lseg/meta/l2_sources.sqlite` 重建时沿用已发布的记录，因为运行日志只保留 14 天。

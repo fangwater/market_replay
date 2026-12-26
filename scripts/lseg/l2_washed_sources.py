@@ -42,10 +42,13 @@ if a.publish:
     sys.exit(0)
 assert a.out
 
-units = {}
+units, kept = {}, {}
 for log in sorted(LOGS):
     for line in open(log, errors="ignore"):
         line = line.strip()
+        if line.startswith("{") and '"status":"kept_existing"' in line:
+            kept[json.loads(line)["unit"]] = log
+            continue
         if not line.startswith("{") or '"status":"washed"' not in line:
             continue
         r = json.loads(line)
@@ -96,6 +99,22 @@ for unit, r in sorted(units.items()):
                 iso(r.get("last_ts")), database, remote_of(unit, kind, product, day), r["log"]))
     if kind == "daily":
         db.execute("insert into washed_daily values (?,?,?)", (product, day, r.get("input_gz_bytes")))
+# Run logs are pruned after two weeks: what the published register already knows is carried over, and a daily
+# unit the wash found in its database without any record left is registered by (product, day) only.
+published = ROOT + "/l2_sources.sqlite"
+if os.path.exists(published):
+    old = sqlite3.connect("file:%s?mode=ro&immutable=1" % published, uri=True)
+    for table in ("washed_units", "washed_daily"):
+        for row in old.execute("select * from " + table):
+            db.execute("insert or ignore into %s values (%s)" % (table, ",".join("?" * len(row))), row)
+    old.close()
+for unit, log in sorted(kept.items()):
+    kind, product, day = classify(unit)
+    if kind == "daily":
+        db.execute("insert or ignore into washed_units values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (unit, kind, product, day, None, None, None, None, None, DBROOT + "/%s" % day.replace("-", ""),
+                    remote_of(unit, kind, product, day), log))
+        db.execute("insert or ignore into washed_daily values (?,?,?)", (product, day, None))
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 db.executemany("insert into conventions values (?,?)", {
     "built_utc": now,
