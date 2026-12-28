@@ -36,6 +36,8 @@ class CmeBaselineDailyTests(unittest.TestCase):
     def test_stub_and_bookless_days_are_held(self):
         usual = [(1380, 0)] * 5
         self.assertIsNone(job.bad_day(date(2026, 11, 27), (1156, 0), usual))
+        self.assertIsNone(job.bad_day(date(2026, 11, 27), (216, 0), [(1055, 0)] * 5))  # grains after Thanksgiving
+        self.assertIn("60 分钟", job.bad_day(date(2026, 11, 24), (60, 0), [(1055, 0)] * 5))
         self.assertIn("60 分钟", job.bad_day(date(2026, 11, 24), (60, 0), usual))
         self.assertIn("没有盘口", job.bad_day(date(2026, 12, 8), (1380, 1380), usual))
 

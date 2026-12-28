@@ -109,8 +109,8 @@ def bad_day(day, got, reference):
     """Why a built day must not be published, or None. `reference`: quality of the days before."""
     rows, bookless = got
     usual = statistics.median(r for r, _ in reference) if reference else 0
-    # US holidays have short sessions; they never fall below a third of the usual minutes.
-    if rows < usual * 0.3:
+    # Shortest regular session: grains on the day after Thanksgiving, 216 of 1055 minutes. A stub has one hour.
+    if rows < usual * 0.15:
         return f"{day} 只有 {rows} 分钟（平常 {usual:.0f}）"
     usual_bookless = statistics.median(b / max(r, 1) for r, b in reference) if reference else 1
     if bookless / max(rows, 1) > usual_bookless + 0.1:

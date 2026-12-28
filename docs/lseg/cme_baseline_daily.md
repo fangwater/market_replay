@@ -16,7 +16,7 @@
 2. `cme-roll-build --end D --keep-history`：整段重算主力。已发布日期的 `long_contract` 有任何变化就拒绝写入，推钉钉，等人确认；该品种的复权停更，原生底表照常。
 3. 跨月时先用完整的上月重算大小单阈值（`size_thresholds/dominant_by_day/<YYYYMM>`）。平时一律 `--no-write-thresholds`，否则会用不完整的月份覆盖下月阈值。一次调用不跨月，原因相同。
 4. `cme_baseline_lseg` 写合约级 1min 到 `_staging/`，再用 `cme_aggregate_baseline` 出 4 个粗频。
-5. 核对：成交最大的合约分钟数低于平常三成，或没有盘口的分钟比平常多出一成，就不发布，该品种停在这天前并推钉钉。通过后改名发布。
+5. 核对：成交最大的合约分钟数低于平常的 15%（感恩节次日农产品只有 216/1055 分钟，属正常），或没有盘口的分钟比平常多出一成，就不发布，该品种停在这天前并推钉钉。通过后改名发布。
 6. `cme-roll-hfq-offsets` → `cme_baseline_hfq_1min` → 粗频。当天的 OI 在收盘后才发布，所以复权通常比原生晚一个交易日。
 
 状态在 `runtime/cme_baseline_daily/state.json`：各品种原生、复权的最后完成日和已重算的阈值月份。`run --dry-run` 只看哪些天到齐。
