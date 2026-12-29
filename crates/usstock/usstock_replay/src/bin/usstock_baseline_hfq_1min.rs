@@ -10,12 +10,11 @@ use clap::Parser;
 use polars::prelude::{
     DataFrame, NamedFrom, ParquetCompression, ParquetReader, ParquetWriter, SerReader, Series,
 };
-use rayon::prelude::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const DEFAULT_INPUT: &str = "/mnt/hdd-raid5-72t/liang_torch/usstock_data/baseline_data_1m";
 const DEFAULT_ACTIONS: &str =
@@ -148,8 +147,7 @@ struct Job {
 }
 
 fn main() -> Result<()> {
-    // Outer Rayon workers own file-level parallelism. Avoid a nested Polars pool
-    // per worker, which can exhaust the thread stack on large batch runs.
+    // The worker threads own file-level parallelism; keep Polars single-threaded.
     if std::env::var_os("POLARS_MAX_THREADS").is_none() {
         std::env::set_var("POLARS_MAX_THREADS", "1");
     }
@@ -188,21 +186,37 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(args.workers)
-        // Polars' nested parquet decode/write path exceeds Rayon's default worker stack.
-        .stack_size(32 * 1024 * 1024)
-        .build()
-        .context("build HFQ worker pool")?;
+    // Plain threads, not a Rayon pool: a Rayon worker waiting for Polars steals the next
+    // file and recurses until its stack overflows.
+    let next = AtomicUsize::new(0);
     let files = AtomicU64::new(0);
     let rows = AtomicU64::new(0);
-    pool.install(|| {
-        jobs.par_iter().try_for_each(|job| -> Result<()> {
-            let written = process_job(job, args.raw)?;
-            files.fetch_add(1, Ordering::Relaxed);
-            rows.fetch_add(written, Ordering::Relaxed);
-            Ok(())
-        })
+    std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::with_capacity(args.workers);
+        for _ in 0..args.workers {
+            handles.push(
+                std::thread::Builder::new()
+                    .stack_size(32 * 1024 * 1024)
+                    .spawn_scoped(scope, || -> Result<()> {
+                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let written = process_job(job, args.raw).inspect_err(|_| {
+                                // Let the other workers stop after their current file.
+                                next.store(jobs.len(), Ordering::Relaxed);
+                            })?;
+                            files.fetch_add(1, Ordering::Relaxed);
+                            rows.fetch_add(written, Ordering::Relaxed);
+                        }
+                        Ok(())
+                    })
+                    .context("spawn HFQ worker")?,
+            );
+        }
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| anyhow!("HFQ worker panicked"))??;
+        }
+        Ok(())
     })?;
     println!(
         "usstock_baseline_hfq_1min complete files={} rows={}",
