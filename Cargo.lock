@@ -2578,6 +2578,7 @@ dependencies = [
  "cn_kline_server",
  "cn_reference",
  "data_dashboard",
+ "dingtalk",
  "libc",
  "mr_config",
  "serde",

@@ -87,6 +87,8 @@ command = "bin/cn-daily"
 args = ["run"]
 at = ["16:30"]
 timeout_minutes = 600
+retry_minutes = 30
+rerun_on_recovery = ["cn-hfq-daily", "cn-hfq-bars-daily", "cn-option-ratio-daily"]
 
 [[job]]
 name = "cn-hfq-daily"
@@ -95,6 +97,8 @@ command = "/mnt/data/fanghaizhou/venv/bin/python3"
 args = ["scripts/update_cn_hfq.py"]
 at = ["17:00"]
 timeout_minutes = 180
+retry_minutes = 30
+rerun_on_recovery = ["cn-hfq-bars-daily"]
 
 [[job]]
 name = "cn-hfq-bars-daily"
@@ -102,6 +106,7 @@ description = "国内 HFQ 5min/15min/1h/1day 底表：从 1min HFQ 增量聚合�
 command = "bin/cn-hfq-bars"
 at = ["18:00"]
 timeout_minutes = 120
+retry_minutes = 30
 
 [[job]]
 name = "cn-options-1min-daily"
@@ -118,6 +123,7 @@ command = "/mnt/data/fanghaizhou/venv/bin/python3"
 args = ["scripts/cn_option_ratio_baseline.py"]
 at = ["18:45"]
 timeout_minutes = 90
+retry_minutes = 30
 
 [[job]]
 name = "size-thresholds-monthly"
