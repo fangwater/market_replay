@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use clap::Parser;
 use cme_roll::{
-    calendar::projected_trade_dates,
+    calendar::trade_dates,
     contract::{all_verified_products, exchange_of_product, parse_ric, Month, CME_GROUP_PRODUCTS},
     deadlines::{
         load_deadlines_for_product, resolve_account_deadline, resolve_strategy_action_with_soft,
@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 
 const ROLL_HISTORY_SQL: &str = include_str!("../../sql/roll_history.sql");
 
-/// Calendar days projected behind the newest observed trade date (more than the soft window of any product).
+/// Calendar days projected behind the last decided day (more than the soft window of any product).
 const PROJECTED_DAYS: i64 = 30;
 
 #[derive(Parser)]
@@ -122,7 +122,7 @@ fn apply_action(cur: Option<Month>, a: &StrategyAction) -> Option<Month> {
     }
 }
 
-/// Trading days observed in `lseg_open_interest` for `product`, with holiday copies removed
+/// Trade dates observed in `lseg_open_interest` for `product`: days whose total OI changed
 /// (identical to `cme_roll_evidence::calendar`).
 async fn load_calendar(pool: &PgPool, product: &str, from: NaiveDate) -> Result<Calendar> {
     let pattern = format!("^{product}[FGHJKMNQUVXZ][0-9]{{1,2}}$");
@@ -231,15 +231,26 @@ async fn build_product(
         return Ok((0, 0));
     }
 
-    // Days with a decision; the projected days behind them only serve the deadline arithmetic.
-    let observed = cal.0.partition_point(|d| end.is_none_or(|e| *d <= e));
     let last = *cal.0.last().unwrap();
     if CME_GROUP_PRODUCTS.iter().any(|(p, _)| *p == product) {
-        cal.0.extend(projected_trade_dates(
-            last,
-            last + chrono::Duration::days(PROJECTED_DAYS),
-        ));
+        let until = last.max(end.unwrap_or(last)) + chrono::Duration::days(PROJECTED_DAYS);
+        let days = trade_dates(&cal.0, until);
+        let carried: Vec<String> = days
+            .iter()
+            .filter(|d| **d >= start && **d < last && cal.index_of(**d).is_none())
+            .map(|d| d.to_string())
+            .collect();
+        if !carried.is_empty() {
+            log::info!(
+                "{product}: {} regular days without new OI, newest: {}",
+                carried.len(),
+                carried[carried.len().saturating_sub(5)..].join(" ")
+            );
+        }
+        cal.0 = days;
     }
+    // Days with a decision; the days behind them only serve the deadline arithmetic.
+    let decided = cal.0.partition_point(|d| *d <= end.unwrap_or(last));
 
     // Load Layer-2 deadlines from PostgreSQL cme_roll.contract_deadlines.
     let raw_deadlines = load_deadlines_for_product(pool, schema, product).await?;
@@ -320,7 +331,7 @@ async fn build_product(
     let mut events: Vec<EventRec> = Vec::new();
 
     let first = cal.0.partition_point(|d| *d < start);
-    for e_idx in first..observed {
+    for e_idx in first..decided {
         let e = cal.0[e_idx];
         let cutoff = session.cutoff_ns(e, cfg.cutoff_minutes);
 

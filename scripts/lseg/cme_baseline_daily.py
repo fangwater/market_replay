@@ -45,6 +45,22 @@ def closed(day):
     return (day.month, day.day) in ((1, 1), (12, 25)) or day == easter(day.year) - 2 * DAY
 
 
+def us_holiday(day):
+    """Weekday US holidays with a short session or none, depending on the product."""
+    if closed(day):
+        return True
+    d, nth = day, (day.day - 1) // 7 + 1
+    if d.weekday() == 0 and ((d.month, nth) in ((1, 3), (2, 3), (9, 1)) or d.month == 5 and d.day > 24):
+        return True  # MLK, Presidents, Labor, Memorial Day
+    if d.weekday() == 3 and (d.month, nth) == (11, 4):
+        return True
+    # Juneteenth, Independence Day, Christmas, New Year: Sunday -> Monday; July 4 and Christmas also Saturday -> Friday
+    fixed = [(6, 19), (7, 4), (12, 25), (1, 1)]
+    before, after = d - DAY, d + DAY
+    return ((d.month, d.day) in fixed or d.weekday() == 0 and (before.month, before.day) in fixed
+            or d.weekday() == 4 and (after.month, after.day) in ((7, 4), (12, 25)))
+
+
 def easter(y):
     a, b, c = y % 19, y // 100, y % 100
     h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
@@ -283,7 +299,8 @@ class Job:
             for d in days:
                 f = self.staging / "baseline_data_1min" / self.exchange[p] / p / f"{d:%Y%m%d}.parquet"
                 if not f.exists():
-                    self.problems.append(f"{p} {d} 源数据齐了但没有分钟数据（休市可忽略）")
+                    text = f"{p} {d} 源数据齐了但没有分钟数据"
+                    self.log(text + "（假日）") if us_holiday(d) else self.problems.append(text)
                     continue
                 q = quality(f)
                 why = bad_day(d, q, reference[-6:])

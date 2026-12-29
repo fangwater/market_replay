@@ -1,7 +1,6 @@
 //! US business days on which CME risk days are defined.
 //!
-//! The roll's trading days are the observed trade dates (CME published OI, holiday copies
-//! removed). Risk days, however, are defined on business days: weekdays minus the Federal
+//! The roll's trading days are `trade_dates`. Risk days, however, are defined on business days: weekdays minus the Federal
 //! Reserve holidays (a Sunday holiday is observed on Monday; a Saturday holiday is not
 //! observed, the Fed is open the Friday before) and Good Friday. This reproduces every
 //! audited risk day and also covers future months; docs/cme_roll.md lists the days where it
@@ -35,21 +34,21 @@ fn observed(d: NaiveDate) -> Option<NaiveDate> {
     }
 }
 
-/// Expected CME trade dates after `last` up to `until`: weekdays minus the holidays without their own trade
-/// date. The observed calendars (2020-2026) skip every date of `us_holidays` except Columbus Day and
-/// Veterans Day; Good Friday differs by year and counts as closed. The observed calendar ends at the newest
-/// published OI, so without these days a deadline a few sessions ahead could not be counted back to its exit day.
-pub fn projected_trade_dates(last: NaiveDate, until: NaiveDate) -> Vec<NaiveDate> {
-    last.iter_days()
-        .skip(1)
-        .take_while(|d| *d <= until)
-        .filter(|d| !matches!(d.weekday(), Weekday::Sat | Weekday::Sun))
-        .filter(|d| {
-            let columbus = nth_weekday(d.year(), 10, Weekday::Mon, 2);
-            let veterans = observed(NaiveDate::from_ymd_opt(d.year(), 11, 11).unwrap());
-            *d == columbus || Some(*d) == veterans || !us_holidays(d.year()).contains(d)
-        })
-        .collect()
+/// Trading days of a CME Group product from its first observed date up to `until`: the observed trade dates
+/// (published OI, holiday copies removed) plus every regular Globex business day.
+///
+/// The observed dates alone are not a calendar: LSEG sometimes has no OI for a regular day (ES, NQ and DM of
+/// 2026-12-03), an unchanged total is also normal in thin contracts, and the newest day has no OI yet, so a
+/// deadline a few sessions ahead could not be counted back to its exit day.
+pub fn trade_dates(observed: &[NaiveDate], until: NaiveDate) -> Vec<NaiveDate> {
+    let Some(first) = observed.first() else {
+        return Vec::new();
+    };
+    let mut v = cme_globex_business_days(*first, until);
+    v.extend(observed);
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Western Easter Sunday (anonymous Gregorian algorithm).
@@ -244,18 +243,27 @@ mod tests {
     }
 
     #[test]
-    fn projected_trade_dates_skip_closed_holidays_only() {
-        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
-        // Thanksgiving and Christmas are not trade dates; Columbus Day and Veterans Day are.
+    fn trade_dates_keep_regular_days_without_oi() {
+        let m = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        // 12-03 has no OI at all; Thanksgiving and Christmas are not trade dates.
         assert_eq!(
-            projected_trade_dates(d(11, 24), d(11, 30)),
-            [d(11, 25), d(11, 27), d(11, 30)]
+            trade_dates(&[m(12, 2), m(12, 4)], m(12, 7)),
+            [m(12, 2), m(12, 3), m(12, 4), m(12, 7)]
         );
         assert_eq!(
-            projected_trade_dates(d(12, 23), d(12, 28)),
-            [d(12, 24), d(12, 28)]
+            trade_dates(&[m(11, 25)], m(11, 30)),
+            [m(11, 25), m(11, 27), m(11, 30)]
         );
-        assert!(projected_trade_dates(d(10, 9), d(10, 12)).contains(&d(10, 12)));
-        assert!(projected_trade_dates(d(11, 10), d(11, 11)).contains(&d(11, 11)));
+        assert_eq!(
+            trade_dates(&[m(12, 23)], m(12, 28)),
+            [m(12, 23), m(12, 24), m(12, 28)]
+        );
+        // A holiday with its own OI stays; Columbus Day and Veterans Day are regular days.
+        assert!(trade_dates(&[m(9, 4), m(9, 7)], m(9, 8)).contains(&m(9, 7)));
+        assert!(trade_dates(&[m(10, 9)], m(11, 11)).contains(&m(10, 12)));
+        assert!(trade_dates(&[m(10, 9)], m(11, 11)).contains(&m(11, 11)));
+        // Christmas 2021 fell on a Saturday: the exchange was closed on Friday.
+        assert!(!trade_dates(&[d("2021-12-23")], d("2021-12-27")).contains(&d("2021-12-24")));
+        assert!(trade_dates(&[], m(12, 7)).is_empty());
     }
 }
