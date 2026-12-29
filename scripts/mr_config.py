@@ -13,6 +13,14 @@ import tomllib
 from pathlib import Path
 
 ENV_CONFIG = "MARKET_REPLAY_CONFIG"
+# Defaults of [postgres], as in crates/common/mr_config.
+PSQL = "/mnt/nvme-raid0-28t/apps/pgsql16/bin/psql"
+PG_SOCKET = "/mnt/nvme-raid0-28t/fanghaizhou/postgresql/domestic_futures/16/run"
+
+
+LSEG_ACTIONS = ("raw_data/COR-STND/shanghai_evolution_equities_corax/"
+                "Shanghai Evolution Equities Corax.csv")
+YAHOO_PROXY = "http://127.0.0.1:10813"   # Yahoo answers 403 without it
 
 
 def locate(arg=None):
@@ -94,6 +102,15 @@ def usstock_raw(site):
         "daily_first_month": u["daily_first_month"],
         "first_size_reference": str(rocksdb / u["first_size_reference"]),
         "daily_source_start": u["daily_source_start"],
+        # RAW HFQ (usstock_raw_hfq.py)
+        "lseg_actions": str(Path(r["usstock_hdd"]) / LSEG_ACTIONS),
+        "yahoo_root": str(Path(r["usstock_hdd"]) / "raw_data" / "YAHOO" / "chart_1d"),
+        "yahoo_proxy": YAHOO_PROXY,
+        "reviewed_actions": str(repo(site) / "data" / "usstock" / "reviewed_actions.csv"),
+        "psql": site.get("postgres", {}).get("psql", PSQL),
+        "pg_socket": site.get("postgres", {}).get("socket", PG_SOCKET),
+        "dingtalk": str(Path(r["deploy"]) / "current" / "bin" / "dingtalk-send"),
+        "env_file": site["env_file"],
     }
 
 

@@ -614,20 +614,24 @@ def ensure_month_db(config, month, last_day, log_dir):
     return rocksdb, fingerprint, True
 
 
-def daily_cycle(config, stop=None, report=None):
+def daily_cycle(config, stop=None, report=None, after=None):
     """One RAW daily pass: mirror, then publish closed months and new sessions.
 
     Months before ``daily_first_month`` belong to manually built periods. A month
     whose every UTC day is ready gets one RocksDB and a final whole-month export;
     sessions of the still-open month are exported provisionally from small
     two-day DBs. The previous month's DB (or ``first_size_reference``) supplies
-    the size thresholds either way.
+    the size thresholds either way. ``after(config, report=...)`` runs under the
+    same writer lock once the baselines are published (the RAW HFQ update).
     """
     report = report or (lambda **_: None)
     runtime = Path(config["runtime_root"])
     runtime.mkdir(parents=True, exist_ok=True)
     with writer_lock(config):
-        return _daily_cycle(config, runtime, stop, report)
+        state = _daily_cycle(config, runtime, stop, report)
+        if after is not None and not (stop is not None and stop.is_set()):
+            after(config, report=report)
+        return state
 
 
 @contextmanager
@@ -644,6 +648,8 @@ def discard_stale_staging(config):
     """Remove export/aggregation staging left by an interrupted writer (lock held)."""
     staging = Path(config["output_parent"]) / "_staging"
     for stale in staging.glob("raw_export_*") if staging.is_dir() else []:
+        shutil.rmtree(stale)
+    for stale in staging.glob("raw_hfq_*") if staging.is_dir() else []:
         shutil.rmtree(stale)
     for stale in staging.glob("raw_coarse_*") if staging.is_dir() else []:
         shutil.rmtree(stale)

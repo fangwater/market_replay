@@ -33,7 +33,7 @@ USSTOCK_DEPLOY=/mnt/nvme-raid0-28t/fanghaizhou/usstock_replay_deploy
 
 ## RAW 底表日更
 
-RAW 底表在 `usstock_data` 下：`backtest_1s_raw`、`baseline_data_1m_raw`（含大小单），以及 `baseline_data_{5min,15min,1h,1day}_raw`。它们从 LSEG RAW 原始消息经 RocksDB 回放后导出，和上面的 normalised 底表口径不同。HFQ、ylabel、因子不随日更更新。配置见 [config.md](config.md)（由 `config/market_replay.toml` 推出），代码见 `scripts/usstock_raw_daily.py`。
+RAW 底表在 `usstock_data` 下：`backtest_1s_raw`、`baseline_data_1m_raw`（含大小单），以及 `baseline_data_{5min,15min,1h,1day}_raw`。它们从 LSEG RAW 原始消息经 RocksDB 回放后导出，和上面的 normalised 底表口径不同。HFQ（1min / 1h / 1day）在底表之后接着更新，见 [美股 RAW HFQ](usstock_raw_hfq.md)；ylabel、因子不随日更更新。配置见 [config.md](config.md)（由 `config/market_replay.toml` 推出），代码见 `scripts/usstock_raw_daily.py`。
 
 - **源**：DataMart `lseg_waipan_stock_data_daily` 的 `stock_daily/raw/<RIC>/<RIC>_<UTC日>_raw.csv.gz`，81 个 RIC，2026-08-14 起；之前用采购的整包。日包比整包多一列始终为空的 `Alias Underlying RIC`，sharder 读入时去掉，非空就报错。
 - **镜像**：日包只读镜像到 `raw_data/stock_daily_raw/`，旁边的 `.fingerprint.json` 记录 HTTP 指纹和 sha256；源端修订时重新下载。

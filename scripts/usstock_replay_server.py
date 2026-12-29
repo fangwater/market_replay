@@ -30,11 +30,12 @@ import pyarrow.csv as arrow_csv
 import pyarrow.parquet as pq
 
 if __package__:
-    from . import mr_config, usstock_raw_daily
+    from . import mr_config, usstock_raw_daily, usstock_raw_hfq
     from .usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 else:
     import mr_config
     import usstock_raw_daily
+    import usstock_raw_hfq
     from usstock_aggregate_baseline import FREQUENCIES, aggregate_table
 
 SOURCE = "LSEG Normalized Time and Sales"
@@ -368,7 +369,7 @@ def raw_loop(config, stop, status):
 
     while not stop.is_set():
         try:
-            usstock_raw_daily.daily_cycle(raw_config, stop, report)
+            usstock_raw_daily.daily_cycle(raw_config, stop, report, after=usstock_raw_hfq.cycle)
             status["raw"] = {k: v for k, v in status["raw"].items() if k != "error"}
         except BlockingIOError:
             report(state="backfill_running")

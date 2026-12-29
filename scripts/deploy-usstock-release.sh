@@ -13,7 +13,7 @@ if [[ ! -d "$release" ]]; then
   staging=$(mktemp -d "$deploy/releases/.building.XXXXXXXX")
   trap 'rm -r -- "$staging"' EXIT
   git -C "$repo" archive "$commit" scripts/usstock_replay_server.py scripts/usstock_aggregate_baseline.py scripts/mr_config.py \
-    scripts/usstock_raw_daily.py deploy/usstock-replay-requirements.txt | tar -x -C "$staging"
+    scripts/usstock_raw_daily.py scripts/usstock_raw_hfq.py scripts/usstock_actions.py deploy/usstock-replay-requirements.txt | tar -x -C "$staging"
   "$deploy/venv/bin/python" -m pip install -r "$staging/deploy/usstock-replay-requirements.txt"
   # RAW daily binaries, built from a clean worktree of the same commit (never target/release).
   src="$deploy/src/$commit"
@@ -25,10 +25,11 @@ if [[ ! -d "$release" ]]; then
   if [[ -z ${BINDGEN_EXTRA_CLANG_ARGS:-} ]]; then
     export BINDGEN_EXTRA_CLANG_ARGS="-isystem $(gcc -print-file-name=include)"
   fi
-  (cd "$src" && nice cargo build --release --locked -p usstock_lseg_raw_replay -p usstock_aggregate_baseline --bins)
+  (cd "$src" && nice cargo build --release --locked -p usstock_lseg_raw_replay -p usstock_aggregate_baseline --bins \
+    && nice cargo build --release --locked -p usstock_replay --bin usstock_baseline_hfq_1min)
   mkdir -p "$staging/bin"
   for bin in usstock_lseg_raw_replay usstock_lseg_raw_partition usstock_lseg_raw_rocksdb usstock_lseg_raw_verify \
-      usstock_lseg_raw_export usstock_lseg_raw_correction_audit usstock_aggregate_baseline; do
+      usstock_lseg_raw_export usstock_lseg_raw_correction_audit usstock_aggregate_baseline usstock_baseline_hfq_1min; do
     cp -p "$CARGO_TARGET_DIR/release/$bin" "$staging/bin/"
   done
   git -C "$repo" worktree remove --force "$src" >/dev/null

@@ -184,6 +184,8 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 
 `usstock-replay-server` 由 PM2 独立管理。用户指定从 LSEG 逐笔生成 `1min`、`5min`、`15min`、`1h`、`1day` 底表。日更源为内网 `stock_daily/normalised/` 的 `*_tick.csv.gz`，按纽约常规交易日发布到 `usstock_data/lseg_tas_baseline`。历史 RAW FID 底表和 Nasdaq 单场所底表各自有独立的数据契约。运行和产物契约见 [美股服务](docs/usstock_replay_server.md)。
 
+RAW HFQ（`baseline_data_{1min,1h,1day}_hfq_raw`）自 2026-12-29 起由同一服务在 RAW 底表之后更新：复权因子从 Yahoo 日线重算并与 LSEG 公司行为文件核对，有新分红或拆股时重写该证券全部历史，解释不了的事件只停那一只并推钉钉。因子代码在本仓库 `scripts/usstock_actions.py`，preprocess 里的旧版不再使用。旧的非 RAW HFQ（`baseline_data_*_hfq`）、`baseline_factor_*`、`ylabel_*` 不更新。见 [美股 RAW HFQ](docs/usstock_raw_hfq.md)。
+
 ### 新品种接入流程（以 2026-11-15 的 SO 为例）
 
 1. **乘数：** 只能写入 PostgreSQL 的 `domestic_future_product_multipliers`，必须同时有交易所公告和通联成交额恒等式两项证据，并另外写一个增量 SQL 放在 `preprocess/database/`（SO 的是 `domestic_future_product_multipliers_20261115_so.sql`）。不得只凭 OpenCTP 的值写入。
