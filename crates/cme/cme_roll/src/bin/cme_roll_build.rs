@@ -234,7 +234,9 @@ async fn build_product(
     let last = *cal.0.last().unwrap();
     if CME_GROUP_PRODUCTS.iter().any(|(p, _)| *p == product) {
         let until = last.max(end.unwrap_or(last)) + chrono::Duration::days(PROJECTED_DAYS);
-        let days = trade_dates(&cal.0, until);
+        let session = ExchangeSession::for_product(product, "cme");
+        let mut days = trade_dates(&cal.0, until);
+        days.retain(|d| session.is_trade_date(*d));
         let carried: Vec<String> = days
             .iter()
             .filter(|d| **d >= start && **d < last && cal.index_of(**d).is_none())
@@ -300,7 +302,8 @@ async fn build_product(
     cfg.next_only = product == "CL";
     let mut engine = Engine::new(product, cfg.clone());
 
-    let session = ExchangeSession::for_exchange(exchange_of_product(product).unwrap_or("cme"));
+    let session =
+        ExchangeSession::for_product(product, exchange_of_product(product).unwrap_or("cme"));
 
     let pattern = format!("^{product}[FGHJKMNQUVXZ][0-9]{{1,2}}$");
     let oi_sql = if product == "KS" {

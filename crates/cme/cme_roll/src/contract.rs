@@ -23,10 +23,10 @@ pub const PRODUCTS: [(&str, RiskClass); 16] = [
     ("AUL", RiskClass::FirstIntentionDay),
 ];
 
-/// Full CME Group roster (53 products across CBOT, CME, COMEX, NYMEX) that have both
+/// Full CME Group roster (54 products across CBOT, CME, COMEX, NYMEX) that have both
 /// historical 2020–2026 OI and verified Layer-2 deadlines in `cme_roll.contract_deadlines`.
 /// Each entry is `(lseg_product, lseg_exchange_dir)`.
-pub const CME_GROUP_PRODUCTS: [(&str, &str); 53] = [
+pub const CME_GROUP_PRODUCTS: [(&str, &str); 54] = [
     // CBOT (16)
     ("AUL", "cbot"),
     ("BO", "cbot"),
@@ -44,7 +44,7 @@ pub const CME_GROUP_PRODUCTS: [(&str, &str); 53] = [
     ("YM", "cbot"),
     ("YR", "cbot"),
     ("ZP", "cbot"),
-    // CME (25)
+    // CME (26)
     ("AD", "cme"),
     ("BP", "cme"),
     ("BR", "cme"),
@@ -53,6 +53,7 @@ pub const CME_GROUP_PRODUCTS: [(&str, &str); 53] = [
     ("DM", "cme"),
     ("ES", "cme"),
     ("FC", "cme"),
+    ("HTE", "cme"),
     ("IBV", "cme"),
     ("JY", "cme"),
     ("LH", "cme"),

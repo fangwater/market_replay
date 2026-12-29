@@ -14,7 +14,8 @@
 //! (no change can be seen), and so does the start of a file after such a gap until its first
 //! row. Unknown time is not counted, so `l2_seconds` says how much of the trading minutes the
 //! depth covers.
-use chrono::{DateTime, Duration, NaiveDate, TimeZone};
+use crate::calendar::is_globex_business_day;
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::{America, Asia, Australia, Europe, Tz};
 use std::collections::BTreeMap;
 
@@ -32,6 +33,26 @@ pub struct ExchangeSession {
     pub open_prev_day: bool,
     pub open_hour: u32,
     pub open_minute: u32,
+    /// CME cryptocurrency futures: 24/7 trading from `crypto_launch` on (see docs/cme_roll.md).
+    pub continuous: bool,
+}
+
+/// CME cryptocurrency futures (LSEG roots): Bitcoin and Ether.
+pub const CRYPTO_PRODUCTS: [&str; 2] = ["BTC", "HTE"];
+
+/// Chicago hour at which the trade date of the 24/7 products rolls, Monday to Friday.
+const CRYPTO_ROLL_HOUR: u32 = 16;
+
+/// 24/7 trading started on Friday 2026-05-29 at 16:00 CT with trade date 2026-06-01.
+fn crypto_launch() -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2026, 5, 29)
+        .unwrap()
+        .and_hms_opt(CRYPTO_ROLL_HOUR, 0, 0)
+        .unwrap()
+}
+
+fn crypto_first_day() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 6, 1).unwrap()
 }
 
 impl Default for ExchangeSession {
@@ -49,98 +70,132 @@ impl ExchangeSession {
                 open_prev_day: true,
                 open_hour: 17,
                 open_minute: 0,
+                continuous: false,
             },
             "eurex" => Self {
                 tz: Europe::Berlin,
                 open_prev_day: false,
                 open_hour: 1,
                 open_minute: 0,
+                continuous: false,
             },
             "ice_europe" | "ice_endex" => Self {
                 tz: Europe::London,
                 open_prev_day: false,
                 open_hour: 1,
                 open_minute: 0,
+                continuous: false,
             },
             "euronext_paris" => Self {
                 tz: Europe::Paris,
                 open_prev_day: false,
                 open_hour: 8,
                 open_minute: 0,
+                continuous: false,
             },
             "ice_us" => Self {
                 tz: America::New_York,
                 open_prev_day: true,
                 open_hour: 20,
                 open_minute: 0,
+                continuous: false,
             },
             "montreal" => Self {
                 tz: America::Toronto,
                 open_prev_day: true,
                 open_hour: 20,
                 open_minute: 0,
+                continuous: false,
             },
             "hkex_futures" => Self {
                 tz: Asia::Hong_Kong,
                 open_prev_day: true,
                 open_hour: 17,
                 open_minute: 15,
+                continuous: false,
             },
             "sgx" => Self {
                 tz: Asia::Singapore,
                 open_prev_day: true,
                 open_hour: 17,
                 open_minute: 15,
+                continuous: false,
             },
             "ose" => Self {
                 tz: Asia::Tokyo,
                 open_prev_day: true,
                 open_hour: 16,
                 open_minute: 30,
+                continuous: false,
             },
             "asx24" => Self {
                 tz: Australia::Sydney,
                 open_prev_day: true,
                 open_hour: 17,
                 open_minute: 10,
+                continuous: false,
             },
             "krx" => Self {
                 tz: Asia::Seoul,
                 open_prev_day: true,
                 open_hour: 18,
                 open_minute: 0,
+                continuous: false,
             },
             "b3" => Self {
                 tz: America::Sao_Paulo,
                 open_prev_day: false,
                 open_hour: 9,
                 open_minute: 0,
+                continuous: false,
             },
             "mexder" => Self {
                 tz: America::Mexico_City,
                 open_prev_day: false,
                 open_hour: 7,
                 open_minute: 30,
+                continuous: false,
             },
             "nse_ifsc" => Self {
                 tz: Asia::Kolkata,
                 open_prev_day: false,
                 open_hour: 6,
                 open_minute: 30,
+                continuous: false,
             },
             "bursa_malaysia" => Self {
                 tz: Asia::Kuala_Lumpur,
                 open_prev_day: true,
                 open_hour: 21,
                 open_minute: 0,
+                continuous: false,
             },
             _ => Self {
                 tz: America::Chicago,
                 open_prev_day: true,
                 open_hour: 17,
                 open_minute: 0,
+                continuous: false,
             },
         }
+    }
+
+    /// The session convention of one product: `for_exchange`, and 24/7 trading for CME cryptocurrencies.
+    pub fn for_product(product: &str, exchange: &str) -> Self {
+        Self {
+            continuous: CRYPTO_PRODUCTS.contains(&product),
+            ..Self::for_exchange(exchange)
+        }
+    }
+
+    /// Trade date `day` follows the 24/7 schedule.
+    pub fn is_continuous(&self, day: NaiveDate) -> bool {
+        self.continuous && day >= crypto_first_day()
+    }
+
+    /// Whether `day` can be a trade date. In 24/7 trading weekends and holidays count toward the next business day.
+    pub fn is_trade_date(&self, day: NaiveDate) -> bool {
+        !self.is_continuous(day) || is_globex_business_day(day)
     }
 
     /// Maps a UTC timestamp (ns) to this exchange's trade date.
@@ -148,6 +203,13 @@ impl ExchangeSession {
         let local = DateTime::from_timestamp_nanos(ts_ns)
             .with_timezone(&self.tz)
             .naive_local();
+        if self.continuous && local >= crypto_launch() {
+            let mut day = (local + Duration::hours(24 - CRYPTO_ROLL_HOUR as i64)).date();
+            while !is_globex_business_day(day) {
+                day += Duration::days(1);
+            }
+            return day;
+        }
         if self.open_prev_day {
             let shift_mins = 24 * 60 - (self.open_hour as i64 * 60 + self.open_minute as i64);
             (local + Duration::minutes(shift_mins)).date()
@@ -158,14 +220,34 @@ impl ExchangeSession {
 
     /// Session open instant (UTC ns) for exchange trade date `day`.
     pub fn session_open_ns(&self, day: NaiveDate) -> i64 {
+        if self.is_continuous(day) {
+            let mut prev = day - Duration::days(1);
+            while !is_globex_business_day(prev) {
+                prev -= Duration::days(1);
+            }
+            return self.local_ns(prev.and_hms_opt(CRYPTO_ROLL_HOUR, 0, 0).unwrap());
+        }
         let open_date = if self.open_prev_day {
             day - Duration::days(1)
         } else {
             day
         };
-        let local = open_date
-            .and_hms_opt(self.open_hour, self.open_minute, 0)
-            .expect("valid open time");
+        self.local_ns(
+            open_date
+                .and_hms_opt(self.open_hour, self.open_minute, 0)
+                .expect("valid open time"),
+        )
+    }
+
+    /// End (exclusive, UTC ns) of trade date `day`: 24 h after an ordinary open, 16:00 CT in 24/7 trading.
+    pub fn session_end_ns(&self, day: NaiveDate) -> i64 {
+        if self.continuous && day >= crypto_launch().date() {
+            return self.local_ns(day.and_hms_opt(CRYPTO_ROLL_HOUR, 0, 0).unwrap());
+        }
+        self.session_open_ns(day + Duration::days(1))
+    }
+
+    fn local_ns(&self, local: NaiveDateTime) -> i64 {
         let dt = self
             .tz
             .from_local_datetime(&local)
@@ -175,8 +257,12 @@ impl ExchangeSession {
         dt.timestamp_nanos_opt().unwrap()
     }
 
-    /// Causal decision cutoff (UTC ns): `session_open(day) - cutoff_minutes`.
+    /// Causal decision cutoff (UTC ns): `session_open(day) - cutoff_minutes`. In 24/7 trading the date before
+    /// ends exactly when `day` opens, so its activity is complete only at the open itself.
     pub fn cutoff_ns(&self, day: NaiveDate, cutoff_minutes: i64) -> i64 {
+        if self.is_continuous(day) {
+            return self.session_open_ns(day);
+        }
         self.session_open_ns(day) - cutoff_minutes * MINUTE
     }
 }
@@ -239,11 +325,11 @@ pub struct Accumulator {
 }
 
 impl Accumulator {
-    pub fn for_exchange(exchange: &str) -> Self {
+    pub fn for_product(product: &str, exchange: &str) -> Self {
         Self {
             dates: BTreeMap::new(),
             carry: None,
-            session: ExchangeSession::for_exchange(exchange),
+            session: ExchangeSession::for_product(product, exchange),
         }
     }
 
@@ -326,7 +412,7 @@ impl Accumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDateTime;
+    use chrono::Datelike;
 
     fn utc(s: &str) -> i64 {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
@@ -337,6 +423,46 @@ mod tests {
     }
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn crypto_weekends_and_holidays_count_toward_the_next_business_day() {
+        let btc = ExchangeSession::for_product("BTC", "cme");
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let ct = |m, day, h, min| btc.local_ns(d(m, day).and_hms_opt(h, min, 0).unwrap());
+        // before the launch: 17:00 CT opens the next date
+        assert_eq!(btc.trade_date(ct(5, 28, 16, 30)), d(5, 28));
+        assert_eq!(btc.trade_date(ct(5, 29, 15, 59)), d(5, 29));
+        // launch, weekend, daily roll at 16:00
+        assert_eq!(btc.trade_date(ct(5, 29, 16, 0)), d(6, 1));
+        assert_eq!(btc.trade_date(ct(5, 30, 12, 0)), d(6, 1));
+        assert_eq!(btc.trade_date(ct(6, 1, 15, 59)), d(6, 1));
+        assert_eq!(btc.trade_date(ct(6, 1, 16, 0)), d(6, 2));
+        // Juneteenth (Friday), Labor Day (Monday), Thanksgiving
+        assert_eq!(btc.trade_date(ct(6, 18, 16, 0)), d(6, 22));
+        assert_eq!(btc.trade_date(ct(9, 7, 12, 0)), d(9, 8));
+        assert_eq!(btc.trade_date(ct(11, 26, 12, 0)), d(11, 27));
+        assert!(!btc.is_trade_date(d(9, 7)) && btc.is_trade_date(d(9, 8)));
+        // every date's bounds agree with trade_date and leave no hole
+        let mut last = btc.session_end_ns(d(5, 27));
+        let mut day = d(5, 28);
+        while day < d(12, 31) {
+            if btc.is_trade_date(day)
+                && !matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun)
+            {
+                let (a, b) = (btc.session_open_ns(day), btc.session_end_ns(day));
+                assert!(a == last && a < b, "{day}");
+                assert_eq!((btc.trade_date(a), btc.trade_date(b - 1)), (day, day));
+                last = b;
+            }
+            day += Duration::days(1);
+        }
+        assert_eq!(btc.cutoff_ns(d(9, 8), 5), ct(9, 4, 16, 0));
+        // other products are unchanged
+        let es = ExchangeSession::for_product("ES", "cme");
+        assert_eq!(es.trade_date(ct(9, 8, 16, 30)), d(9, 8));
+        assert_eq!(es.session_end_ns(d(9, 8)), ct(9, 8, 17, 0));
+        assert_eq!(es.cutoff_ns(d(9, 8), 5), ct(9, 7, 16, 55));
     }
 
     #[test]

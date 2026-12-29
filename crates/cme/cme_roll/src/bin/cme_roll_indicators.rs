@@ -232,7 +232,7 @@ struct Done {
 }
 
 fn aggregate(c: &Contract, since: Option<NaiveDate>) -> Result<Done> {
-    let mut acc = Accumulator::for_exchange(&c.exchange);
+    let mut acc = Accumulator::for_product(&c.product, &c.exchange);
     let session = acc.session();
     let mut owner: BTreeMap<NaiveDate, String> = BTreeMap::new();
     let mut seen: BTreeSet<NaiveDate> = BTreeSet::new();

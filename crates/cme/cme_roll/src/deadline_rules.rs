@@ -941,18 +941,25 @@ pub const PHYSICAL_RULES: &[ProductDeadlineRule] = &[
 pub struct CashRule {
     pub lseg_exchange_dir: &'static str,
     pub lseg_product: &'static str,
+    /// Product whose HRD dates the rule must reproduce (HRD has no Ether; its rule is Bitcoin's).
+    pub hrd_product: &'static str,
     pub calendar: CalendarKind,
     pub formula: DateFormula,
     pub months: &'static [u32],
 }
 
-pub const CASH_RULES: &[CashRule] = &[CashRule {
-    lseg_exchange_dir: "cme",
-    lseg_product: "BTC",
-    calendar: CalendarKind::CmeGlobex,
-    formula: DateFormula::LastFridayOfMonth,
-    months: ALL_MONTHS,
-}];
+const fn crypto_rule(lseg_product: &'static str) -> CashRule {
+    CashRule {
+        lseg_exchange_dir: "cme",
+        lseg_product,
+        hrd_product: "BTC",
+        calendar: CalendarKind::CmeGlobex,
+        formula: DateFormula::LastFridayOfMonth,
+        months: ALL_MONTHS,
+    }
+}
+
+pub const CASH_RULES: &[CashRule] = &[crypto_rule("BTC"), crypto_rule("HTE")];
 
 /// Months of `rule` in `[from_year, to_year]` that `hrd` lacks, or the HRD dates the rule contradicts.
 pub fn cash_rule_gaps(
@@ -966,7 +973,7 @@ pub fn cash_rule_gaps(
     let known: BTreeMap<Month, NaiveDate> = hrd
         .iter()
         .filter(|c| {
-            c.lseg_product == rule.lseg_product && c.lseg_exchange_dir == rule.lseg_exchange_dir
+            c.lseg_product == rule.hrd_product && c.lseg_exchange_dir == rule.lseg_exchange_dir
         })
         .map(|c| (c.contract_month, c.last_trading_day))
         .collect();
@@ -980,7 +987,7 @@ pub fn cash_rule_gaps(
     }
     Ok((from_year..=to_year)
         .flat_map(|y| rule.months.iter().map(move |m| Month::new(y, *m)))
-        .filter(|m| !known.contains_key(m))
+        .filter(|m| rule.lseg_product != rule.hrd_product || !known.contains_key(m))
         .filter_map(|m| eval(m).map(|d| (m, d)))
         .collect())
 }
@@ -1507,6 +1514,7 @@ pub async fn run_backfill(
         ensure!(rp.is_file(), "RICs CSV not found: {}", rp.display());
         let (mut contracts, mut conflicts) =
             extract_hrd_cash_deadlines(hp, rp, from_year, to_year)?;
+        let all_contracts = contracts.clone();
         contracts.retain(|c| wanted(&c.lseg_product));
         let mut prods = BTreeSet::new();
         let mut minute_c = 0usize;
@@ -1641,7 +1649,7 @@ pub async fn run_backfill(
         let mut rule_filled = Vec::new();
         for rule in CASH_RULES.iter().filter(|r| wanted(r.lseg_product)) {
             let (ex_dir, prod) = (rule.lseg_exchange_dir, rule.lseg_product);
-            let gaps = match cash_rule_gaps(&cals, rule, &contracts, from_year, to_year) {
+            let gaps = match cash_rule_gaps(&cals, rule, &all_contracts, from_year, to_year) {
                 Ok(g) => g,
                 Err(wrong) => {
                     conflicts.push(format!("{ex_dir}/{prod}: rule not used: {wrong:?}"));
@@ -1795,6 +1803,10 @@ mod tests {
         assert_eq!(gaps.len(), 11);
         assert_eq!(gaps[0], (Month::new(2027, 1), d("2027-01-29")));
         assert_eq!(gaps[1], (Month::new(2027, 2), d("2027-02-26")));
+        // Ether has no HRD rows: every month comes from the rule.
+        let eth = cash_rule_gaps(&cals, &CASH_RULES[1], &known, 2026, 2026).unwrap();
+        assert_eq!(eth.len(), 12);
+        assert_eq!(eth[8], (Month::new(2026, 9), d("2026-09-25")));
         known.push(hrd(2026, 5, "2026-05-28"));
         assert!(cash_rule_gaps(&cals, rule, &known, 2027, 2027).is_err());
         assert!(cash_rule_gaps(&cals, rule, &[], 2027, 2027).is_err());

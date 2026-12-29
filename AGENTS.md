@@ -328,7 +328,7 @@ TWAP 口径（2026-11-23 用户确认）：连续段首分钟只按第一笔快�
 - **严禁使用 `v1` / `v2` / `v3` / `vxxx` 等版本号后缀**命名任何正式数据目录、数据库表、口径标识、配置或产物路径（例如不得创建 `baseline_data_1min_v2`、`baseline_data_1min_hfq_v2`，也不得在口径名或 JSON 字段中附加 `_v1` / `_v2` 后缀，如大小单唯一口径直接用 `prev_calendar_month_dominant_by_day`）。
 - CME 期货底表统一使用唯一规范目录名：`/mnt/hdd-raid5-72t/liang_torch/lseg_data/baseline_data_{1min,5min,15min,1h,1day}` 与 `baseline_data_{1min,5min,15min,1h,1day}_hfq`。
 - 全量重建时若需先核验再切换，临时构建目录一律放独立中转目录（如 `_staging/`），核验通过后直接原子切换到唯一规范目录名并清理中转目录，不得在正式路径下留下任何 `v2` / `vxxx` 命名。
-- **CME 53 品种底表唯一口径（2026-12-01 确认）：**
+- **CME 53 品种（2026-12-29 起加 ETH，共 54）底表唯一口径（2026-12-01 确认）：**
   - **零 Databento 依赖**：合约乘数全部来自 LSEG `hrd.csv`（`Tick Value / Tick Size`）+ 真实 `trade.parquet` + CME Group 官网规格，已写入 `public.cme_research_product_multipliers`（53/53 核验完毕）。
   - **唯一官方换月规则**：三层叠加规则（常态 `Score > 1.10` + 交易所/IBKR 硬期限 + 到期前 3 交易日软窗口 `Top2Geo >= 0.50` 且 `v2 >= 0.20` + `ExitDay` 平仓兜底），已移除旧 `market_v2` 轨与空头切换器。
   - **100% 读取已交付 NFS Parquet**：从 `/mnt/nfs/30.100_cta_data/lseg/` 读取 `kline.parquet`、`trade.parquet`（叠加 `correction_policy_version=1` 净额修订）、`special.parquet`（`KIND_CME_SPECIAL = 2` 实导不填 0）与 `l2_250ms.parquet`。

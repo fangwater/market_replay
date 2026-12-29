@@ -30,6 +30,7 @@ FREQS = ("5min", "15min", "1h", "1day")
 UNMAINTAINED = {"IBV", "JKM", "PHC", "TPY", "ZP"}
 L2_LEDGER_FROM = "2026-11-23"  # earlier L2 days were delivered before l2-daily kept done.tsv
 OVERDUE_DAYS = 7
+CRYPTO = {"BTC", "HTE"}  # 24/7: weekend and holiday trades belong to the next business day (cme_roll indicators.rs)
 WORKERS = "2"  # limits::AGGREGATION_WORKERS
 DAY = dt.timedelta(1)
 DATABASE_URL = ("postgresql:///market_metadata?host=%2Fmnt%2Fnvme-raid0-28t%2Ffanghaizhou%2Fpostgresql"
@@ -69,10 +70,18 @@ def easter(y):
     return dt.date(y, (h + l - 7 * m + 114) // 31, (h + l - 7 * m + 114) % 31 + 1)
 
 
+def source_days(product, day):
+    """UTC days that trading day `day` reads: from the evening it opens on to the day itself."""
+    first = day - DAY
+    while product in CRYPTO and (first.weekday() > 4 or us_holiday(first)):
+        first -= DAY
+    return [first + i * DAY for i in range((day - first).days + 1)]
+
+
 def missing_sources(product, day, l1, l2, accepted):
-    """Source days of trading day `day` (17:00 CT the day before .. 17:00 CT: UTC day-1 and day) not there."""
+    """Source days of trading day `day` that are not there."""
     out = []
-    for d in (day - DAY, day):
+    for d in source_days(product, day):
         s = str(d)
         if s not in l1 and (product, s, "l1") not in accepted:
             out.append((s, "l1"))
@@ -85,7 +94,7 @@ def ready_days(product, frontier, today, l1, l2, accepted):
     """-> (consecutive complete trading days after `frontier`, first incomplete day, its missing sources)."""
     days, day = [], frontier + DAY
     while day < today:
-        if day.weekday() < 5:
+        if day.weekday() < 5 and not (product in CRYPTO and us_holiday(day)):
             missing = missing_sources(product, day, l1, l2, accepted)
             if not missing and (product, str(day), "l1") in accepted:
                 pass  # nearly the whole session is gone for good: no file instead of a one-hour stub

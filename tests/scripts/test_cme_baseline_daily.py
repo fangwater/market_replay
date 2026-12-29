@@ -28,6 +28,16 @@ class CmeBaselineDailyTests(unittest.TestCase):
         _, stop, missing = job.ready_days("ES", date(2026, 12, 24), date(2026, 12, 29), l1 - {"2026-12-27"}, l2, set())
         self.assertEqual((stop, missing), (date(2026, 12, 28), [("2026-12-27", "l1")]))
 
+    def test_crypto_monday_needs_the_weekend_and_holidays_have_no_day(self):
+        self.assertEqual(job.source_days("BTC", date(2026, 12, 21)), [date(2026, 12, d) for d in (18, 19, 20, 21)])
+        self.assertEqual(job.source_days("HTE", date(2026, 9, 8))[0], date(2026, 9, 4))
+        self.assertEqual(job.source_days("ES", date(2026, 12, 21)), [date(2026, 12, 20), date(2026, 12, 21)])
+        l1 = utc_days(date(2026, 11, 24), date(2026, 11, 30))
+        l2 = {("BTC", d) for d in l1}
+        run = lambda have: job.ready_days("BTC", date(2026, 11, 25), date(2026, 12, 1), have, l2, set())
+        self.assertEqual(run(l1), ([date(2026, 11, 27), date(2026, 11, 30)], None, []))
+        self.assertEqual(run(l1 - {"2026-11-28"}), ([date(2026, 11, 27)], date(2026, 11, 30), [("2026-11-28", "l1")]))
+
     def test_spans_never_cross_a_month(self):
         days = [date(2026, 11, 27), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)]
         self.assertEqual(job.month_spans(days), [(days[0], days[1]), (days[2], days[3])])

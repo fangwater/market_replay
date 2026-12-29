@@ -142,6 +142,11 @@ pub fn cme_globex_holidays(year: i32) -> Vec<NaiveDate> {
     v
 }
 
+pub fn is_globex_business_day(day: NaiveDate) -> bool {
+    !matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+        && !cme_globex_holidays(day.year()).contains(&day)
+}
+
 /// Projected CME exchange business days in `[from, to]` (open on Columbus Day & Veterans Day).
 pub fn cme_globex_business_days(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
     business_days_excluding(from, to, cme_globex_holidays)

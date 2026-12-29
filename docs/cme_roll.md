@@ -30,6 +30,13 @@
 - 交易日 E 的 Globex 会话在前一自然日 17:00 CT 开盘。
 - E 的主力在开盘前 5 分钟（16:55 CT）决定，从开盘起生效，整天不变。
 
+**1A. 加密货币（BTC、ETH，LSEG 代码 `HTE`）从 2026-05-29 16:00 CT 起全天候交易**（`indicators.rs` 的 `ExchangeSession::for_product`）：
+- 交易日在 16:00 CT 换日；周末和假日的成交都算到下一个营业日。例：周一从周五 16:00 开始；2026 年劳动节周末算到 09-08。假日（`cme_globex_holidays`）没有自己的交易日。
+- 第一个按新规则的交易日是 2026-06-01；05-29 在 16:00 结束，更早的日子仍是 17:00 到 17:00。
+- 主力在开盘那一刻决定，不提前 5 分钟：前一交易日正好在这时结束。周一只能用周四的 OI，因为周五的 OI 周日才发布。
+- 到期日是合约月最后一个周五，HRD 缺的月份由规则补（`cme-deadlines-backfill --products BTC,HTE --to-year 2028`，表里已到 2028 年）。
+- 依据：[CME 全天候交易说明](https://www.cmegroup.com/globex/files/client-facing-cryptocurrency-futures-and-options-expansion-to-24-7-trading.pdf)。
+
 **2. 能用的 OI。**
 - 只用发布时间不晚于决策时刻的记录。同一个（合约，交易日）有多次发布时，取截至决策时刻最后发布的那一次（终值晚于预估值发布，所以终值优先）。
 - 比较日 D* 取当前主力有值的最新交易日，所有候选合约都用 D* 这一天的值。

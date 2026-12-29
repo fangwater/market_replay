@@ -26,6 +26,7 @@ use chrono_tz::America::Chicago;
 use clap::Parser;
 use cme_roll::contract::{exchange_of_product, parse_ric, Month, CME_GROUP_PRODUCTS};
 use cme_roll::ibkr_delivery::DEFAULT_DATABASE_URL;
+use cme_roll::indicators::ExchangeSession;
 use cme_tas_replay::baseline_1min::{
     build_minutes_lseg, BaselineMinute, BaselineSpecial, BaselineTrade, Book10, SizeThresholds,
     BASELINE_DEPTH_LEVELS,
@@ -159,18 +160,34 @@ fn chicago_to_utc_sec(date: NaiveDate, hour: u32, min: u32) -> Result<i64> {
     Ok(local.timestamp())
 }
 
-/// Chicago trading day `T`: `[T-1 17:00 CT, T 17:00 CT)` in UTC seconds.
-fn chicago_trading_day_bounds(day: NaiveDate) -> Result<(i64, i64)> {
-    let prev = day - Duration::days(1);
-    let start = chicago_to_utc_sec(prev, 17, 0)?;
-    let end = chicago_to_utc_sec(day, 17, 0)?;
-    Ok((start, end))
+/// Trading day `T` in UTC seconds: `[T-1 17:00 CT, T 17:00 CT)`, or the 24/7 session of a cryptocurrency.
+fn chicago_trading_day_bounds(product: &str, day: NaiveDate) -> Result<(i64, i64)> {
+    let session = ExchangeSession::for_product(product, "cme");
+    let sec = NS_PER_SEC as i64;
+    Ok((
+        session.session_open_ns(day) / sec,
+        session.session_end_ns(day) / sec,
+    ))
 }
 
 /// Standard CME Globex trading session windows `[start_sec, end_sec)` (end exclusive)
 /// for one Chicago trading day `T`.
 fn standard_session_windows(product: &str, day: NaiveDate) -> Result<Vec<(i64, i64)>> {
     let prev = day - Duration::days(1);
+    if ExchangeSession::for_product(product, "cme").is_continuous(day) {
+        // 24/7: everything but the Saturday maintenance (02:00-04:00 CT)
+        let (start, end) = chicago_trading_day_bounds(product, day)?;
+        let mut out = Vec::new();
+        let mut from = start;
+        for d in utc_dates_covering(start, end)? {
+            if d.weekday() == Weekday::Sat {
+                out.push((from, chicago_to_utc_sec(d, 2, 0)?));
+                from = chicago_to_utc_sec(d, 4, 0)?;
+            }
+        }
+        out.push((from, end));
+        return Ok(out);
+    }
     match product {
         // CBOT Grains & Oilseeds: 19:00–07:45 CT + 08:30–13:20 CT
         "C" | "S" | "W" | "KW" | "BO" | "SM" => Ok(vec![
@@ -1225,7 +1242,10 @@ fn process_product(
         }
 
         // CME Globex trading days are Mon–Fri (Sunday evening 17:00 CT belongs to Monday!).
-        if matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+        // In 24/7 trading holidays belong to the next business day as well.
+        if matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+            || !ExchangeSession::for_product(product, "cme").is_trade_date(day)
+        {
             day += Duration::days(1);
             continue;
         }
@@ -1252,7 +1272,7 @@ fn process_product(
             continue;
         }
 
-        let (day_start_sec, day_end_sec) = chicago_trading_day_bounds(day)?;
+        let (day_start_sec, day_end_sec) = chicago_trading_day_bounds(product, day)?;
         let day_start_ns = day_start_sec as u64 * NS_PER_SEC;
         let day_end_ns = day_end_sec as u64 * NS_PER_SEC;
         let utc_dates = utc_dates_covering(day_start_sec, day_end_sec)?;
@@ -1686,10 +1706,10 @@ mod tests {
     #[test]
     fn chicago_bounds_span_exact_24h_outside_sunday_dst_transition() {
         // Winter CST (UTC-6): 2025-01-02 -> 2025-01-01 23:00 UTC .. 2025-01-02 23:00 UTC
-        let (s, e) = chicago_trading_day_bounds(d(2025, 1, 2)).unwrap();
+        let (s, e) = chicago_trading_day_bounds("ES", d(2025, 1, 2)).unwrap();
         assert_eq!(e - s, 86_400);
         // Summer CDT (UTC-5): 2025-07-02 -> 2025-07-01 22:00 UTC .. 2025-07-02 22:00 UTC
-        let (s2, e2) = chicago_trading_day_bounds(d(2025, 7, 2)).unwrap();
+        let (s2, e2) = chicago_trading_day_bounds("ES", d(2025, 7, 2)).unwrap();
         assert_eq!(e2 - s2, 86_400);
         // Standard ES window is 1380 minutes (23h).
         let wins = standard_session_windows("ES", d(2025, 1, 2)).unwrap();
@@ -1707,9 +1727,23 @@ mod tests {
     }
 
     #[test]
+    fn crypto_monday_covers_the_weekend_without_the_saturday_maintenance() {
+        let (s, e) = chicago_trading_day_bounds("BTC", d(2026, 12, 21)).unwrap();
+        assert_eq!(s, chicago_to_utc_sec(d(2026, 12, 18), 16, 0).unwrap());
+        assert_eq!(e, chicago_to_utc_sec(d(2026, 12, 21), 16, 0).unwrap());
+        let w = standard_session_windows("HTE", d(2026, 12, 21)).unwrap();
+        assert_eq!(w.len(), 2);
+        assert_eq!((w[0].0, w[1].1), (s, e));
+        assert_eq!(w[0].1, chicago_to_utc_sec(d(2026, 12, 19), 2, 0).unwrap());
+        assert_eq!(w[1].0, chicago_to_utc_sec(d(2026, 12, 19), 4, 0).unwrap());
+        let tue = standard_session_windows("BTC", d(2026, 12, 22)).unwrap();
+        assert_eq!(tue, [(e, e + 86_400)]);
+    }
+
+    #[test]
     fn derive_segments_handles_2020_unknown_and_2025_status() {
         let day = d(2020, 1, 2);
-        let (s, e) = chicago_trading_day_bounds(day).unwrap();
+        let (s, e) = chicago_trading_day_bounds("ES", day).unwrap();
         let mut flags = BTreeMap::new();
         flags.insert(
             s + 600,
@@ -1787,7 +1821,7 @@ mod tests {
         // - 1155 min: PARTIAL, 0 trades (early close -> connects cleanly)
         // - 1400 min (outside 23h std window): SCHEDULED_CLOSED with 1 late print -> must stay excluded
         let day = d(2025, 11, 28);
-        let (s, e) = chicago_trading_day_bounds(day).unwrap();
+        let (s, e) = chicago_trading_day_bounds("ES", day).unwrap();
         let mut flags = BTreeMap::new();
         for k in 0..225 {
             flags.insert(
