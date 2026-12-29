@@ -84,6 +84,8 @@ pub struct Job {
     pub run: Command,
     pub schedule: Schedule,
     pub timeout_minutes: u64,
+    pub retry_minutes: Option<u64>,
+    pub rerun_on_recovery: Vec<String>,
     pub stop_timeout_s: u64,
 }
 
@@ -164,6 +166,8 @@ impl Config {
                     month_days: j.month_days.clone(),
                 },
                 timeout_minutes: j.timeout_minutes,
+                retry_minutes: j.retry_minutes,
+                rerun_on_recovery: j.rerun_on_recovery.clone(),
                 stop_timeout_s: j.stop_timeout_s,
             })
             .collect();
@@ -219,6 +223,18 @@ impl Config {
                 j.name
             );
             j.schedule.days()?;
+            ensure!(
+                j.retry_minutes.is_none_or(|m| (1..=1440).contains(&m)),
+                "job {}: retry_minutes must be 1..1440",
+                j.name
+            );
+            for next in &j.rerun_on_recovery {
+                ensure!(
+                    *next != j.name && self.jobs.iter().any(|other| other.name == *next),
+                    "job {}: rerun_on_recovery names no other job: {next:?}",
+                    j.name
+                );
+            }
             ensure!(
                 j.schedule.month_days.iter().all(|d| (1..=28).contains(d)),
                 "job {}: month_days must be 1..28",

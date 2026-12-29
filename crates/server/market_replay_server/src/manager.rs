@@ -143,6 +143,74 @@ fn next_slot(job: &Job, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         .next()
 }
 
+/// Whether the last run failed long enough ago to be repeated now. Derived
+/// from the run history, so it survives a server restart.
+fn retry_due(job: &Job, last: Option<&RunRecord>, now: DateTime<Utc>) -> bool {
+    let (Some(minutes), Some(last)) = (job.retry_minutes, last) else {
+        return false;
+    };
+    last.ok == Some(false)
+        && last
+            .finished_at
+            .is_some_and(|at| now >= at + CDuration::minutes(minutes as i64))
+}
+
+/// Failures in a row up to the newest record (`runs` newest first).
+fn failures(runs: &[RunRecord]) -> usize {
+    runs.iter().take_while(|r| r.ok == Some(false)).count()
+}
+
+/// The last lines of a job log that say something: no run markers and no
+/// backtrace frames.
+fn excerpt(log: &str) -> String {
+    let frame = |line: &str| {
+        let line = line.trim_start();
+        line.starts_with("at ")
+            || line
+                .split_once(": ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("==== ") && *l != "Stack backtrace:")
+        .filter(|l| !frame(l) && !l.contains("__libc_start_main"))
+        .collect();
+    lines[lines.len().saturating_sub(5)..].join("\n")
+}
+
+/// The DingTalk text after a run of a retried job: every failure, and the
+/// first success after one.
+fn alert_text(job: &Job, run: &RunRecord, failed: usize, tail: &str) -> Option<String> {
+    let minutes = job.retry_minutes?;
+    let result = run.result.as_deref().unwrap_or("");
+    let at = |t: DateTime<Utc>| {
+        t.with_timezone(&chrono_tz::Asia::Shanghai)
+            .format("%m-%d %H:%M")
+            .to_string()
+    };
+    let end = run.finished_at?;
+    if run.ok == Some(false) {
+        return Some(format!(
+            "任务 {} 失败（连续第 {failed} 次）：{result}\n{} 自动重试，直到成功\n日志 {}\n{tail}",
+            job.name,
+            at(end + CDuration::minutes(minutes as i64)),
+            run.log.display()
+        ));
+    }
+    (failed > 0).then(|| {
+        let next = if job.rerun_on_recovery.is_empty() {
+            String::new()
+        } else {
+            format!("，补跑 {}", job.rerun_on_recovery.join("、"))
+        };
+        format!(
+            "任务 {} 已恢复：失败 {failed} 次后于 {} 成功{next}",
+            job.name,
+            at(end)
+        )
+    })
+}
+
 fn append_run(cfg: &Config, r: &RunRecord) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -397,6 +465,17 @@ impl Manager {
                         let _ = self.enqueue(&j.name, trigger, Some(slot));
                     }
                 }
+                // A regular slot due now has queued the job already.
+                let last = self
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .jobs
+                    .get(&j.name)
+                    .and_then(|v| v.last.clone());
+                if retry_due(j, last.as_ref(), now) {
+                    let _ = self.enqueue(&j.name, "retry", None);
+                }
                 let next = next_slot(j, now);
                 if let Some(v) = self.shared.lock().unwrap().jobs.get_mut(&j.name) {
                     v.next_run = next;
@@ -481,15 +560,48 @@ impl Manager {
             rec.finished_at = Some(Utc::now());
             rec.result = Some(text);
             rec.ok = Some(ok);
+            // Runs before this one; the history is read before it is appended.
+            let failed = match job.retry_minutes {
+                Some(_) => failures(&recent_runs(&self.cfg, Some(&name), 1000)),
+                None => 0,
+            };
             append_run(&self.cfg, &rec);
+            let stopping = *shutdown.borrow();
+            let run = rec.clone();
             {
                 let mut s = self.shared.lock().unwrap();
                 let v = s.jobs.get_mut(&name).unwrap();
                 v.running = None;
                 v.last = Some(rec);
             }
-            if *shutdown.borrow() {
+            if stopping {
                 break;
+            }
+            if ok && failed > 0 {
+                for next in &job.rerun_on_recovery {
+                    let _ = self.enqueue(next, "recovery", None);
+                }
+            }
+            let count = failed + usize::from(!ok);
+            let tail = excerpt(&process::tail(&log, 8192));
+            if let Some(text) = alert_text(&job, &run, count, &tail) {
+                let text = format!("[{}] {text}", self.cfg.site.host_tag());
+                // Never hold the queue for the message.
+                tokio::task::spawn_blocking(move || {
+                    use mr_config::{DINGTALK_SECRET_ENV, DINGTALK_WEBHOOK_ENV};
+                    let sent =
+                        dingtalk::DingTalk::from_env(DINGTALK_WEBHOOK_ENV, DINGTALK_SECRET_ENV)
+                            .and_then(|robot| match robot {
+                                Some(robot) => robot.send_text(&text),
+                                None => anyhow::bail!("{DINGTALK_WEBHOOK_ENV} is unset"),
+                            });
+                    match sent {
+                        Ok(()) => {
+                            eprintln!("job alert sent: {}", text.lines().next().unwrap_or(""))
+                        }
+                        Err(e) => eprintln!("job alert NOT sent: {e:#}: {text}"),
+                    }
+                });
             }
         }
     }
@@ -518,8 +630,58 @@ mod tests {
                 month_days: vec![],
             },
             timeout_minutes: 1,
+            retry_minutes: None,
+            rerun_on_recovery: vec![],
             stop_timeout_s: 1,
         }
+    }
+
+    #[test]
+    fn a_failed_run_is_repeated_until_it_succeeds() {
+        let mut j = job("Asia/Shanghai", &["16:30"], &[]);
+        let end = Utc.with_ymd_and_hms(2026, 12, 28, 8, 30, 5).unwrap();
+        let run = |ok| RunRecord {
+            job: "j".into(),
+            trigger: "schedule".into(),
+            slot: None,
+            started_at: end,
+            finished_at: Some(end),
+            result: Some("exit 1".into()),
+            ok: Some(ok),
+            log: "/x.log".into(),
+        };
+        let later = end + CDuration::minutes(30);
+        assert!(!retry_due(&j, Some(&run(false)), later), "not configured");
+        j.retry_minutes = Some(30);
+        assert!(retry_due(&j, Some(&run(false)), later));
+        assert!(!retry_due(
+            &j,
+            Some(&run(false)),
+            later - CDuration::seconds(1)
+        ));
+        assert!(!retry_due(&j, Some(&run(true)), later));
+        assert!(!retry_due(&j, None, later));
+
+        assert_eq!(
+            failures(&[run(false), run(false), run(true), run(false)]),
+            2
+        );
+        assert_eq!(failures(&[run(true), run(false)]), 0);
+
+        let log = "==== run\nprobe x.csv: incomplete day close\nError: check failed\n\n\
+                   Stack backtrace:\n   0: <unknown>\n  10: main\n             at /x.rs:1\n";
+        assert_eq!(
+            excerpt(log),
+            "probe x.csv: incomplete day close\nError: check failed"
+        );
+        let text = alert_text(&j, &run(false), 2, "tail").unwrap();
+        assert!(text.contains("连续第 2 次") && text.contains("12-28 17:00 自动重试"));
+        assert!(alert_text(&j, &run(true), 0, "").is_none());
+        j.rerun_on_recovery = vec!["k".into()];
+        let text = alert_text(&j, &run(true), 2, "").unwrap();
+        assert!(text.contains("已恢复：失败 2 次") && text.contains("补跑 k"));
+        j.retry_minutes = None;
+        assert!(alert_text(&j, &run(false), 1, "").is_none());
     }
 
     #[test]

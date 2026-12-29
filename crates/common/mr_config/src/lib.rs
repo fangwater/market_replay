@@ -236,6 +236,14 @@ pub struct Job {
     pub month_days: Vec<u32>,
     #[serde(default = "d_timeout")]
     pub timeout_minutes: u64,
+    /// A failed run is repeated this many minutes after it ended, until one
+    /// succeeds; every failure and the recovery are sent to DingTalk.
+    #[serde(default)]
+    pub retry_minutes: Option<u64>,
+    /// Jobs to run again once this one succeeds after a failure: they read
+    /// its output and found nothing new in the meantime.
+    #[serde(default)]
+    pub rerun_on_recovery: Vec<String>,
     #[serde(default = "d_job_stop")]
     pub stop_timeout_s: u64,
 }
