@@ -40,6 +40,9 @@ struct Args {
         default_value = "/mnt/nvme-raid0-28t/fanghaizhou/lseg_data/artifacts/lseg_terms_request_20261130/rics_all_with_product.csv"
     )]
     rics: PathBuf,
+    /// Only these products (comma-separated; default: all).
+    #[arg(long, value_delimiter = ',')]
+    products: Vec<String>,
     /// Skip HRD cash-settled backfill (run physical rule verification & backfill only).
     #[arg(long)]
     no_hrd: bool,
@@ -96,6 +99,7 @@ async fn main() -> Result<()> {
         Some(args.risk_days.as_path()),
         hrd_opt,
         rics_opt,
+        &args.products,
         args.dry_run,
     )
     .await?;

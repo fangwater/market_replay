@@ -51,6 +51,8 @@ pub enum DateFormula {
     /// Eurex sovereign bonds: 2 business days before the 10th calendar day of the delivery month
     /// (if the 10th is not a business day, starting from the next business day).
     EurexTwoBdBefore10th,
+    /// CME Bitcoin: last Friday of the contract month, or the business day before it on a holiday.
+    LastFridayOfMonth,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -934,6 +936,55 @@ pub const PHYSICAL_RULES: &[ProductDeadlineRule] = &[
     },
 ];
 
+/// Cash-settled products whose nearby months are listed only a few months ahead, so the static HRD
+/// extract cannot know them. The rule fills the months HRD lacks, and only if it reproduces every HRD date.
+pub struct CashRule {
+    pub lseg_exchange_dir: &'static str,
+    pub lseg_product: &'static str,
+    pub calendar: CalendarKind,
+    pub formula: DateFormula,
+    pub months: &'static [u32],
+}
+
+pub const CASH_RULES: &[CashRule] = &[CashRule {
+    lseg_exchange_dir: "cme",
+    lseg_product: "BTC",
+    calendar: CalendarKind::CmeGlobex,
+    formula: DateFormula::LastFridayOfMonth,
+    months: ALL_MONTHS,
+}];
+
+/// Months of `rule` in `[from_year, to_year]` that `hrd` lacks, or the HRD dates the rule contradicts.
+pub fn cash_rule_gaps(
+    cals: &Calendars,
+    rule: &CashRule,
+    hrd: &[HrdContract],
+    from_year: i32,
+    to_year: i32,
+) -> std::result::Result<Vec<(Month, NaiveDate)>, Vec<String>> {
+    let eval = |m| eval_date_formula(cals.get(rule.calendar), rule.formula, m);
+    let known: BTreeMap<Month, NaiveDate> = hrd
+        .iter()
+        .filter(|c| {
+            c.lseg_product == rule.lseg_product && c.lseg_exchange_dir == rule.lseg_exchange_dir
+        })
+        .map(|c| (c.contract_month, c.last_trading_day))
+        .collect();
+    let wrong: Vec<String> = known
+        .iter()
+        .filter(|(m, d)| eval(**m) != Some(**d))
+        .map(|(m, d)| format!("{m}: rule={:?} hrd={d}", eval(*m)))
+        .collect();
+    if known.is_empty() || !wrong.is_empty() {
+        return Err(wrong);
+    }
+    Ok((from_year..=to_year)
+        .flat_map(|y| rule.months.iter().map(move |m| Month::new(y, *m)))
+        .filter(|m| !known.contains_key(m))
+        .filter_map(|m| eval(m).map(|d| (m, d)))
+        .collect())
+}
+
 pub struct Calendars {
     pub us_fed: Vec<NaiveDate>,
     pub cme_globex: Vec<NaiveDate>,
@@ -1025,6 +1076,14 @@ pub fn eval_date_formula(
             let i = bdays.partition_point(|d| *d < d10);
             (i >= 2 && i < bdays.len()).then(|| bdays[i - 2])
         }
+        DateFormula::LastFridayOfMonth => {
+            let (ny, nm) = next_ym(y, m);
+            let last = NaiveDate::from_ymd_opt(ny, nm, 1)?.pred_opt()?;
+            let back = (last.weekday().num_days_from_monday() + 3) % 7;
+            let friday = last - chrono::Duration::days(back as i64);
+            let i = bdays.partition_point(|d| *d <= friday);
+            (i >= 1 && i < bdays.len()).then(|| bdays[i - 1])
+        }
     }
 }
 
@@ -1055,6 +1114,8 @@ pub struct HrdBackfillReport {
     pub minute_precision_contracts: usize,
     pub date_only_contracts: usize,
     pub skipped_conflicts: Vec<String>,
+    /// Months filled by `CASH_RULES`.
+    pub rule_filled: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1250,7 +1311,7 @@ pub struct HrdContract {
 
 /// Runs the hard verification gate against live PostgreSQL IBKR rows + `risk_days.csv`,
 /// and (unless `dry_run`) writes verified `exchange_rule` + `hrd_ltd` rows into
-/// `cme_roll.contract_deadlines`.
+/// `cme_roll.contract_deadlines`. A non-empty `products` limits every step to those products.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_backfill(
     pool: &PgPool,
@@ -1260,8 +1321,10 @@ pub async fn run_backfill(
     risk_days_csv: Option<&Path>,
     hrd_csv: Option<&Path>,
     rics_csv: Option<&Path>,
+    products: &[String],
     dry_run: bool,
 ) -> Result<BackfillSummary> {
+    let wanted = |p: &str| products.is_empty() || products.iter().any(|x| x == p);
     validate_schema_name(schema)?;
     ensure_schema(pool, schema).await?;
 
@@ -1303,7 +1366,7 @@ pub async fn run_backfill(
     let mut rule_reports = Vec::with_capacity(PHYSICAL_RULES.len());
     let mut approved_rules: Vec<(&ProductDeadlineRule, usize)> = Vec::new();
 
-    for rule in PHYSICAL_RULES {
+    for rule in PHYSICAL_RULES.iter().filter(|r| wanted(r.lseg_product)) {
         let mut rep = RuleVerification {
             lseg_exchange_dir: rule.lseg_exchange_dir.into(),
             lseg_product: rule.lseg_product.into(),
@@ -1442,7 +1505,9 @@ pub async fn run_backfill(
     if let (Some(hp), Some(rp)) = (hrd_csv, rics_csv) {
         ensure!(hp.is_file(), "HRD CSV not found: {}", hp.display());
         ensure!(rp.is_file(), "RICs CSV not found: {}", rp.display());
-        let (contracts, conflicts) = extract_hrd_cash_deadlines(hp, rp, from_year, to_year)?;
+        let (mut contracts, mut conflicts) =
+            extract_hrd_cash_deadlines(hp, rp, from_year, to_year)?;
+        contracts.retain(|c| wanted(&c.lseg_product));
         let mut prods = BTreeSet::new();
         let mut minute_c = 0usize;
         let mut date_only_c = 0usize;
@@ -1511,6 +1576,7 @@ pub async fn run_backfill(
         let mut risk_supplemented = 0usize;
         for ((prod, cm), (rd, kind)) in &risk_map {
             if kind != "last_trading_day"
+                || !wanted(prod)
                 || cm.year() < from_year
                 || cm.year() > to_year
                 || physical_prods.contains(prod.as_str())
@@ -1572,12 +1638,51 @@ pub async fn run_backfill(
             prods.insert((ex_dir.to_string(), prod.clone()));
         }
 
+        let mut rule_filled = Vec::new();
+        for rule in CASH_RULES.iter().filter(|r| wanted(r.lseg_product)) {
+            let (ex_dir, prod) = (rule.lseg_exchange_dir, rule.lseg_product);
+            let gaps = match cash_rule_gaps(&cals, rule, &contracts, from_year, to_year) {
+                Ok(g) => g,
+                Err(wrong) => {
+                    conflicts.push(format!("{ex_dir}/{prod}: rule not used: {wrong:?}"));
+                    continue;
+                }
+            };
+            for (cm, date) in gaps {
+                let local_dt = date.and_time(NaiveTime::MIN);
+                for dir in [Direction::Long, Direction::Short] {
+                    if let Some(t) = tx.as_mut() {
+                        sqlx::query(AssertSqlSafe(upsert_sql.clone()))
+                            .bind(format!("lseg:{ex_dir}:{prod}:{cm}"))
+                            .bind(ex_dir.to_uppercase())
+                            .bind(prod)
+                            .bind(ex_dir)
+                            .bind(prod)
+                            .bind(cm.to_string())
+                            .bind(format!("{prod} {cm} (rule, not in HRD)"))
+                            .bind(ConstraintKind::ExchangeCutoff.as_str())
+                            .bind(dir.as_str())
+                            .bind(SOURCE_EXCHANGE_RULE)
+                            .bind(local_dt)
+                            .bind(None::<String>)
+                            .bind(None::<DateTime<Utc>>)
+                            .bind(TimePrecision::DateOnly.as_str())
+                            .bind(now)
+                            .execute(&mut **t)
+                            .await?;
+                    }
+                }
+                rule_filled.push(format!("{prod} {cm} {date}"));
+            }
+        }
+
         hrd_report = Some(HrdBackfillReport {
             products_loaded: prods.len(),
             contracts_loaded: contracts.len() + risk_supplemented,
             minute_precision_contracts: minute_c,
             date_only_contracts: date_only_c,
             skipped_conflicts: conflicts,
+            rule_filled,
         });
     }
 
@@ -1586,7 +1691,7 @@ pub async fn run_backfill(
     }
 
     let approved_count = approved_rules.len();
-    let total = PHYSICAL_RULES.len();
+    let total = rule_reports.len();
     Ok(BackfillSummary {
         from_year,
         to_year,
@@ -1664,6 +1769,35 @@ mod tests {
                 .date(),
             d("2026-12-15")
         );
+    }
+
+    #[test]
+    fn bitcoin_rule_fills_months_missing_from_hrd() {
+        let cals = Calendars::build(2020, 2028);
+        let hrd = |y, m, day: &str| HrdContract {
+            lseg_exchange_dir: "cme".into(),
+            lseg_product: "BTC".into(),
+            contract_month: Month::new(y, m),
+            last_trading_day: d(day),
+            description: String::new(),
+        };
+        let rule = &CASH_RULES[0];
+        // Christmas and Good Friday move the date; Boxing Day (London only) does not.
+        let mut known = vec![
+            hrd(2020, 12, "2020-12-24"),
+            hrd(2021, 12, "2021-12-31"),
+            hrd(2024, 3, "2024-03-28"),
+            hrd(2025, 12, "2025-12-26"),
+            hrd(2026, 12, "2026-12-24"),
+            hrd(2027, 3, "2027-03-25"),
+        ];
+        let gaps = cash_rule_gaps(&cals, rule, &known, 2027, 2027).unwrap();
+        assert_eq!(gaps.len(), 11);
+        assert_eq!(gaps[0], (Month::new(2027, 1), d("2027-01-29")));
+        assert_eq!(gaps[1], (Month::new(2027, 2), d("2027-02-26")));
+        known.push(hrd(2026, 5, "2026-05-28"));
+        assert!(cash_rule_gaps(&cals, rule, &known, 2027, 2027).is_err());
+        assert!(cash_rule_gaps(&cals, rule, &[], 2027, 2027).is_err());
     }
 
     #[test]

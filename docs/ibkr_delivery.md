@@ -66,3 +66,12 @@ ORDER BY contract_month, direction, deadline_utc;
 ```bash
 /mnt/nvme-raid0-28t/fanghaizhou/market_replay_deploy/current/bin/cme-deadlines-backfill --strict
 ```
+
+## BTC 近月到期日（2026-12-29）
+
+静态 HRD（2026-06 提取）里没有 BTC 2027 年的非季月合约，期限表因此缺 1、2 月，主力在 2026-12-23 平仓后无法换到已占持仓 87% 的 1 月合约。
+
+- **规则（`deadline_rules::CASH_RULES`）：** 合约月最后一个周五，遇 CME 休市日提前到前一个营业日。只补 HRD 缺的月份，来源记 `exchange_rule`；必须和 HRD 已有的 BTC 日期全部一致才启用（2020–2027 共 88 个，0 个不一致）。
+- **依据：** [CME Bitcoin 合约细则](https://www.cmegroup.com/markets/cryptocurrencies/bitcoin/bitcoin/specs)。假日条款有“伦敦或美国任一休市即提前”和“两地都休市才提前”两种写法，HRD 的 2025-12-26（仅伦敦休市）未提前，规则按后者；2027 年所补月份的到期日两地都不休市，两种写法结果相同。
+- **补写：** `cme-deadlines-backfill --products BTC`。它是手动工具，默认只到 2027 年；2028 年 1 月合约成为候选之前（2027-12 之前）要用 `--to-year 2028` 再跑一次。
+- **影响：** BTC 主力 2026-12-21 起改为 2027-01，12-21 至 12-24 的复权已重做；改前记录在 `runtime/btc_deadline_fix_20261229/`。
